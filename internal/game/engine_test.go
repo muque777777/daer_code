@@ -136,6 +136,33 @@ func TestDiscardRequiresDeclaringQuad(t *testing.T) {
 	})
 }
 
+func TestStartCircleCardDefaultsToLowerTwo(t *testing.T) {
+	// 用固定种子覆盖红/黑两种示众牌，避免依赖某一次洗牌结果。
+	const maxSeed = 200
+	var sawRed, sawBlack bool
+	for seed := int64(1); seed <= maxSeed; seed++ {
+		e := NewEngine([]string{"u0", "u1", "u2"}, DefaultRuleConfig(), 0, seed)
+		if err := e.Start(); err != nil {
+			t.Fatalf("seed %d 开局失败: %v", seed, err)
+		}
+		exposed, circle := e.ExposedWallCard(), e.CircleCard()
+		if exposed.IsRed() {
+			sawRed = true
+			if circle != exposed {
+				t.Fatalf("seed %d：示众牌 %v 为红牌，圈牌 = %v，期望与示众牌一致", seed, exposed, circle)
+			}
+			continue
+		}
+		sawBlack = true
+		if want := c(SuitLower, 2); circle != want {
+			t.Fatalf("seed %d：示众牌 %v 为黑牌，圈牌 = %v，期望默认 %v", seed, exposed, circle, want)
+		}
+	}
+	if !sawRed || !sawBlack {
+		t.Fatalf("种子 1..%d 未同时覆盖红/黑示众牌: red=%v black=%v", maxSeed, sawRed, sawBlack)
+	}
+}
+
 func TestNormalDrawAutoPassesWhenUnused(t *testing.T) {
 	e := controlledEngine(DefaultRuleConfig())
 	e.Player(0).Hand = []Card{c(SuitLower, 1)}
