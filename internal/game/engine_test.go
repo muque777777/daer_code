@@ -80,6 +80,62 @@ func TestEngineDiscardAndAdvance(t *testing.T) {
 	}
 }
 
+func TestDiscardRejectsBreakingKan(t *testing.T) {
+	e := controlledEngine(DefaultRuleConfig())
+	p := e.Player(0)
+	kan := c(SuitLower, 3)
+	p.Hand = []Card{kan, kan, kan, c(SuitUpper, 5)}
+
+	if err := e.Discard(0, kan); err != ErrCannotBreakKan {
+		t.Fatalf("拆坎出牌错误 = %v, 期望 ErrCannotBreakKan", err)
+	}
+	if len(p.Hand) != 4 || len(p.Discards) != 0 || !e.turn.awaiting || e.CurrentSeat() != 0 {
+		t.Fatalf("拆坎被拒后状态被修改: hand=%v discards=%v awaiting=%v current=%d",
+			p.Hand, p.Discards, e.turn.awaiting, e.CurrentSeat())
+	}
+
+	// 同一手牌打出非坎牌应允许，证明守卫只拦截三张相同的坎。
+	e.turn.wall = []Card{c(SuitUpper, 7)}
+	if err := e.Discard(0, c(SuitUpper, 5)); err != nil {
+		t.Fatalf("打出非坎牌失败: %v", err)
+	}
+	if len(p.Discards) != 1 || p.Discards[0] != c(SuitUpper, 5) {
+		t.Fatalf("非坎牌未进入牌河: %v", p.Discards)
+	}
+}
+
+func TestDiscardRequiresDeclaringQuad(t *testing.T) {
+	t.Run("手牌四张相同", func(t *testing.T) {
+		e := controlledEngine(DefaultRuleConfig())
+		p := e.Player(0)
+		quad := c(SuitUpper, 4)
+		p.Hand = []Card{quad, quad, quad, quad, c(SuitLower, 6)}
+
+		if err := e.Discard(0, c(SuitLower, 6)); err != ErrMustDeclareQuad {
+			t.Fatalf("未声明四张相同出牌错误 = %v, 期望 ErrMustDeclareQuad", err)
+		}
+		if len(p.Discards) != 0 || !e.turn.awaiting || e.CurrentSeat() != 0 {
+			t.Fatalf("拒绝后状态被修改: discards=%v awaiting=%v current=%d",
+				p.Discards, e.turn.awaiting, e.CurrentSeat())
+		}
+	})
+
+	t.Run("手牌三张加翻牌一张", func(t *testing.T) {
+		e := controlledEngine(DefaultRuleConfig())
+		p := e.Player(0)
+		quad := c(SuitLower, 7)
+		p.Hand = []Card{quad, quad, quad, c(SuitUpper, 2)}
+		p.ExposedDraws = []Card{quad}
+
+		if err := e.Discard(0, c(SuitUpper, 2)); err != ErrMustDeclareQuad {
+			t.Fatalf("手牌加翻牌凑四张出牌错误 = %v, 期望 ErrMustDeclareQuad", err)
+		}
+		if len(p.Discards) != 0 || !e.turn.awaiting {
+			t.Fatalf("拒绝后状态被修改: discards=%v awaiting=%v", p.Discards, e.turn.awaiting)
+		}
+	})
+}
+
 func TestNormalDrawAutoPassesWhenUnused(t *testing.T) {
 	e := controlledEngine(DefaultRuleConfig())
 	e.Player(0).Hand = []Card{c(SuitLower, 1)}
