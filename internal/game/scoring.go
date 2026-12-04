@@ -301,7 +301,7 @@ func cappedPoints(cfg RuleConfig, fan int) int {
 // HuTier 返回手册台数档位。
 func HuTier(hu int) string {
 	switch {
-	case hu >= 46 && hu <= 50:
+	case hu >= 46:
 		return "五甲台"
 	case hu >= 41:
 		return "四甲台"

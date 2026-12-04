@@ -188,6 +188,31 @@ func TestComputeFan(t *testing.T) {
 	}
 }
 
+func TestHuTier(t *testing.T) {
+	// 手册档位：10-15 小、16-20 中、21-25 大、26-30 甲台、31-35 双甲台、
+	// 36-40 三甲台、41-45 四甲台、46 起五甲台；10 以下不显示档位。
+	cases := []struct {
+		hu   int
+		want string
+	}{
+		{-1, ""}, {0, ""}, {9, ""},
+		{10, "小"}, {15, "小"},
+		{16, "中"}, {20, "中"},
+		{21, "大"}, {25, "大"},
+		{26, "甲台"}, {30, "甲台"},
+		{31, "双甲台"}, {35, "双甲台"},
+		{36, "三甲台"}, {40, "三甲台"},
+		{41, "四甲台"}, {45, "四甲台"},
+		{46, "五甲台"}, {50, "五甲台"},
+		{51, "五甲台"}, {99, "五甲台"},
+	}
+	for _, tc := range cases {
+		if got := HuTier(tc.hu); got != tc.want {
+			t.Errorf("HuTier(%d) = %q, 期望 %q", tc.hu, got, tc.want)
+		}
+	}
+}
+
 func TestComputeScoreSelfDraw(t *testing.T) {
 	cfg := RuleConfig{BaseMode: BaseModeAdd, BaseScore: 4, Cap: 96, QiaLuan: QiaLuanDefault, SelfDrawDouble: true}
 	res := ComputeScore(ScoreInput{
