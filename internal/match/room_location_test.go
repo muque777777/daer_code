@@ -278,7 +278,7 @@ func TestReadyBlockedUntilLocationConfirmed(t *testing.T) {
 	}
 }
 
-func TestConflictClearedAfterLeave(t *testing.T) {
+func TestRoomLocationConflictClearedAfterLeave(t *testing.T) {
 	m := &RoomMatch{}
 	room := locationTestRoom(map[string]*player{
 		"a": {UserID: "a", Seat: 0, Location: loc(39.9087, 116.3975)},
