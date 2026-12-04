@@ -145,6 +145,7 @@ const (
 	GameOpCode_GAME_OP_CLAIM_ZHAO    GameOpCode = 17 // 响应招，payload=ClaimZhaoRequest。
 	GameOpCode_GAME_OP_KEEP_DRAW     GameOpCode = 18 // 已废弃：翻牌不可保留，服务端按 PASS 处理。
 	GameOpCode_GAME_OP_DECLARE_BAO   GameOpCode = 19 // 发牌声明阶段宣布爆牌，payload=DeclareBaoRequest。
+	GameOpCode_GAME_OP_VOICE         GameOpCode = 20 // 发送预设语音，payload=VoiceRequest；任何房间阶段均可发送。
 )
 
 // Enum value maps for GameOpCode.
@@ -161,6 +162,7 @@ var (
 		17: "GAME_OP_CLAIM_ZHAO",
 		18: "GAME_OP_KEEP_DRAW",
 		19: "GAME_OP_DECLARE_BAO",
+		20: "GAME_OP_VOICE",
 	}
 	GameOpCode_value = map[string]int32{
 		"GAME_OP_UNSPECIFIED":   0,
@@ -174,6 +176,7 @@ var (
 		"GAME_OP_CLAIM_ZHAO":    17,
 		"GAME_OP_KEEP_DRAW":     18,
 		"GAME_OP_DECLARE_BAO":   19,
+		"GAME_OP_VOICE":         20,
 	}
 )
 
@@ -211,6 +214,7 @@ const (
 	GameEventCode_GAME_EVENT_UNSPECIFIED GameEventCode = 0
 	GameEventCode_GAME_EVENT_STATE       GameEventCode = 200 // payload=GameState，按座位私发。
 	GameEventCode_GAME_EVENT_RESULT      GameEventCode = 201 // payload=GameResult，结算或血战中间胡。
+	GameEventCode_GAME_EVENT_VOICE       GameEventCode = 202 // payload=VoiceEvent，房间内预设语音广播。
 )
 
 // Enum value maps for GameEventCode.
@@ -219,11 +223,13 @@ var (
 		0:   "GAME_EVENT_UNSPECIFIED",
 		200: "GAME_EVENT_STATE",
 		201: "GAME_EVENT_RESULT",
+		202: "GAME_EVENT_VOICE",
 	}
 	GameEventCode_value = map[string]int32{
 		"GAME_EVENT_UNSPECIFIED": 0,
 		"GAME_EVENT_STATE":       200,
 		"GAME_EVENT_RESULT":      201,
+		"GAME_EVENT_VOICE":       202,
 	}
 )
 
@@ -776,6 +782,131 @@ func (*DeclareBaoRequest) Descriptor() ([]byte, []int) {
 	return file_api_proto_game_proto_rawDescGZIP(), []int{11}
 }
 
+// VoiceRequest 发送一条预设语音。
+// 服务端只接受内置预设的 voice_id，不接受客户端自定义文本。
+type VoiceRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	VoiceId       int32                  `protobuf:"varint,1,opt,name=voice_id,json=voiceId,proto3" json:"voice_id,omitempty"` // 预设语音编号，从 1 开始；见 docs/api.md「预设语音」。
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VoiceRequest) Reset() {
+	*x = VoiceRequest{}
+	mi := &file_api_proto_game_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VoiceRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VoiceRequest) ProtoMessage() {}
+
+func (x *VoiceRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_game_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VoiceRequest.ProtoReflect.Descriptor instead.
+func (*VoiceRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_game_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *VoiceRequest) GetVoiceId() int32 {
+	if x != nil {
+		return x.VoiceId
+	}
+	return 0
+}
+
+// VoiceEvent 房间内的预设语音广播。
+// 广播 op_code=GAME_EVENT_VOICE，所有房间成员都会收到；客户端按 voice_id 播放本地音频，
+// 并使用 nickname + text 展示字幕/动态记录。
+type VoiceEvent struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Seat          int32                  `protobuf:"varint,1,opt,name=seat,proto3" json:"seat,omitempty"`                      // 发送者座位号；未开局时也可能有值。
+	UserId        string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`     // 发送者 user_id。
+	Nickname      string                 `protobuf:"bytes,3,opt,name=nickname,proto3" json:"nickname,omitempty"`               // 发送者昵称，前端可直接展示。
+	VoiceId       int32                  `protobuf:"varint,4,opt,name=voice_id,json=voiceId,proto3" json:"voice_id,omitempty"` // 预设语音编号。
+	Text          string                 `protobuf:"bytes,5,opt,name=text,proto3" json:"text,omitempty"`                       // 预设语音文本，服务端下发，确保与音频一致。
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VoiceEvent) Reset() {
+	*x = VoiceEvent{}
+	mi := &file_api_proto_game_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VoiceEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VoiceEvent) ProtoMessage() {}
+
+func (x *VoiceEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_game_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VoiceEvent.ProtoReflect.Descriptor instead.
+func (*VoiceEvent) Descriptor() ([]byte, []int) {
+	return file_api_proto_game_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *VoiceEvent) GetSeat() int32 {
+	if x != nil {
+		return x.Seat
+	}
+	return 0
+}
+
+func (x *VoiceEvent) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *VoiceEvent) GetNickname() string {
+	if x != nil {
+		return x.Nickname
+	}
+	return ""
+}
+
+func (x *VoiceEvent) GetVoiceId() int32 {
+	if x != nil {
+		return x.VoiceId
+	}
+	return 0
+}
+
+func (x *VoiceEvent) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
 // ChiOption 一种吃法。
 type ChiOption struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
@@ -788,7 +919,7 @@ type ChiOption struct {
 
 func (x *ChiOption) Reset() {
 	*x = ChiOption{}
-	mi := &file_api_proto_game_proto_msgTypes[12]
+	mi := &file_api_proto_game_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -800,7 +931,7 @@ func (x *ChiOption) String() string {
 func (*ChiOption) ProtoMessage() {}
 
 func (x *ChiOption) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_game_proto_msgTypes[12]
+	mi := &file_api_proto_game_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -813,7 +944,7 @@ func (x *ChiOption) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChiOption.ProtoReflect.Descriptor instead.
 func (*ChiOption) Descriptor() ([]byte, []int) {
-	return file_api_proto_game_proto_rawDescGZIP(), []int{12}
+	return file_api_proto_game_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ChiOption) GetFirst() *Card {
@@ -848,7 +979,7 @@ type ChiCompareOption struct {
 
 func (x *ChiCompareOption) Reset() {
 	*x = ChiCompareOption{}
-	mi := &file_api_proto_game_proto_msgTypes[13]
+	mi := &file_api_proto_game_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -860,7 +991,7 @@ func (x *ChiCompareOption) String() string {
 func (*ChiCompareOption) ProtoMessage() {}
 
 func (x *ChiCompareOption) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_game_proto_msgTypes[13]
+	mi := &file_api_proto_game_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -873,7 +1004,7 @@ func (x *ChiCompareOption) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChiCompareOption.ProtoReflect.Descriptor instead.
 func (*ChiCompareOption) Descriptor() ([]byte, []int) {
-	return file_api_proto_game_proto_rawDescGZIP(), []int{13}
+	return file_api_proto_game_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ChiCompareOption) GetCards() []*Card {
@@ -899,7 +1030,7 @@ type ClaimOptions struct {
 
 func (x *ClaimOptions) Reset() {
 	*x = ClaimOptions{}
-	mi := &file_api_proto_game_proto_msgTypes[14]
+	mi := &file_api_proto_game_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -911,7 +1042,7 @@ func (x *ClaimOptions) String() string {
 func (*ClaimOptions) ProtoMessage() {}
 
 func (x *ClaimOptions) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_game_proto_msgTypes[14]
+	mi := &file_api_proto_game_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -924,7 +1055,7 @@ func (x *ClaimOptions) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClaimOptions.ProtoReflect.Descriptor instead.
 func (*ClaimOptions) Descriptor() ([]byte, []int) {
-	return file_api_proto_game_proto_rawDescGZIP(), []int{14}
+	return file_api_proto_game_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *ClaimOptions) GetCanHu() bool {
@@ -1006,7 +1137,7 @@ type GamePlayerState struct {
 
 func (x *GamePlayerState) Reset() {
 	*x = GamePlayerState{}
-	mi := &file_api_proto_game_proto_msgTypes[15]
+	mi := &file_api_proto_game_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1018,7 +1149,7 @@ func (x *GamePlayerState) String() string {
 func (*GamePlayerState) ProtoMessage() {}
 
 func (x *GamePlayerState) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_game_proto_msgTypes[15]
+	mi := &file_api_proto_game_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1031,7 +1162,7 @@ func (x *GamePlayerState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GamePlayerState.ProtoReflect.Descriptor instead.
 func (*GamePlayerState) Descriptor() ([]byte, []int) {
-	return file_api_proto_game_proto_rawDescGZIP(), []int{15}
+	return file_api_proto_game_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *GamePlayerState) GetSeat() int32 {
@@ -1169,7 +1300,7 @@ type GameSeatTable struct {
 
 func (x *GameSeatTable) Reset() {
 	*x = GameSeatTable{}
-	mi := &file_api_proto_game_proto_msgTypes[16]
+	mi := &file_api_proto_game_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1181,7 +1312,7 @@ func (x *GameSeatTable) String() string {
 func (*GameSeatTable) ProtoMessage() {}
 
 func (x *GameSeatTable) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_game_proto_msgTypes[16]
+	mi := &file_api_proto_game_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1194,7 +1325,7 @@ func (x *GameSeatTable) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GameSeatTable.ProtoReflect.Descriptor instead.
 func (*GameSeatTable) Descriptor() ([]byte, []int) {
-	return file_api_proto_game_proto_rawDescGZIP(), []int{16}
+	return file_api_proto_game_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *GameSeatTable) GetSeat() int32 {
@@ -1244,7 +1375,7 @@ type GameTable struct {
 
 func (x *GameTable) Reset() {
 	*x = GameTable{}
-	mi := &file_api_proto_game_proto_msgTypes[17]
+	mi := &file_api_proto_game_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1256,7 +1387,7 @@ func (x *GameTable) String() string {
 func (*GameTable) ProtoMessage() {}
 
 func (x *GameTable) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_game_proto_msgTypes[17]
+	mi := &file_api_proto_game_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1269,7 +1400,7 @@ func (x *GameTable) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GameTable.ProtoReflect.Descriptor instead.
 func (*GameTable) Descriptor() ([]byte, []int) {
-	return file_api_proto_game_proto_rawDescGZIP(), []int{17}
+	return file_api_proto_game_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *GameTable) GetSeats() []*GameSeatTable {
@@ -1307,7 +1438,7 @@ type ActionRecommendation struct {
 
 func (x *ActionRecommendation) Reset() {
 	*x = ActionRecommendation{}
-	mi := &file_api_proto_game_proto_msgTypes[18]
+	mi := &file_api_proto_game_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1319,7 +1450,7 @@ func (x *ActionRecommendation) String() string {
 func (*ActionRecommendation) ProtoMessage() {}
 
 func (x *ActionRecommendation) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_game_proto_msgTypes[18]
+	mi := &file_api_proto_game_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1332,7 +1463,7 @@ func (x *ActionRecommendation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActionRecommendation.ProtoReflect.Descriptor instead.
 func (*ActionRecommendation) Descriptor() ([]byte, []int) {
-	return file_api_proto_game_proto_rawDescGZIP(), []int{18}
+	return file_api_proto_game_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *ActionRecommendation) GetAction() string {
@@ -1384,7 +1515,7 @@ type GameState struct {
 	RoomId string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"` // 房间号。
 	// 当前阶段：
 	//
-	//	declaring 发牌后的爆牌声明阶段（三家同时决定是否叫牌）
+	//	declaring 发牌后的爆牌声明阶段（三家同时决定是否叫牌；无人可爆牌时跳过，直接 playing）
 	//	playing   自由出牌阶段
 	//	claiming  等待其他玩家响应（胡/碰/招/吃/过）
 	//	finished  本局结束，等待结算/准备
@@ -1431,7 +1562,7 @@ type GameState struct {
 
 func (x *GameState) Reset() {
 	*x = GameState{}
-	mi := &file_api_proto_game_proto_msgTypes[19]
+	mi := &file_api_proto_game_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1443,7 +1574,7 @@ func (x *GameState) String() string {
 func (*GameState) ProtoMessage() {}
 
 func (x *GameState) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_game_proto_msgTypes[19]
+	mi := &file_api_proto_game_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1456,7 +1587,7 @@ func (x *GameState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GameState.ProtoReflect.Descriptor instead.
 func (*GameState) Descriptor() ([]byte, []int) {
-	return file_api_proto_game_proto_rawDescGZIP(), []int{19}
+	return file_api_proto_game_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *GameState) GetRoomId() string {
@@ -1646,7 +1777,7 @@ type GameHand struct {
 
 func (x *GameHand) Reset() {
 	*x = GameHand{}
-	mi := &file_api_proto_game_proto_msgTypes[20]
+	mi := &file_api_proto_game_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1658,7 +1789,7 @@ func (x *GameHand) String() string {
 func (*GameHand) ProtoMessage() {}
 
 func (x *GameHand) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_game_proto_msgTypes[20]
+	mi := &file_api_proto_game_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1671,7 +1802,7 @@ func (x *GameHand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GameHand.ProtoReflect.Descriptor instead.
 func (*GameHand) Descriptor() ([]byte, []int) {
-	return file_api_proto_game_proto_rawDescGZIP(), []int{20}
+	return file_api_proto_game_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *GameHand) GetSeat() int32 {
@@ -1745,7 +1876,7 @@ type GameResult struct {
 
 func (x *GameResult) Reset() {
 	*x = GameResult{}
-	mi := &file_api_proto_game_proto_msgTypes[21]
+	mi := &file_api_proto_game_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1757,7 +1888,7 @@ func (x *GameResult) String() string {
 func (*GameResult) ProtoMessage() {}
 
 func (x *GameResult) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_game_proto_msgTypes[21]
+	mi := &file_api_proto_game_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1770,7 +1901,7 @@ func (x *GameResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GameResult.ProtoReflect.Descriptor instead.
 func (*GameResult) Descriptor() ([]byte, []int) {
-	return file_api_proto_game_proto_rawDescGZIP(), []int{21}
+	return file_api_proto_game_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *GameResult) GetRoomId() string {
@@ -1994,7 +2125,16 @@ const file_api_proto_game_proto_rawDesc = "" +
 	"\rcompare_cards\x18\x02 \x03(\v2\x0e.daer.api.CardR\fcompareCards\"\r\n" +
 	"\vPassRequest\"\x11\n" +
 	"\x0fKeepDrawRequest\"\x13\n" +
-	"\x11DeclareBaoRequest\"\x9e\x01\n" +
+	"\x11DeclareBaoRequest\")\n" +
+	"\fVoiceRequest\x12\x19\n" +
+	"\bvoice_id\x18\x01 \x01(\x05R\avoiceId\"\x84\x01\n" +
+	"\n" +
+	"VoiceEvent\x12\x12\n" +
+	"\x04seat\x18\x01 \x01(\x05R\x04seat\x12\x17\n" +
+	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x1a\n" +
+	"\bnickname\x18\x03 \x01(\tR\bnickname\x12\x19\n" +
+	"\bvoice_id\x18\x04 \x01(\x05R\avoiceId\x12\x12\n" +
+	"\x04text\x18\x05 \x01(\tR\x04text\"\x9e\x01\n" +
 	"\tChiOption\x12$\n" +
 	"\x05first\x18\x01 \x01(\v2\x0e.daer.api.CardR\x05first\x12&\n" +
 	"\x06second\x18\x02 \x01(\v2\x0e.daer.api.CardR\x06second\x12C\n" +
@@ -2130,7 +2270,7 @@ const file_api_proto_game_proto_rawDesc = "" +
 	"\bMELD_KAN\x10\x02\x12\r\n" +
 	"\tMELD_ZHAO\x10\x03\x12\r\n" +
 	"\tMELD_LONG\x10\x04\x12\f\n" +
-	"\bMELD_CHI\x10\x05*\x8e\x02\n" +
+	"\bMELD_CHI\x10\x05*\xa1\x02\n" +
 	"\n" +
 	"GameOpCode\x12\x17\n" +
 	"\x13GAME_OP_UNSPECIFIED\x10\x00\x12\x13\n" +
@@ -2144,11 +2284,13 @@ const file_api_proto_game_proto_rawDesc = "" +
 	"\fGAME_OP_PASS\x10\x10\x12\x16\n" +
 	"\x12GAME_OP_CLAIM_ZHAO\x10\x11\x12\x15\n" +
 	"\x11GAME_OP_KEEP_DRAW\x10\x12\x12\x17\n" +
-	"\x13GAME_OP_DECLARE_BAO\x10\x13*Z\n" +
+	"\x13GAME_OP_DECLARE_BAO\x10\x13\x12\x11\n" +
+	"\rGAME_OP_VOICE\x10\x14*q\n" +
 	"\rGameEventCode\x12\x1a\n" +
 	"\x16GAME_EVENT_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x10GAME_EVENT_STATE\x10\xc8\x01\x12\x16\n" +
-	"\x11GAME_EVENT_RESULT\x10\xc9\x01B*Z(github.com/muque777777/daer_code/api;apib\x06proto3"
+	"\x11GAME_EVENT_RESULT\x10\xc9\x01\x12\x15\n" +
+	"\x10GAME_EVENT_VOICE\x10\xca\x01B*Z(github.com/muque777777/daer_code/api;apib\x06proto3"
 
 var (
 	file_api_proto_game_proto_rawDescOnce sync.Once
@@ -2163,7 +2305,7 @@ func file_api_proto_game_proto_rawDescGZIP() []byte {
 }
 
 var file_api_proto_game_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_api_proto_game_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
+var file_api_proto_game_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
 var file_api_proto_game_proto_goTypes = []any{
 	(Suit)(0),                    // 0: daer.api.Suit
 	(MeldKind)(0),                // 1: daer.api.MeldKind
@@ -2181,16 +2323,18 @@ var file_api_proto_game_proto_goTypes = []any{
 	(*PassRequest)(nil),          // 13: daer.api.PassRequest
 	(*KeepDrawRequest)(nil),      // 14: daer.api.KeepDrawRequest
 	(*DeclareBaoRequest)(nil),    // 15: daer.api.DeclareBaoRequest
-	(*ChiOption)(nil),            // 16: daer.api.ChiOption
-	(*ChiCompareOption)(nil),     // 17: daer.api.ChiCompareOption
-	(*ClaimOptions)(nil),         // 18: daer.api.ClaimOptions
-	(*GamePlayerState)(nil),      // 19: daer.api.GamePlayerState
-	(*GameSeatTable)(nil),        // 20: daer.api.GameSeatTable
-	(*GameTable)(nil),            // 21: daer.api.GameTable
-	(*ActionRecommendation)(nil), // 22: daer.api.ActionRecommendation
-	(*GameState)(nil),            // 23: daer.api.GameState
-	(*GameHand)(nil),             // 24: daer.api.GameHand
-	(*GameResult)(nil),           // 25: daer.api.GameResult
+	(*VoiceRequest)(nil),         // 16: daer.api.VoiceRequest
+	(*VoiceEvent)(nil),           // 17: daer.api.VoiceEvent
+	(*ChiOption)(nil),            // 18: daer.api.ChiOption
+	(*ChiCompareOption)(nil),     // 19: daer.api.ChiCompareOption
+	(*ClaimOptions)(nil),         // 20: daer.api.ClaimOptions
+	(*GamePlayerState)(nil),      // 21: daer.api.GamePlayerState
+	(*GameSeatTable)(nil),        // 22: daer.api.GameSeatTable
+	(*GameTable)(nil),            // 23: daer.api.GameTable
+	(*ActionRecommendation)(nil), // 24: daer.api.ActionRecommendation
+	(*GameState)(nil),            // 25: daer.api.GameState
+	(*GameHand)(nil),             // 26: daer.api.GameHand
+	(*GameResult)(nil),           // 27: daer.api.GameResult
 }
 var file_api_proto_game_proto_depIdxs = []int32{
 	0,  // 0: daer.api.Card.suit:type_name -> daer.api.Suit
@@ -2202,9 +2346,9 @@ var file_api_proto_game_proto_depIdxs = []int32{
 	4,  // 6: daer.api.ClaimChiRequest.compare_cards:type_name -> daer.api.Card
 	4,  // 7: daer.api.ChiOption.first:type_name -> daer.api.Card
 	4,  // 8: daer.api.ChiOption.second:type_name -> daer.api.Card
-	17, // 9: daer.api.ChiOption.compare_options:type_name -> daer.api.ChiCompareOption
+	19, // 9: daer.api.ChiOption.compare_options:type_name -> daer.api.ChiCompareOption
 	4,  // 10: daer.api.ChiCompareOption.cards:type_name -> daer.api.Card
-	16, // 11: daer.api.ClaimOptions.chi_options:type_name -> daer.api.ChiOption
+	18, // 11: daer.api.ClaimOptions.chi_options:type_name -> daer.api.ChiOption
 	5,  // 12: daer.api.GamePlayerState.melds:type_name -> daer.api.Meld
 	4,  // 13: daer.api.GamePlayerState.hand:type_name -> daer.api.Card
 	4,  // 14: daer.api.GamePlayerState.discards:type_name -> daer.api.Card
@@ -2212,22 +2356,22 @@ var file_api_proto_game_proto_depIdxs = []int32{
 	5,  // 16: daer.api.GameSeatTable.melds:type_name -> daer.api.Meld
 	4,  // 17: daer.api.GameSeatTable.discards:type_name -> daer.api.Card
 	4,  // 18: daer.api.GameSeatTable.exposed_draws:type_name -> daer.api.Card
-	20, // 19: daer.api.GameTable.seats:type_name -> daer.api.GameSeatTable
+	22, // 19: daer.api.GameTable.seats:type_name -> daer.api.GameSeatTable
 	4,  // 20: daer.api.ActionRecommendation.card:type_name -> daer.api.Card
 	4,  // 21: daer.api.ActionRecommendation.cards:type_name -> daer.api.Card
 	4,  // 22: daer.api.ActionRecommendation.compare_cards:type_name -> daer.api.Card
 	4,  // 23: daer.api.GameState.last_discard:type_name -> daer.api.Card
-	19, // 24: daer.api.GameState.players:type_name -> daer.api.GamePlayerState
+	21, // 24: daer.api.GameState.players:type_name -> daer.api.GamePlayerState
 	4,  // 25: daer.api.GameState.self_hand:type_name -> daer.api.Card
-	18, // 26: daer.api.GameState.claim_options:type_name -> daer.api.ClaimOptions
+	20, // 26: daer.api.GameState.claim_options:type_name -> daer.api.ClaimOptions
 	4,  // 27: daer.api.GameState.self_quad_cards:type_name -> daer.api.Card
 	4,  // 28: daer.api.GameState.exposed_wall_card:type_name -> daer.api.Card
 	4,  // 29: daer.api.GameState.circle_card:type_name -> daer.api.Card
-	22, // 30: daer.api.GameState.recommendation:type_name -> daer.api.ActionRecommendation
-	21, // 31: daer.api.GameState.table:type_name -> daer.api.GameTable
+	24, // 30: daer.api.GameState.recommendation:type_name -> daer.api.ActionRecommendation
+	23, // 31: daer.api.GameState.table:type_name -> daer.api.GameTable
 	4,  // 32: daer.api.GameHand.cards:type_name -> daer.api.Card
 	4,  // 33: daer.api.GameResult.bottom_card:type_name -> daer.api.Card
-	24, // 34: daer.api.GameResult.hands:type_name -> daer.api.GameHand
+	26, // 34: daer.api.GameResult.hands:type_name -> daer.api.GameHand
 	35, // [35:35] is the sub-list for method output_type
 	35, // [35:35] is the sub-list for method input_type
 	35, // [35:35] is the sub-list for extension type_name
@@ -2246,7 +2390,7 @@ func file_api_proto_game_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_game_proto_rawDesc), len(file_api_proto_game_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   22,
+			NumMessages:   24,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

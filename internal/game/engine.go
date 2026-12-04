@@ -274,9 +274,24 @@ func (e *Engine) Start() error {
 	e.turn.awaiting = false
 	// 声明阶段仍属于“开局未行牌”，允许所有座位先声明起手特殊胡。
 	e.turn.opening = true
-	e.armDeclareDeadline()
 	e.recordAction("start", e.dealer, nil, -1, fmt.Sprintf("底牌 %d 张", len(e.turn.wall)))
+	// 三家都不能爆牌时跳过声明阶段，直接由庄家补牌起手。
+	if !e.anyCanDeclareBao() {
+		e.finishDeclaring()
+		return nil
+	}
+	e.armDeclareDeadline()
 	return nil
+}
+
+// anyCanDeclareBao 判断当前是否有任何座位满足爆牌条件。
+func (e *Engine) anyCanDeclareBao() bool {
+	for seat := range e.players {
+		if e.CanDeclareBao(seat) {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) Phase() Phase { return e.turn.phase }

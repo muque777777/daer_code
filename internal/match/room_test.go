@@ -507,9 +507,11 @@ func TestMatchLeaveAutoActsCurrentPlayer(t *testing.T) {
 	if room.Engine == nil {
 		t.Fatal("开局失败，引擎为空")
 	}
-	for seat := 0; seat < room.Engine.PlayerCount(); seat++ {
-		if err := room.Engine.Pass(seat); err != nil {
-			t.Fatalf("座位 %d 放弃爆牌失败: %v", seat, err)
+	if room.Engine.Phase() == game.PhaseDeclaring {
+		for seat := 0; seat < room.Engine.PlayerCount(); seat++ {
+			if err := room.Engine.Pass(seat); err != nil {
+				t.Fatalf("座位 %d 放弃爆牌失败: %v", seat, err)
+			}
 		}
 	}
 	if room.Engine.Phase() != game.PhasePlaying {

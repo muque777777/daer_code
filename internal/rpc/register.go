@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/heroiclabs/nakama-common/runtime"
@@ -30,35 +31,49 @@ type Handlers struct {
 	room         *service.Room
 	competitions *service.Competition
 	history      *service.History
+	shop         *service.Shop
 }
 
-// Register 注册全部对外 RPC。
-func Register(initializer runtime.Initializer, auth *service.Auth, profile *service.Profile, room *service.Room, competitions *service.Competition, history *service.History, redis redisPinger) error {
-	h := &Handlers{auth: auth, profile: profile, room: room, competitions: competitions, history: history}
+// Register 注册全部对外 RPC 与支付回调 HTTP 处理器。
+func Register(initializer runtime.Initializer, auth *service.Auth, profile *service.Profile, room *service.Room, competitions *service.Competition, history *service.History, shop *service.Shop, redis redisPinger) error {
+	h := &Handlers{auth: auth, profile: profile, room: room, competitions: competitions, history: history, shop: shop}
 
 	rpcs := map[string]handler{
-		"daer_health":               healthHandler(redis),
-		"auth_wechat_login":         h.wechatLogin,
-		"user_update_profile":       h.updateProfile,
-		"user_get_profile":          h.getProfile,
-		"room_create":               h.createRoom,
-		"room_join":                 h.joinRoom,
-		"room_dissolve":             h.dissolveRoom,
-		"game_history_list":         h.listGameHistory,
-		"game_history_get":          h.getGameHistory,
-		"competition_create":        h.createCompetition,
-		"competition_end":           h.endCompetition,
-		"competition_apply":         h.applyCompetition,
-		"competition_review":        h.reviewCompetition,
-		"competition_leave":         h.leaveCompetition,
-		"competition_remove_member": h.removeCompetitionMember,
-		"competition_list":          h.listCompetitions,
-		"competition_detail":        h.getCompetition,
-		"competition_leaderboard":   h.competitionLeaderboard,
+		"daer_health":                  healthHandler(redis),
+		"auth_wechat_login":            h.wechatLogin,
+		"user_update_profile":          h.updateProfile,
+		"user_get_profile":             h.getProfile,
+		"room_create":                  h.createRoom,
+		"room_join":                    h.joinRoom,
+		"room_dissolve":                h.dissolveRoom,
+		"game_history_list":            h.listGameHistory,
+		"game_history_get":             h.getGameHistory,
+		"competition_create":           h.createCompetition,
+		"competition_end":              h.endCompetition,
+		"competition_apply":            h.applyCompetition,
+		"competition_review":           h.reviewCompetition,
+		"competition_leave":            h.leaveCompetition,
+		"competition_remove_member":    h.removeCompetitionMember,
+		"competition_list":             h.listCompetitions,
+		"competition_detail":           h.getCompetition,
+		"competition_leaderboard":      h.competitionLeaderboard,
+		"shop_wallet_get":              h.getWallet,
+		"shop_products_list":           h.listProducts,
+		"shop_recharge_create":         h.createRecharge,
+		"shop_recharge_get":            h.getRecharge,
+		"shop_recharge_list":           h.listRecharges,
+		"shop_items_list":              h.listInventory,
+		"shop_item_purchase":           h.purchaseItem,
+		"admin_backfill_round_storage": h.backfillRoundStorage,
 	}
 	for id, fn := range rpcs {
 		if err := initializer.RegisterRpc(id, fn); err != nil {
 			return fmt.Errorf("register rpc %s: %w", id, err)
+		}
+	}
+	if shop != nil {
+		if err := initializer.RegisterHttp("/daer/pay/notify", paymentNotifyHandler(shop), http.MethodPost); err != nil {
+			return fmt.Errorf("register payment notify handler: %w", err)
 		}
 	}
 	return nil

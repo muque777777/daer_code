@@ -24,6 +24,16 @@ const (
 
 	CodeRoundNotFound = "ROUND_NOT_FOUND"
 
+	CodeShopProductNotFound = "SHOP_PRODUCT_NOT_FOUND"
+	CodeShopOrderNotFound   = "SHOP_ORDER_NOT_FOUND"
+	// CodeShopInsufficientDiamonds 表示钻石余额不足。
+	CodeShopInsufficientDiamonds = "SHOP_INSUFFICIENT_DIAMONDS"
+
+	CodePaymentConfigMissing = "PAYMENT_CONFIG_MISSING"
+	CodePaymentUnavailable   = "PAYMENT_UNAVAILABLE"
+	CodePaymentOpenIDMissing = "PAYMENT_OPENID_MISSING"
+	CodePaymentOrderState    = "PAYMENT_ORDER_STATE_CONFLICT"
+
 	CodeRateLimited = "RATE_LIMITED"
 )
 

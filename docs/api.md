@@ -1,7 +1,7 @@
 # 泸州大贰 后端接口文档
 
-> 版本：v2.5
-> 更新日期：2026-12-02
+> 版本：v2.9
+> 更新日期：2026-12-04
 > 协议：Protobuf（运行在 Nakama Runtime RPC 之上）
 > 适用端：微信小程序
 
@@ -96,6 +96,15 @@ POST /v2/rpc/auth_wechat_login  (免登录，HTTP)
 | `competition_list` | 查询当前用户可见的比赛 | 是 |
 | `competition_detail` | 查询比赛详情与成员/待审批 | 是 |
 | `competition_leaderboard` | 拥有者按时间段查询比赛排行榜 | 是 |
+| `shop_wallet_get` | 查询钻石余额与最近流水 | 是 |
+| `shop_products_list` | 查询上架商品（一期为充值档位） | 是 |
+| `shop_recharge_create` | 创建充值订单，返回小程序支付参数 | 是 |
+| `shop_recharge_get` | 查询单笔充值订单状态 | 是 |
+| `shop_recharge_list` | 分页查询我的充值记录 | 是 |
+| `shop_items_list` | 查询我的道具背包 | 是 |
+| `shop_item_purchase` | 使用钻石购买道具 | 是 |
+
+支付异步回调不是 RPC，而是公开 HTTP 接口：`POST /daer/pay/notify`（仅微信支付服务端调用）。
 
 Proto 定义文件：
 
@@ -105,12 +114,13 @@ Proto 定义文件：
 - [`api/proto/game.proto`](../api/proto/game.proto)
 - [`api/proto/history.proto`](../api/proto/history.proto)
 - [`api/proto/competition.proto`](../api/proto/competition.proto)
+- [`api/proto/shop.proto`](../api/proto/shop.proto)
 
 重新生成 Go 代码：
 
 ```bash
 cd daer_code
-protoc --go_out=. --go_opt=module=github.com/muque777777/daer_code api/proto/common.proto api/proto/auth.proto api/proto/room.proto api/proto/game.proto api/proto/history.proto api/proto/competition.proto
+protoc --go_out=. --go_opt=module=github.com/muque777777/daer_code api/proto/common.proto api/proto/auth.proto api/proto/room.proto api/proto/game.proto api/proto/history.proto api/proto/competition.proto api/proto/shop.proto
 ```
 
 ---
@@ -371,7 +381,7 @@ message CreateRoomResponse {
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `room_id` | string | 房间号 |
-| `match_id` | string | 用于 WebSocket `joinMatch` |
+| `match_id` | string | 用于 WebSocket `joinMatch`；经纬度在 `joinMatch` 的 `metadata` 中携带 |
 | `game_mode` | string | 玩法标识 |
 | `max_players` | int32 | 房间最大人数，来自 `rules.max_players` |
 | `status` | string | `waiting` / `playing` / `between_rounds` / `dissolved` |
@@ -666,6 +676,151 @@ message CompetitionLeaderboardResponse {
 
 ---
 
+### 4.11 商城与充值 RPC
+
+充值档位与钻石余额为人民币充值入口；道具商店使用钻石购买，购买后写入用户背包（`daer_item_orders` / `daer_user_items`）。
+
+#### 4.11.1 shop_wallet_get
+
+请求 `GetWalletRequest`（空消息）。
+
+响应 `GetWalletResponse`：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `wallet.diamonds` | int64 | 当前钻石余额 |
+| `wallet.total_recharged` | int64 | 累计充值获得的钻石（含赠送） |
+| `recent_ledger` | DiamondLedgerEntry[] | 最近 20 条流水，字段：`ledger_id`、`delta`、`balance_after`、`reason`、`ref_id`、`created_at`（Unix 秒） |
+
+#### 4.11.2 shop_products_list
+
+请求 `ListShopProductsRequest`：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `kind` | string | 否 | `recharge` 查充值档位，`item` 查道具；为空返回全部上架商品 |
+
+响应 `ListShopProductsResponse.products[]`：`product_id`、`kind`、`name`、`description`、`diamonds`、`bonus_diamonds`、`price_fen`、`icon_url`、`sort_order`。
+
+#### 4.11.3 shop_recharge_create
+
+请求 `CreateRechargeOrderRequest`：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `product_id` | string | 是 | 充值档位 ID，如 `diamond_60` |
+
+响应 `CreateRechargeOrderResponse`：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `order_id` | string | 商户订单号，后续查询/对账使用 |
+| `status` | string | `created` 待支付；`paid` 已支付（mock 时直接返回） |
+| `diamonds` | int64 | 基础钻石 |
+| `bonus_diamonds` | int64 | 赠送钻石 |
+| `amount_fen` | int64 | 应付金额（分），由服务端商品配置决定，客户端不可指定 |
+| `mock` | bool | `true` 表示本地 mock 支付已直接入账，仅开发环境 |
+| `pay_params` | PayParams | 小程序支付参数：`time_stamp`、`nonce_str`、`package`、`sign_type`、`pay_sign` |
+
+支付流程：
+
+```
+客户端                        服务端                        微信支付
+  │ shop_recharge_create        │                              │
+  │────────────────────────────>│ 读取商品配置 + 生成订单      │
+  │                             │── JSAPI 下单 ───────────────>│
+  │<── order_id + pay_params ───│<── prepay_id ────────────────│
+  │ wx.requestPayment(pay_params)                              │
+  │                             │<── POST /daer/pay/notify ────│
+  │                             │ 验签 + 解密 + 事务入账       │
+  │ shop_recharge_get / wallet  │                              │
+  │────────────────────────────>│                              │
+```
+
+#### 4.11.4 shop_recharge_get
+
+请求 `GetRechargeOrderRequest`（`order_id`），响应 `GetRechargeOrderResponse.order`：
+
+| 字段 | 说明 |
+| --- | --- |
+| `order_id` / `product_id` / `product_name` | 订单与商品信息 |
+| `status` | `created` / `paid` / `closed` / `failed` / `refunded`（预留） |
+| `diamonds` / `bonus_diamonds` | 到账钻石 |
+| `amount_fen` | 订单金额（分） |
+| `created_at` / `paid_at` | Unix 秒，未支付时 `paid_at = 0` |
+
+只能查询当前用户自己的订单。
+
+#### 4.11.5 shop_recharge_list
+
+请求 `ListRechargeOrdersRequest`：`limit`（1-50，默认 20）、`cursor`（首页留空）。
+
+响应 `ListRechargeOrdersResponse`：`orders`（RechargeOrder 数组）、`next_cursor`（为空表示没有更多）。
+
+#### 4.11.6 支付回调 `POST /daer/pay/notify`
+
+- 仅由微信支付服务端调用，必须为公网 HTTPS 地址。
+- 服务端校验 `Wechatpay-Timestamp`、`Wechatpay-Nonce`、`Wechatpay-Signature`、`Wechatpay-Serial`，并用平台证书验签。
+- 使用 API v3 密钥做 AES-256-GCM 解密 `resource`，校验 `appid`、`mchid`、`trade_state=SUCCESS`、订单号与金额。
+- 单事务内完成：订单状态 `created → paid`、钻石余额原子累加、写入钻石流水；重复回调直接返回成功，保证幂等。
+- 成功返回 HTTP 200：
+
+```json
+{"code": "SUCCESS", "message": "成功"}
+```
+
+- 验签失败返回 401，其他失败返回 5xx，微信会按策略重试。
+
+### 4.12 道具购买 RPC
+
+#### 4.12.1 shop_items_list
+
+查询当前用户的道具背包，只返回持有数量大于 0 的道具。
+
+请求 `ListInventoryRequest`（空消息）。
+
+响应 `ListInventoryResponse.items[]`：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `product_id` | string | 道具商品 ID，如 `item_rename_card` |
+| `name` | string | 道具名称 |
+| `description` | string | 道具描述 |
+| `icon_url` | string | 图标 URL，可为空 |
+| `quantity` | int64 | 持有数量 |
+
+#### 4.12.2 shop_item_purchase
+
+使用钻石购买道具。
+
+请求 `PurchaseItemRequest`：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `product_id` | string | 是 | 道具商品 ID（`kind = item`） |
+| `quantity` | int32 | 否 | 购买数量，1-99；传 0 按 1 处理 |
+
+响应 `PurchaseItemResponse`：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `order_id` | string | 道具订单号，以 `I` 开头 |
+| `product_id` / `product_name` | string | 商品 ID 与名称快照 |
+| `quantity` | int32 | 购买数量 |
+| `unit_diamonds` | int64 | 单价钻石 |
+| `total_diamonds` | int64 | 本次消耗钻石总数 |
+| `balance_after` | int64 | 购买后钻石余额 |
+
+服务端行为：
+
+1. 校验商品存在、已上架且 `kind = item`；
+2. 在单个 PostgreSQL 事务内锁定钱包行，校验余额充足后扣减钻石；
+3. 写入钻石流水（`reason = purchase`，`ref_id = 订单号`）、道具订单（`daer_item_orders`）并累加背包（`daer_user_items`）；
+4. 余额不足返回 `SHOP_INSUFFICIENT_DIAMONDS`，商品不可用返回 `SHOP_PRODUCT_NOT_FOUND`；
+5. 创建订单与充值共用限流：10 次/分钟。
+
+---
+
 ## 5. 房间与 WebSocket 对局
 
 ### 5.1 对局流程
@@ -752,17 +907,21 @@ Token 过期或被吊销时连接会被关闭。此时需用 `refresh_token` 刷
 
 ### 5.3 加入、离开与重连
 
-调用 `joinMatch(match_id)` 加入对局。创建者拿到 `match_id` 后也必须执行这一步，否则不在房间内。
+调用 `joinMatch(match_id, token, metadata)` 加入对局，并**应通过 `metadata` 携带用户当前经纬度**（`lat`、`lng`），服务端据此执行同位置防作弊判定。创建者拿到 `match_id` 后也必须执行这一步，否则不在房间内。
 
 ```js
-const match = await socket.joinMatch(matchId)
+// 经纬度可由浏览器定位、原生定位 SDK 或自有定位接口获得
+const match = await socket.joinMatch(matchId, null, {
+  lat: '28.871700',
+  lng: '105.442500',
+})
 ```
 
 原始 JSON 帧：
 
 ```jsonc
 // 客户端 -> 服务端
-{"cid": "3", "match_join": {"match_id": "<match_id>"}}
+{"cid": "3", "match_join": {"match_id": "<match_id>", "metadata": {"lat": "28.871700", "lng": "105.442500"}}}
 
 // 加入成功
 {"cid": "3", "match": {"match_id": "<match_id>", "authoritative": true}}
@@ -770,6 +929,8 @@ const match = await socket.joinMatch(matchId)
 // 加入失败（例如满员）
 {"cid": "3", "error": {"code": 3, "message": "ROOM_FULL: room is full"}}
 ```
+
+`metadata` 是字符串键值对，`lat` / `lng` 必须是十进制字符串（建议最多 6 位小数），不要传 JSON 数字。坐标缺失、非数字、越界或为 `(0,0)` 时服务端视为未上报：不阻断进房，但该玩家不参与同位置判定。服务端只保留约 100 米精度（小数点后 3 位）后用于判定，不会把精确位置下发给其他玩家。
 
 服务端在玩家加入/离开时会推送 `match_presence_event`，随后广播最新的 `RoomState`。客户端可以用 presence 事件做"玩家掉线"提示，但**房间状态一律以 `RoomState` 为准**。
 
@@ -782,7 +943,7 @@ const match = await socket.joinMatch(matchId)
 | `socket.leaveMatch(matchId)` | 服务端移除玩家并广播 `RoomState`；最后一人离开则对局结束、房间号释放 |
 | 主动断开连接 | 同离开；房主离开时房主自动转移给剩余座位号最小的玩家 |
 | 房主调用 `room_dissolve` | 服务端广播 `RoomState.status=dissolved` 并踢出所有玩家，房间号释放；未打满的场视为提前结束，仍计为一场 |
-| 断线重连 | 重新 `connect` + `joinMatch(同一 match_id)`；同一 `user_id` 允许在游戏开始后重连，座位与当前准备状态保留。服务端先补发 `RoomState`；若在行牌中（或局间）再私发该座位可见的 `GameState`，本局已结束时补发 `GameResult` |
+| 断线重连 | 重新 `connect` + `joinMatch(同一 match_id)`，并重新携带最新经纬度（未携带则沿用上次坐标）；同一 `user_id` 允许在游戏开始后重连，座位与当前准备状态保留。服务端先补发 `RoomState`；若在行牌中（或局间）再私发该座位可见的 `GameState`，本局已结束时补发 `GameResult` |
 | 对局已结束 | `joinMatch` 返回 match not found，客户端应清理本地房间记录并回到大厅 |
 
 ### 5.4 帧格式与编码
@@ -838,8 +999,10 @@ const match = await socket.joinMatch(matchId)
 | 客户端 → 服务端 | `17` | `GAME_OP_CLAIM_ZHAO` | `ClaimZhaoRequest` |
 | 客户端 → 服务端 | `18` | `GAME_OP_KEEP_DRAW`（已废弃） | `KeepDrawRequest`，服务端按 `PASS` 处理 |
 | 客户端 → 服务端 | `19` | `GAME_OP_DECLARE_BAO` | `DeclareBaoRequest`，发牌声明阶段爆牌/叫牌；不爆牌用 `PASS(16)` |
+| 客户端 → 服务端 | `20` | `GAME_OP_VOICE` | `VoiceRequest`，发送预设语音；任意房间阶段可用 |
 | 服务端 → 客户端 | `200` | `GAME_EVENT_STATE` | `GameState`（按玩家私发） |
 | 服务端 → 客户端 | `201` | `GAME_EVENT_RESULT` | `GameResult`（全员广播） |
+| 服务端 → 客户端 | `202` | `GAME_EVENT_VOICE` | `VoiceEvent`（预设语音全员广播） |
 
 > 行牌 opCode 从 `10` 起编号，避免与 `ROOM_OP_READY(1)` 冲突。完整行牌算法见 [`docs/行牌算法.md`](./行牌算法.md)。
 
@@ -867,13 +1030,45 @@ const match = await socket.joinMatch(matchId)
 
 **同位置防作弊规则**
 
-- 客户端进房时通过 Nakama `match_join` 的 `metadata` 上报 `lat`、`lng`（十进制字符串，如 `{"lat":"39.908700","lng":"116.397500"}`）；服务端在 `MatchJoinAttempt` 解析并缓存。
+- 客户端调用 `joinMatch` 进房时**应带上** `lat`、`lng`，通过 Nakama `match_join` 的 `metadata` 上报（十进制字符串，如 `{"lat":"39.908700","lng":"116.397500"}`）；服务端在 `MatchJoinAttempt` 解析并缓存。重连时应重新上报最新坐标，未携带则沿用上次坐标。
 - “位置相近”指两名玩家的直线距离不超过 **500 米**（Haversine 计算）；缺少坐标、坐标非法或 `(0,0)` 的玩家不参与判定。
 - 新进房（含重连刷新坐标）的未确认玩家若与在场玩家位置相近，服务端先广播 `RoomState`，再向全房广播一次 `LocationConflictEvent`；事件携带冲突玩家的昵称与经纬度（`players`），供确认弹窗展示大致位置；`RoomState.conflict_locations` 同样提供这些坐标。
 - 存在相近关系时，房间内**所有在线玩家**都需要发送 `ROOM_OP_LOCATION_CONFIRM`。全部确认前允许准备/取消准备，但不会开局。
 - **有新玩家正式进房时，房间内已有的确认全部作废**，所有人需要重新确认；已有玩家重连或回座不会作废确认。
 - 确认状态按「房间 + user_id」保存在房间内，跨局、跨场保留，因此同一房间相同用户进行第二场时无需再次确认；只有新建房间才重新开始。
 - 玩家离开后冲突自动重算；若冲突消失，`location_confirm_pending` 归零，无需再确认即可开局。
+
+**预设语音**
+
+- 任意房间阶段（`waiting` / `playing` / `between_rounds`）都可以发送 `GAME_OP_VOICE(20)`，payload 为 `VoiceRequest`；客户端只能提交预设编号，不接受自定义文本。
+- 服务端校验编号后向全房广播 `GAME_EVENT_VOICE(202)`，`VoiceEvent` 携带发送者座位、昵称、`voice_id` 与服务端预设文本；客户端按 `voice_id` 播放本地音频并展示字幕。
+- 语音不推进牌局，也不刷新房间无行动计时，不能用于保持房间存活。
+- 内置预设如下（编号不可随意调整，需与客户端音频 `audio/voice-<id>.m4a` 一一对应）：
+
+| voice_id | 文本 |
+| --- | --- |
+| `1` | 快点吧，我等到花儿都谢了 |
+| `2` | 不好意思，我又胡了 |
+| `3` | 你的牌打得也太好了吧 |
+| `4` | 大家不要走，决战到天亮 |
+| `5` | 手气真差，一张好牌都没有 |
+| `6` | 碰！ |
+| `7` | 胡了！ |
+| `8` | 老板，给点力啊 |
+
+```proto
+message VoiceRequest { // op_code=20
+  int32 voice_id = 1; // 预设语音编号，1 起
+}
+
+message VoiceEvent { // op_code=202
+  int32 seat = 1;      // 发送者座位号
+  string user_id = 2;  // 发送者 user_id
+  string nickname = 3; // 发送者昵称
+  int32 voice_id = 4;  // 预设语音编号
+  string text = 5;     // 预设语音文本
+}
+```
 
 ### 5.6 消息定义
 
@@ -1013,8 +1208,12 @@ async function connectSocket(token, refreshToken) {
 }
 
 // 1. 连接（token 来自 auth_wechat_login，matchId 来自 room_create/room_join）
+//    joinMatch 应携带经纬度，否则该玩家不参与同位置判定
 const { socket } = await connectSocket(token, refreshToken)
-const match = await socket.joinMatch(matchId)
+const match = await socket.joinMatch(matchId, null, {
+  lat: '28.871700',
+  lng: '105.442500',
+})
 
 // 2. 准备 / 取消准备
 function setReady(ready) {
@@ -1027,10 +1226,13 @@ async function leaveRoom() {
   await socket.leaveMatch(match.match_id)
 }
 
-// 4. 断线重连：刷新 token 后重新连接，并加入同一个 match
-async function reconnect(newToken, newRefreshToken) {
+// 4. 断线重连：刷新 token 后重新连接，并携带最新经纬度加入同一个 match
+async function reconnect(newToken, newRefreshToken, location) {
   const conn = await connectSocket(newToken, newRefreshToken)
-  return conn.socket.joinMatch(match.match_id)
+  return conn.socket.joinMatch(match.match_id, null, {
+    lat: location.lat,
+    lng: location.lng,
+  })
 }
 ```
 
@@ -1058,12 +1260,14 @@ async function reconnect(newToken, newRefreshToken) {
 
 ### 5.9 行牌流程与牌局消息
 
-三人全部 `ready` 后服务端自动发牌（三家各 20 张、底 20 张），先进入 `declaring` 爆牌声明阶段，规则由创建房间时的 `GameRuleConfig` 决定。
+三人全部 `ready` 后服务端自动发牌（三家各 20 张、底 20 张）。至少一家可爆牌时进入 `declaring` 声明阶段；三家都不能爆牌时跳过声明，直接下发 `phase=playing`。规则由创建房间时的 `GameRuleConfig` 决定。
 
 ```
-开局 (GAME_START + GAME_STATE，phase=declaring)
+开局（至少一家可爆牌）(GAME_START + GAME_STATE，phase=declaring)
    │  可 DeclareBao(19) 爆牌 / Pass(16) 放弃；默认 15 秒超时
    ▼
+开局（无人可爆牌）：跳过声明，直接 GAME_STATE phase=playing
+   │
 声明结束：庄家未爆牌补摸第 21 张；已爆牌不补摸
    │
    ▼
@@ -1413,6 +1617,14 @@ RPC 失败时，Nakama 返回错误信息，格式为：
 | `COMPETITION_NOT_FOUND` | 比赛不存在或已结束 | 比赛 ID 错误、比赛已结束、已退出/被移除、申请已处理 |
 | `COMPETITION_FORBIDDEN` | 没有比赛操作权限 | 非拥有者尝试审批/移除/结束/看排行榜，或拥有者尝试退出 |
 | `COMPETITION_MEMBER_REQUIRED` | 不是比赛有效成员 | 未加入比赛就尝试建房/进房/按比赛筛选历史 |
+| `SHOP_PRODUCT_NOT_FOUND` | 商品不存在或已下架 | `product_id` 错误、商品被下架、商品类型不匹配（如用道具 ID 充值） |
+| `SHOP_ORDER_NOT_FOUND` | 充值订单不存在 | 订单号错误或不属于当前用户 |
+| `SHOP_INSUFFICIENT_DIAMONDS` | 钻石余额不足 | 购买道具时余额小于商品单价 × 数量 |
+| `PAYMENT_CONFIG_MISSING` | 微信支付未配置 | 服务端缺少商户号/证书/通知地址，且未开启 mock |
+| `PAYMENT_UNAVAILABLE` | 微信支付暂不可用 | 微信下单接口超时或返回错误 |
+| `PAYMENT_OPENID_MISSING` | 缺少微信 openid | 用户不是通过微信登录，无法发起 JSAPI 支付 |
+| `PAYMENT_ORDER_STATE_CONFLICT` | 订单状态冲突 | 重复回调金额不一致、订单已关闭后收到支付成功 |
+| `RATE_LIMITED` | 请求过于频繁 | 创建充值或道具订单超过 10 次/分钟 |
 | `INTERNAL` | 服务端内部错误 | 账号创建、存储读写失败等 |
 
 ---
@@ -1423,6 +1635,13 @@ RPC 失败时，Nakama 返回错误信息，格式为：
 | --- | --- | --- |
 | `WECHAT_APP_ID` | 是 | 微信小程序 AppID |
 | `WECHAT_APP_SECRET` | 是 | 微信小程序 AppSecret |
+| `WECHAT_MCH_ID` | 否 | 微信支付商户号；未配置时充值接口返回 `PAYMENT_CONFIG_MISSING` |
+| `WECHAT_PAY_SERIAL_NO` | 否 | 商户 API 证书序列号 |
+| `WECHAT_PAY_API_V3_KEY` | 否 | 微信支付 API v3 密钥，必须 32 字节 |
+| `WECHAT_PAY_PRIVATE_KEY_FILE` | 否 | 商户私钥 PEM 文件路径，建议只读挂载到 `/run/secrets/wechatpay/apiclient_key.pem` |
+| `WECHAT_PAY_PLATFORM_CERT_FILE` | 否 | 微信支付平台证书路径，用于回调验签 |
+| `WECHAT_PAY_NOTIFY_URL` | 否 | 公网 HTTPS 回调地址，如 `https://api.example.com/daer/pay/notify` |
+| `WECHAT_PAY_MOCK` | 否 | 设为 `1` 时充值直接入账，**仅限本地开发**，生产必须关闭 |
 | `REDIS_ADDRESS` | 是 | Redis 地址，compose 内为 `redis:6379` |
 | `REDIS_PASSWORD` | 否 | Redis 密码 |
 | `REDIS_DB` | 否 | Redis 库编号，默认 `0` |
@@ -1435,6 +1654,13 @@ RPC 失败时，Nakama 返回错误信息，格式为：
 ```dotenv
 WECHAT_APP_ID=wx1234567890abcdef
 WECHAT_APP_SECRET=your_app_secret
+# 微信支付（未配置时可设置 WECHAT_PAY_MOCK=1 仅做本地联调）
+WECHAT_MCH_ID=1900000001
+WECHAT_PAY_SERIAL_NO=your_merchant_cert_serial
+WECHAT_PAY_API_V3_KEY=0123456789abcdef0123456789abcdef
+WECHAT_PAY_PRIVATE_KEY_FILE=/run/secrets/wechatpay/apiclient_key.pem
+WECHAT_PAY_PLATFORM_CERT_FILE=/run/secrets/wechatpay/platform_cert.pem
+WECHAT_PAY_NOTIFY_URL=https://api.example.com/daer/pay/notify
 ```
 
 对应微信服务端接口：`GET https://api.weixin.qq.com/sns/jscode2session`。
@@ -1447,10 +1673,50 @@ WECHAT_APP_SECRET=your_app_secret
 | --- | --- | --- | --- |
 | Nakama Storage | `wechat` / `session` | 仅服务端 | `openid`、`unionid`、`session_key`、更新时间 |
 | Nakama Storage | `profile` / `self` | 仅服务端 | `nickname`、`avatar_url`、更新时间 |
+| Nakama Storage | `daer_rounds` / `<round_id>` | 仅服务端 | 每局按玩家写入的对局摘要，供控制台 Storage 查询 |
+| Nakama Wallet | 货币 `DIAMOND` | - | `daer_wallets.diamonds` 的展示镜像，控制台用户详情可查 |
 | Redis | `daer:room:code:<room_id>` | - | 房间号 → match ID 映射，TTL 24 小时，对局结束时清理 |
 | PostgreSQL | `daer_competitions` | 服务端 | 比赛 ID、拥有者、创建时间、结束时间（`name` / `note` 为历史兼容列，新数据不再写入用户内容） |
 | PostgreSQL | `daer_competition_members` | 服务端 | 比赛成员与状态（`pending/active/left/removed/rejected`）、昵称、申请/加入时间 |
 | PostgreSQL | `daer_rounds.competition_id` | 服务端 | 每局所属比赛，空串表示不归属比赛 |
 | PostgreSQL | `daer_round_players.is_winner` | 服务端 | 该座位本局是否胡牌，用于排行榜胜局统计 |
+| PostgreSQL | `daer_wallets` | 服务端 | 用户钻石余额与累计充值钻石 |
+| PostgreSQL | `daer_diamond_ledger` | 服务端 | 钻石流水，`(reason, ref_id)` 唯一索引保证回调幂等 |
+| PostgreSQL | `daer_shop_products` | 服务端 | 商城商品；`kind=recharge` 为充值档位，`kind=item` 为钻石道具 |
+| PostgreSQL | `daer_payment_orders` | 服务端 | 微信充值订单，`out_trade_no` 主键、`transaction_id` 唯一 |
+| PostgreSQL | `daer_item_orders` | 服务端 | 钻石购买道具订单，`diamonds` 为单价、`quantity` 为数量 |
+| PostgreSQL | `daer_user_items` | 服务端 | 用户道具持有数量 |
 
 玩家资料、微信会话、牌局历史与比赛数据由 PostgreSQL 持久化；房间号映射存放在 Redis，房间内的实时状态由 Nakama 内存中的权威对局维护。
+
+## 10. Nakama 控制台可见性
+
+控制台自身不支持注册自定义页面，因此采用「镜像」方式把运营常用信息暴露到控制台已有页面。业务数据仍以 PostgreSQL 为准，镜像只用于查看。
+
+| 控制台页面 | 可见内容 | 来源 / 刷新时机 |
+| --- | --- | --- |
+| Users / 用户详情 → Wallet | 钻石余额（货币代码 `DIAMOND`）与变动流水 | `daer_wallets`；充值、道具购买成功后立即同步，用户打开钱包时也会校准 |
+| Users / 用户详情 → Storage | 每局对局摘要（房间、局序号、庄家、胡数、番型、本人得分、全场玩家得分） | `daer_rounds` 集合，key 为 `round_id`；每局历史落库成功后写入 |
+| Matches | 活跃房间的 match ID、人数与房间 label（房间号、模式、状态、局数、规则） | 进行中的 Nakama 权威对局，实时更新 |
+
+说明：
+
+- 钱包镜像采用「数据库余额 - 已镜像余额 = 差额」的方式更新，重复同步不会重复累加；控制台手工改动钱包会在下一次同步时被校准回数据库余额。
+- 对局历史以原始 JSON 展示，适合按用户或 `round_id` 定位；如需按时间、房间、比赛等多条件检索，仍应查询 PostgreSQL 或使用独立运营后台。
+- 充值订单、道具订单、比赛成员等自定义表不会出现在控制台中。
+
+**历史对局回填**
+
+上线前已产生的对局不会自动出现在控制台，可执行一次性脚本 [backfill-round-storage.sh](file:///Users/lichuan/Documents/Trae-CN/泸州大贰/daer_code/scripts/backfill-round-storage.sh)：
+
+```bash
+cd daer_code
+NAKAMA_URL=http://127.0.0.1:7350 \
+NAKAMA_HTTP_KEY=daer-runtime-http-key \
+BATCH_SIZE=500 \
+./scripts/backfill-round-storage.sh
+```
+
+- 脚本分页调用服务端 RPC `admin_backfill_round_storage`，按 `round_id` 幂等覆盖，可重复执行。
+- `NAKAMA_HTTP_KEY` 对应 Nakama 的 `runtime.http_key`，由 docker-compose 的 `NAKAMA_RUNTIME_HTTP_KEY` 配置；普通用户 token 调用该 RPC 会被拒绝。
+- 全部回填完成后，`storage` 表中 `collection=daer_rounds` 的记录数应与 `daer_round_players` 行数一致。

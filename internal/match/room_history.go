@@ -228,6 +228,9 @@ func (m *RoomMatch) runHistoryWorker() {
 		case task := <-m.saveCh:
 			ctx, cancel := context.WithTimeout(m.workerCtx, historySaveTimeout)
 			err := m.history.SaveRound(ctx, task.record, task.players, task.actions)
+			if err == nil {
+				_, _ = WriteRoundHistory(ctx, m.nk, m.logger, task.record, task.players)
+			}
 			cancel()
 			select {
 			case m.saveDone <- roundSaveResult{task: task, err: err}:

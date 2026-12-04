@@ -36,9 +36,11 @@ const (
 	opGameClaimZhao   = int64(daerapi.GameOpCode_GAME_OP_CLAIM_ZHAO)
 	opGameKeepDraw    = int64(daerapi.GameOpCode_GAME_OP_KEEP_DRAW)
 	opGameDeclareBao  = int64(daerapi.GameOpCode_GAME_OP_DECLARE_BAO)
+	opGameVoice       = int64(daerapi.GameOpCode_GAME_OP_VOICE)
 
 	eventGameState  = int64(daerapi.GameEventCode_GAME_EVENT_STATE)
 	eventGameResult = int64(daerapi.GameEventCode_GAME_EVENT_RESULT)
+	eventGameVoice  = int64(daerapi.GameEventCode_GAME_EVENT_VOICE)
 
 	// signalTerminate 是服务端内部信号：要求 match 在下一个 tick 结束（如建房绑定房号失败）。
 	signalTerminate = "terminate"

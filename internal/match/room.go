@@ -95,6 +95,8 @@ type RoomMatch struct {
 	profile nicknameProvider
 	history *database.Store
 	members competitionMembers
+	nk      runtime.NakamaModule
+	logger  runtime.Logger
 
 	// 单局历史串行落库 worker，避免数据库写入阻塞 MatchLoop。
 	historyOnce   sync.Once
@@ -108,8 +110,8 @@ type RoomMatch struct {
 	historyWarnAt time.Time // 上次输出落库积压告警的时间，用于限流
 }
 
-func NewRoomMatch(store *cache.RoomStore, profile nicknameProvider, history *database.Store) *RoomMatch {
-	return &RoomMatch{store: store, profile: profile, history: history, members: history}
+func NewRoomMatch(store *cache.RoomStore, profile nicknameProvider, history *database.Store, nk runtime.NakamaModule, logger runtime.Logger) *RoomMatch {
+	return &RoomMatch{store: store, profile: profile, history: history, members: history, nk: nk, logger: logger}
 }
 
 // MatchInit 根据创建房间时传入的参数初始化对局状态。
@@ -425,6 +427,12 @@ func (m *RoomMatch) MatchLoop(ctx context.Context, logger runtime.Logger, db *sq
 	for _, message := range messages {
 		p, exists := room.Players[message.GetUserId()]
 		if !exists {
+			continue
+		}
+
+		// 预设语音不改变牌局状态，任何房间阶段都可以直接广播。
+		if message.GetOpCode() == opGameVoice {
+			m.handleVoiceMessage(logger, dispatcher, room, p, message.GetData())
 			continue
 		}
 

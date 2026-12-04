@@ -29,7 +29,7 @@ func baoJunkHand() []Card {
 }
 
 func TestDeclareBaoRequiresTingHand(t *testing.T) {
-	e := NewEngine([]string{"u0", "u1", "u2"}, DefaultRuleConfig(), 0, 1)
+	e := NewEngine([]string{"u0", "u1", "u2"}, DefaultRuleConfig(), 0, 930)
 	if err := e.Start(); err != nil {
 		t.Fatalf("Start 失败: %v", err)
 	}
@@ -54,7 +54,7 @@ func TestDeclareBaoRequiresTingHand(t *testing.T) {
 
 func TestDeclareBaoWindowAndDealerExtraDraw(t *testing.T) {
 	t.Run("庄家爆牌不补摸", func(t *testing.T) {
-		e := NewEngine([]string{"u0", "u1", "u2"}, DefaultRuleConfig(), 0, 1)
+		e := NewEngine([]string{"u0", "u1", "u2"}, DefaultRuleConfig(), 0, 930)
 		if err := e.Start(); err != nil {
 			t.Fatalf("Start 失败: %v", err)
 		}
@@ -88,7 +88,7 @@ func TestDeclareBaoWindowAndDealerExtraDraw(t *testing.T) {
 	})
 
 	t.Run("闲家爆牌庄家仍补摸", func(t *testing.T) {
-		e := NewEngine([]string{"u0", "u1", "u2"}, DefaultRuleConfig(), 0, 1)
+		e := NewEngine([]string{"u0", "u1", "u2"}, DefaultRuleConfig(), 0, 930)
 		if err := e.Start(); err != nil {
 			t.Fatalf("Start 失败: %v", err)
 		}

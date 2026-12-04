@@ -13,6 +13,9 @@ func newStartedEngine(t *testing.T) *game.Engine {
 	if err := engine.Start(); err != nil {
 		t.Fatalf("Start 失败: %v", err)
 	}
+	if engine.Phase() != game.PhaseDeclaring {
+		return engine
+	}
 	for seat := 0; seat < engine.PlayerCount(); seat++ {
 		if err := engine.Pass(seat); err != nil {
 			t.Fatalf("座位 %d 放弃爆牌失败: %v", seat, err)
@@ -39,7 +42,7 @@ func TestProtoMessagesCarryProtocolVersion(t *testing.T) {
 
 // TestBuildGameStateProtoDeclaringPhase 锁定发牌后的爆牌声明阶段与表态字段下发。
 func TestBuildGameStateProtoDeclaringPhase(t *testing.T) {
-	engine := game.NewEngine([]string{"u0", "u1", "u2"}, game.DefaultRuleConfig(), 0, 7)
+	engine := game.NewEngine([]string{"u0", "u1", "u2"}, game.DefaultRuleConfig(), 0, 930)
 	if err := engine.Start(); err != nil {
 		t.Fatalf("Start 失败: %v", err)
 	}

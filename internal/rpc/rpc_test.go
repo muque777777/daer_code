@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	daerapi "github.com/muque777777/daer_code/api"
 	"github.com/muque777777/daer_code/internal/apperr"
 	"github.com/muque777777/daer_code/internal/codec"
+	"github.com/muque777777/daer_code/internal/service"
 )
 
 // fakeLogger 只关心 Error 调用次数，其余方法由嵌入的接口兜底。
@@ -27,15 +29,21 @@ type fakeRedis struct{ err error }
 
 func (f fakeRedis) Ping(context.Context) error { return f.err }
 
-// fakeInitializer 记录注册的 RPC ID；其余 Initializer 方法不会被调用。
+// fakeInitializer 记录注册的 RPC ID 与 HTTP 路径；其余 Initializer 方法不会被调用。
 type fakeInitializer struct {
 	runtime.Initializer
-	ids []string
-	err error
+	ids   []string
+	paths []string
+	err   error
 }
 
 func (f *fakeInitializer) RegisterRpc(id string, fn func(context.Context, runtime.Logger, *sql.DB, runtime.NakamaModule, string) (string, error)) error {
 	f.ids = append(f.ids, id)
+	return f.err
+}
+
+func (f *fakeInitializer) RegisterHttp(path string, fn func(http.ResponseWriter, *http.Request), methods ...string) error {
+	f.paths = append(f.paths, path)
 	return f.err
 }
 
@@ -196,9 +204,17 @@ func TestCompetitionLeaderboardRejectsInvalidWindow(t *testing.T) {
 	assertAppCode(t, err, apperr.CodeInvalidArgument)
 }
 
+func TestBackfillRoundStorageRequiresServerKey(t *testing.T) {
+	_, err := (&Handlers{}).backfillRoundStorage(sessionCtx("u1"), &fakeLogger{}, nil, nil, "")
+	if err == nil {
+		t.Fatal("客户端用户调用回填 RPC 应被拒绝")
+	}
+}
+
 func TestRegisterRegistersAllRPCs(t *testing.T) {
 	initializer := &fakeInitializer{}
-	if err := Register(initializer, nil, nil, nil, nil, nil, nil); err != nil {
+	shop := service.NewShop(nil, nil, nil, nil, true)
+	if err := Register(initializer, nil, nil, nil, nil, nil, shop, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -209,6 +225,9 @@ func TestRegisterRegistersAllRPCs(t *testing.T) {
 		"competition_create", "competition_end", "competition_apply", "competition_review",
 		"competition_leave", "competition_remove_member", "competition_list",
 		"competition_detail", "competition_leaderboard",
+		"shop_wallet_get", "shop_products_list", "shop_recharge_create", "shop_recharge_get", "shop_recharge_list",
+		"shop_items_list", "shop_item_purchase",
+		"admin_backfill_round_storage",
 	}
 	if len(initializer.ids) != len(want) {
 		t.Fatalf("注册 %d 个 RPC, 期望 %d：%v", len(initializer.ids), len(want), initializer.ids)
@@ -222,11 +241,14 @@ func TestRegisterRegistersAllRPCs(t *testing.T) {
 			t.Fatalf("缺少 RPC 注册: %s（实际：%v）", id, initializer.ids)
 		}
 	}
+	if len(initializer.paths) != 1 || initializer.paths[0] != "/daer/pay/notify" {
+		t.Fatalf("支付回调路径注册异常: %v", initializer.paths)
+	}
 }
 
 func TestRegisterPropagatesError(t *testing.T) {
 	initializer := &fakeInitializer{err: errors.New("boom")}
-	if err := Register(initializer, nil, nil, nil, nil, nil, nil); err == nil {
+	if err := Register(initializer, nil, nil, nil, nil, nil, nil, nil); err == nil {
 		t.Fatal("RegisterRpc 失败时应返回错误")
 	}
 }

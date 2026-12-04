@@ -20,8 +20,12 @@ func controlledEngine(cfg RuleConfig) *Engine {
 }
 
 // closeDeclaring 让三家在发牌声明阶段全部放弃爆牌，推进到庄家行牌。
+// 若开局时无人可爆牌，引擎已自动跳过声明阶段，此时直接返回。
 func closeDeclaring(t *testing.T, e *Engine) {
 	t.Helper()
+	if e.Phase() != PhaseDeclaring {
+		return
+	}
 	for seat := 0; seat < 3; seat++ {
 		if err := e.Pass(seat); err != nil {
 			t.Fatalf("座位 %d 放弃爆牌失败: %v", seat, err)
@@ -30,33 +34,58 @@ func closeDeclaring(t *testing.T, e *Engine) {
 }
 
 func TestEngineStartDeal(t *testing.T) {
-	e := NewEngine([]string{"u0", "u1", "u2"}, DefaultRuleConfig(), 0, 1)
-	if err := e.Start(); err != nil {
-		t.Fatalf("Start 失败: %v", err)
-	}
-	for seat := 0; seat < 3; seat++ {
-		if got := len(e.Player(seat).Hand); got != 20 {
-			t.Fatalf("座位 %d 手牌 = %d, 期望 20", seat, got)
+	t.Run("无人可爆牌时跳过声明阶段", func(t *testing.T) {
+		e := NewEngine([]string{"u0", "u1", "u2"}, DefaultRuleConfig(), 0, 1)
+		if err := e.Start(); err != nil {
+			t.Fatalf("Start 失败: %v", err)
 		}
-	}
-	for _, seat := range []int{1, 2} {
-		if e.Player(seat).HasEntered {
-			t.Fatalf("闲家 %d 起手不应视为已进牌", seat)
+		if e.Phase() != PhasePlaying || e.CurrentSeat() != 0 || !e.turn.awaiting {
+			t.Fatalf("开局状态错误: phase=%v current=%d awaiting=%v", e.Phase(), e.CurrentSeat(), e.turn.awaiting)
 		}
-	}
-	if e.WallRemain() != 20 || !e.ExposedWallCard().Valid() {
-		t.Fatalf("底牌或示众牌错误: remain=%d exposed=%v", e.WallRemain(), e.ExposedWallCard())
-	}
-	if e.CurrentSeat() != 0 || e.Phase() != PhaseDeclaring {
-		t.Fatalf("开局状态错误: current=%d phase=%v", e.CurrentSeat(), e.Phase())
-	}
-	total := e.WallRemain()
-	for seat := 0; seat < 3; seat++ {
-		total += len(e.Player(seat).Hand)
-	}
-	if total != TotalCards {
-		t.Fatalf("牌数合计 = %d, 期望 %d", total, TotalCards)
-	}
+		// 三家都不能爆牌：庄家直接补摸到 21 张，其余两家各 20 张。
+		if got := len(e.Player(0).Hand); got != 21 {
+			t.Fatalf("庄家手牌 = %d, 期望 21", got)
+		}
+		for _, seat := range []int{1, 2} {
+			if got := len(e.Player(seat).Hand); got != 20 {
+				t.Fatalf("座位 %d 手牌 = %d, 期望 20", seat, got)
+			}
+			if e.Player(seat).HasEntered {
+				t.Fatalf("闲家 %d 起手不应视为已进牌", seat)
+			}
+		}
+		if e.WallRemain() != 19 || !e.ExposedWallCard().Valid() {
+			t.Fatalf("底牌或示众牌错误: remain=%d exposed=%v", e.WallRemain(), e.ExposedWallCard())
+		}
+		if !e.DeclareExpiry().IsZero() {
+			t.Fatalf("跳过声明阶段后不应有声明截止时间: %v", e.DeclareExpiry())
+		}
+		total := e.WallRemain()
+		for seat := 0; seat < 3; seat++ {
+			total += len(e.Player(seat).Hand)
+		}
+		if total != TotalCards {
+			t.Fatalf("牌数合计 = %d, 期望 %d", total, TotalCards)
+		}
+	})
+
+	t.Run("有人可爆牌时进入声明阶段", func(t *testing.T) {
+		e := NewEngine([]string{"u0", "u1", "u2"}, DefaultRuleConfig(), 0, 930)
+		if err := e.Start(); err != nil {
+			t.Fatalf("Start 失败: %v", err)
+		}
+		if e.Phase() != PhaseDeclaring || e.CurrentSeat() != 0 {
+			t.Fatalf("开局状态错误: phase=%v current=%d", e.Phase(), e.CurrentSeat())
+		}
+		for seat := 0; seat < 3; seat++ {
+			if got := len(e.Player(seat).Hand); got != 20 {
+				t.Fatalf("座位 %d 手牌 = %d, 期望 20", seat, got)
+			}
+		}
+		if e.WallRemain() != 20 || !e.ExposedWallCard().Valid() {
+			t.Fatalf("底牌或示众牌错误: remain=%d exposed=%v", e.WallRemain(), e.ExposedWallCard())
+		}
+	})
 }
 
 func TestEngineDiscardAndAdvance(t *testing.T) {
