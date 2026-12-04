@@ -1,0 +1,194 @@
+syntax = "proto3";
+
+package daer.api;
+
+import "google/protobuf/wrappers.proto";
+
+option go_package = "github.com/muque777777/daer_code/api;api";
+
+// ============================================================================
+// Nakama 传输层协议（客户端对接用）
+//
+// 本文件只描述泸州大贰实际使用的 Nakama 原生接口，不包含业务消息：
+//   - HTTP：设备认证、会话刷新
+//   - WebSocket：对局传输帧（Envelope 子集）
+// 业务 payload（RoomState、GameState、GameResult 等）定义在 room.proto /
+// game.proto / auth.proto 等文件中，通过 match_data_send / match_data 的
+// op_code + data 承载，opCode 清单见 docs/api.md 5.5 节。
+//
+// 协议约定：
+//   1. 业务 RPC 统一走 HTTP：POST /v2/rpc/{rpc_id}?unwrap=true
+//      请求体与响应体都是裸 Base64 文本（Base64(protobuf bytes)），不要再包一层
+//      JSON 字符串；对应业务消息见 auth.proto / room.proto / game.proto 等。
+//   2. WebSocket 地址：ws(s)://<host>:7350/ws?token=<session_token>&format=json
+//      token 只在握手参数或 Authorization 头中提供，不存在单独的认证帧。
+//   3. JSON 模式下每一帧是一个 Envelope 的 JSON 对象，字段名使用 protobuf JSON
+//      映射（lowerCamelCase），例如 match_data 对应 "matchData"。
+//   4. MatchData.data / MatchDataSend.data 在 JSON 中是标准 Base64 字符串，
+//      解码后才是业务 protobuf 消息。
+//   5. op_code 为 int64，服务端推送的 JSON 中可能序列化为字符串（如 "100"），
+//      客户端比较前建议先 Number(op_code)。
+//   6. 单帧上限 4096 字节；房间内所有广播均 reliable=true。
+//   7. 下方消息的字段名与字段编号与 nakama-common v1.44.2 的
+//      rtapi/realtime.proto、api/api.proto 完全一致，禁止重新编号，否则无法与
+//      Nakama 服务端/官方 SDK 互操作。
+// ============================================================================
+
+// Envelope 是 WebSocket 每一帧的外层结构。
+// 本项目只使用下面列出的分支，不使用 channel_*、matchmaker_*、party_*、
+// status_*、stream_* 等其他 Nakama 帧。
+message Envelope {
+  // 客户端请求标识。客户端发送时可携带，服务端回执（match、error 等）会原样带回，
+  // 用于请求与响应配对。
+  string cid = 1;
+
+  oneof message {
+    Error error = 11;                             // 服务端 → 客户端：请求失败
+    Match match = 12;                             // 服务端 → 客户端：match_join 成功回执
+    MatchData match_data = 14;                    // 服务端 → 客户端：业务消息推送
+    MatchDataSend match_data_send = 15;           // 客户端 → 服务端：发送业务消息
+    MatchJoin match_join = 16;                    // 客户端 → 服务端：加入对局
+    MatchLeave match_leave = 17;                  // 客户端 → 服务端：离开对局
+    MatchPresenceEvent match_presence_event = 18; // 服务端 → 客户端：成员加入/离开
+    Rpc rpc = 24;                                 // 双向：WebSocket 方式调用 RPC（可选）
+    Ping ping = 32;                               // 双向：心跳
+    Pong pong = 33;                               // 双向：心跳响应
+  }
+}
+
+// Match 是 match_join 成功后的对局回执。
+message Match {
+  string match_id = 1;                    // Nakama match ID，与 room_create/room_join 返回的一致。
+  bool authoritative = 2;                 // 服务端权威对局，本服务固定为 true。
+  google.protobuf.StringValue label = 3;  // 对局标签，通常为空。
+  int32 size = 4;                         // 当前对局人数。
+  repeated UserPresence presences = 5;    // 当前对局内的所有连接。
+  UserPresence self = 6;                  // 当前客户端自己的 presence。
+}
+
+// MatchData 是服务端推送的业务消息。
+message MatchData {
+  string match_id = 1;      // 对局 ID。
+  UserPresence presence = 2; // 消息发送者；服务端广播时可能是空对象。
+  int64 op_code = 3;        // 业务 opCode，取值见 room.proto / game.proto 中的枚举。
+  bytes data = 4;           // 业务消息序列化后的字节；JSON 中为标准 Base64 字符串。
+  bool reliable = 5;        // 是否可靠投递，本服务房间广播恒为 true。
+}
+
+// MatchDataSend 是客户端发送业务消息的帧。
+message MatchDataSend {
+  string match_id = 1;                // 对局 ID。
+  int64 op_code = 2;                  // 业务 opCode。
+  bytes data = 3;                     // 业务消息序列化后的字节；JSON 中为标准 Base64 字符串。
+  repeated UserPresence presences = 4; // 仅投递给指定玩家；留空表示广播给全房。
+  bool reliable = 5;                  // 建议 true，保证顺序与到达。
+}
+
+// MatchJoin 是客户端加入对局（joinMatch）的帧。
+message MatchJoin {
+  oneof id {
+    string match_id = 1; // 对局 ID；本项目只用这一种方式。
+    string token = 2;    // 匹配结果 token，本项目不使用。
+  }
+  // 进房元数据。本项目通过 metadata 上报经纬度：
+  //   {"lat": "28.8891", "lng": "105.4433"}
+  // 值为字符串，缺省表示不上报位置。
+  map<string, string> metadata = 3;
+}
+
+// MatchLeave 是客户端离开对局的帧。最后一人离开时对局结束。
+message MatchLeave {
+  string match_id = 1; // 对局 ID。
+}
+
+// MatchPresenceEvent 是房间成员变化通知，仅用于界面提示；
+// 座位、准备状态等以 RoomState（op_code=100/103）为准。
+message MatchPresenceEvent {
+  string match_id = 1;          // 对局 ID。
+  repeated UserPresence joins = 2;  // 新加入的连接。
+  repeated UserPresence leaves = 3; // 离开/断线的连接。
+}
+
+// UserPresence 描述一个连接（同一用户可能有多个连接）。
+message UserPresence {
+  string user_id = 1;                       // 用户 ID，与历史记录、座位中的 user_id 一致。
+  string session_id = 2;                    // 连接 ID，用于区分同一用户的不同会话。
+  string username = 3;                      // Nakama 用户名，可能为空。
+  bool persistence = 4;                     // 是否持久化消息，本项目不使用。
+  google.protobuf.StringValue status = 5;   // 自定义状态，通常为空。
+}
+
+// Ping 心跳请求，客户端定期发送以保活；服务端回 Pong。
+message Ping {}
+
+// Pong 心跳响应。
+message Pong {}
+
+// Error 是服务端返回的传输层错误（连接、进房、帧格式等问题）。
+// 业务错误由各 RPC 通过 HTTP 状态码与错误文本返回，见 docs/api.md 第 7 节。
+message Error {
+  enum Code {
+    RUNTIME_EXCEPTION = 0;          // 服务端运行时异常。
+    UNRECOGNIZED_PAYLOAD = 1;       // 无法识别的消息。
+    MISSING_PAYLOAD = 2;            // 消息体缺失。
+    BAD_INPUT = 3;                  // 字段格式错误。
+    MATCH_NOT_FOUND = 4;            // 对局不存在（房间已结束或 match_id 错误）。
+    MATCH_JOIN_REJECTED = 5;        // 进房被拒绝（例如对局已满）。
+    RUNTIME_FUNCTION_NOT_FOUND = 6; // 服务端函数不存在。
+    RUNTIME_FUNCTION_EXCEPTION = 7; // 服务端函数执行异常。
+  }
+
+  int32 code = 1;                  // 错误码，取值对应上面的 Code 枚举。
+  string message = 2;              // 英文错误描述，用于排查，不要直接展示给玩家。
+  map<string, string> context = 3; // 附加信息，可能为空。
+}
+
+// Rpc 是 WebSocket 方式调用 RPC 的帧（可选）。
+// 本项目业务 RPC 推荐直接走 HTTP；若使用 WebSocket RPC，payload 同样是
+// Base64(protobuf bytes) 字符串，不是 JSON 对象。
+message Rpc {
+  string id = 1;       // RPC ID，如 "user_get_profile"。
+  string payload = 2;  // Base64(protobuf 请求体)。
+  string http_key = 3; // 服务端 HTTP key，客户端不使用。
+}
+
+// ============================================================================
+// HTTP 登录与会话
+//
+// 微信小程序主流程使用 auth_wechat_login（见 auth.proto），本节的设备认证
+// 仅作为 Web 端/调试端的可选登录方式：
+//   POST /v2/account/authenticate/device?create=true
+//   Content-Type: application/json
+//   {"account": {"id": "<device_id>"}, "create": true}
+// 响应为 Session（JSON）。
+// ============================================================================
+
+// AccountDevice 设备账号信息。
+message AccountDevice {
+  string id = 1;                  // 设备唯一标识，由客户端生成并持久化。
+  map<string, string> vars = 2;   // 附加信息，会写入会话 token。
+}
+
+// AuthenticateDeviceRequest 设备认证请求。
+message AuthenticateDeviceRequest {
+  AccountDevice account = 1;                 // 设备账号。
+  google.protobuf.BoolValue create = 2;      // 账号不存在时是否自动注册。
+  string username = 3;                       // 注册时设置的用户名，需唯一，可留空。
+}
+
+// Session 是 Nakama 会话，登录（含 auth_wechat_login）与刷新接口都返回该结构。
+message Session {
+  bool created = 1;         // true 表示本次登录同时完成了注册。
+  string token = 2;         // 会话 JWT，用于 HTTP Authorization 与 WebSocket 握手。
+  string refresh_token = 3; // 刷新 token，token 过期前用它换取新会话。
+}
+
+// AccountRefresh 是刷新会话的请求体：
+//   POST /v2/account/session/refresh
+//   Content-Type: application/json
+//   {"token": "<refresh_token>"}
+// 注意：Nakama 官方字段名是 token，值填登录返回的 refresh_token。
+message AccountRefresh {
+  string token = 1;              // 登录返回的 refresh_token。
+  map<string, string> vars = 2;  // 附加信息，会写入新会话 token，通常留空。
+}

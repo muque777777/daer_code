@@ -1,0 +1,169 @@
+syntax = "proto3";
+
+package daer.api;
+
+option go_package = "github.com/muque777777/daer_code/api;api";
+
+// ============================================================================
+// 商城 / 钻石 / 充值
+//
+// 对应 RPC：
+//   shop_wallet_get        -> GetWalletRequest        / GetWalletResponse
+//   shop_products_list     -> ListShopProductsRequest / ListShopProductsResponse
+//   shop_recharge_create   -> CreateRechargeOrderRequest / CreateRechargeOrderResponse
+//   shop_recharge_get      -> GetRechargeOrderRequest / GetRechargeOrderResponse
+//   shop_recharge_list     -> ListRechargeOrdersRequest / ListRechargeOrdersResponse
+//   shop_items_list        -> ListInventoryRequest / ListInventoryResponse
+//   shop_item_purchase     -> PurchaseItemRequest / PurchaseItemResponse
+//
+// 支付回调不是 RPC，而是公开 HTTP 接口：
+//   POST {server}/daer/pay/notify
+// 由微信支付服务端调用，客户端不需要也不应该调用该地址。
+//
+// 充值档位（kind = "recharge"）用人民币购买钻石；道具商品（kind = "item"）
+// 用钻石购买，购买后写入用户背包 daer_user_items。
+// ============================================================================
+
+// ShopProduct 商城商品。
+// 充值档位：diamonds 表示购买后到账钻石，price_fen 为人民币价格（分）。
+// 道具商品：kind = "item" 时 diamonds 表示售价钻石，price_fen 为 0。
+message ShopProduct {
+  string product_id = 1;      // 商品唯一 ID，如 diamond_60。
+  string kind = 2;            // recharge = 充值档位；item = 钻石道具。
+  string name = 3;            // 展示名称。
+  string description = 4;     // 展示描述。
+  int64 diamonds = 5;         // 充值到账钻石；道具商品为单价钻石。
+  int64 bonus_diamonds = 6;   // 额外赠送钻石，仅充值档位使用。
+  int64 price_fen = 7;        // 人民币价格（分），仅充值档位使用。
+  string icon_url = 8;        // 商品图标 URL，可为空。
+  int32 sort_order = 9;       // 排序值，越小越靠前。
+}
+
+// DiamondWallet 钻石钱包。
+message DiamondWallet {
+  int64 diamonds = 1;         // 当前钻石余额。
+  int64 total_recharged = 2;  // 累计充值获得的钻石（含赠送）。
+}
+
+// DiamondLedgerEntry 钻石流水。
+message DiamondLedgerEntry {
+  int64 ledger_id = 1;        // 流水 ID，单调递增。
+  int64 delta = 2;            // 变动值，正数为增加。
+  int64 balance_after = 3;    // 变动后余额。
+  string reason = 4;          // recharge / purchase / refund / admin。
+  string ref_id = 5;          // 关联订单号等业务引用。
+  int64 created_at = 6;       // Unix 秒。
+}
+
+// GetWalletRequest 查询当前用户钻石钱包。
+message GetWalletRequest {}
+
+// GetWalletResponse 钻石钱包与最近流水。
+message GetWalletResponse {
+  DiamondWallet wallet = 1;
+  repeated DiamondLedgerEntry recent_ledger = 2; // 最近 20 条流水，按时间倒序。
+}
+
+// ListShopProductsRequest 查询商城商品。
+message ListShopProductsRequest {
+  string kind = 1; // 可选：recharge / item；为空表示全部上架商品。
+}
+
+// ListShopProductsResponse 商城商品列表。
+message ListShopProductsResponse {
+  repeated ShopProduct products = 1;
+}
+
+// PayParams 微信小程序 wx.requestPayment 所需参数。
+message PayParams {
+  string time_stamp = 1; // 秒级时间戳字符串。
+  string nonce_str = 2;  // 随机字符串。
+  string package = 3;    // prepay_id=wx...
+  string sign_type = 4;  // 固定 RSA。
+  string pay_sign = 5;   // 商户私钥签名结果。
+}
+
+// CreateRechargeOrderRequest 创建充值订单。
+message CreateRechargeOrderRequest {
+  string product_id = 1; // 必填，充值档位 ID。
+}
+
+// CreateRechargeOrderResponse 创建充值订单响应。
+message CreateRechargeOrderResponse {
+  string order_id = 1;             // 商户订单号。
+  string status = 2;               // created / paid / closed / failed。
+  int64 diamonds = 3;              // 基础钻石。
+  int64 bonus_diamonds = 4;        // 赠送钻石。
+  int64 amount_fen = 5;            // 应付金额（分）。
+  bool mock = 6;                   // true 表示本地 mock 支付已直接入账。
+  PayParams pay_params = 7;        // 非 mock 时为小程序支付参数。
+}
+
+// RechargeOrder 充值订单。
+message RechargeOrder {
+  string order_id = 1;        // 商户订单号。
+  string product_id = 2;      // 商品 ID。
+  string product_name = 3;    // 商品名称快照。
+  string status = 4;          // created / paid / closed / failed / refunded。
+  int64 diamonds = 5;         // 基础钻石。
+  int64 bonus_diamonds = 6;   // 赠送钻石。
+  int64 amount_fen = 7;       // 订单金额（分）。
+  int64 created_at = 8;       // Unix 秒。
+  int64 paid_at = 9;          // Unix 秒；未支付为 0。
+}
+
+// GetRechargeOrderRequest 查询单笔充值订单。
+message GetRechargeOrderRequest {
+  string order_id = 1; // 必填，创建订单时返回的 order_id。
+}
+
+// GetRechargeOrderResponse 单笔充值订单。
+message GetRechargeOrderResponse {
+  RechargeOrder order = 1;
+}
+
+// ListRechargeOrdersRequest 查询充值订单列表。
+message ListRechargeOrdersRequest {
+  int32 limit = 1;  // 1-50，默认 20。
+  string cursor = 2; // 上一页返回的 next_cursor，首页留空。
+}
+
+// ListRechargeOrdersResponse 充值订单列表。
+message ListRechargeOrdersResponse {
+  repeated RechargeOrder orders = 1;
+  string next_cursor = 2; // 为空表示没有更多。
+}
+
+// InventoryItem 用户背包中的一个道具。
+message InventoryItem {
+  string product_id = 1;   // 商品 ID。
+  string name = 2;         // 道具名称。
+  string description = 3;  // 道具描述。
+  string icon_url = 4;     // 图标 URL，可为空。
+  int64 quantity = 5;      // 持有数量。
+}
+
+// ListInventoryRequest 查询我的道具背包。
+message ListInventoryRequest {}
+
+// ListInventoryResponse 我的道具背包。
+message ListInventoryResponse {
+  repeated InventoryItem items = 1;
+}
+
+// PurchaseItemRequest 使用钻石购买道具。
+message PurchaseItemRequest {
+  string product_id = 1; // 必填，道具商品 ID。
+  int32 quantity = 2;    // 购买数量 1-99，传 0 按 1 处理。
+}
+
+// PurchaseItemResponse 道具购买结果。
+message PurchaseItemResponse {
+  string order_id = 1;        // 道具订单号。
+  string product_id = 2;      // 商品 ID。
+  string product_name = 3;    // 商品名称快照。
+  int32 quantity = 4;         // 购买数量。
+  int64 unit_diamonds = 5;    // 单价钻石。
+  int64 total_diamonds = 6;   // 本次共消耗钻石。
+  int64 balance_after = 7;    // 购买后钻石余额。
+}
