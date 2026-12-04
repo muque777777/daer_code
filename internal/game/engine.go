@@ -14,6 +14,8 @@ const (
 	PhasePlaying Phase = iota + 1
 	PhaseClaiming
 	PhaseFinished
+	// PhaseDeclaring 是发牌后的爆牌声明阶段，三家同时决定是否叫牌。
+	PhaseDeclaring
 )
 
 func (p Phase) String() string {
@@ -24,6 +26,8 @@ func (p Phase) String() string {
 		return "claiming"
 	case PhaseFinished:
 		return "finished"
+	case PhaseDeclaring:
+		return "declaring"
 	default:
 		return "unknown"
 	}
@@ -42,6 +46,7 @@ var (
 	ErrMustDeclareQuad = errors.New("垅须示众，请先声明招或垅")
 	ErrCannotBreakKan  = errors.New("坎不可破，不能打出坎牌")
 	ErrMustDiscardDraw = errors.New("本轮只能打出翻牌，不能打手牌")
+	ErrCannotBao       = errors.New("当前手牌不满足爆牌条件")
 )
 
 // 牌河标记，与 PlayerState.Discards 一一对应，用于前端区分翻牌和手动打牌。
@@ -73,6 +78,10 @@ type PlayerState struct {
 	ZhaoCount       int
 	QuadActionCount int
 	Out             bool
+	// Bao 表示本局已爆牌（叫牌）：不能吃碰，有招必须招，招牌后免出牌。
+	Bao bool
+	// DeclareResponded 表示该座位已在发牌声明阶段表态（爆牌或放弃）。
+	DeclareResponded bool
 
 	lastDraw    Card
 	dealtQuads  map[Card]bool // 发牌时即已凑齐四张的牌面，仅这些可声明为垅
@@ -128,6 +137,7 @@ type RoundResult struct {
 	NextDealerSeat int
 	TotalDeltas    []int
 	TingSeats      []int
+	BaoSeats       []int
 }
 
 // turnState 聚合摸牌、出牌与回合推进相关状态。
@@ -161,6 +171,12 @@ type claimState struct {
 	timeout         time.Duration
 }
 
+// declareState 聚合发牌后的爆牌声明阶段状态。
+type declareState struct {
+	expiry  time.Time
+	timeout time.Duration
+}
+
 // settleState 聚合底牌、结算结果与行牌流水。
 type settleState struct {
 	exposedWall Card
@@ -180,9 +196,10 @@ type Engine struct {
 	players []*PlayerState
 	dealer  int
 
-	turn   turnState
-	claim  claimState
-	settle settleState
+	turn    turnState
+	claim   claimState
+	declare declareState
+	settle  settleState
 }
 
 // NewEngine 创建一局尚未发牌的引擎。
@@ -205,6 +222,9 @@ func NewEngine(userIDs []string, cfg RuleConfig, dealerSeat int, seed int64) *En
 		turn: turnState{
 			timeout: 30 * time.Second,
 		},
+		declare: declareState{
+			timeout: 15 * time.Second,
+		},
 		settle: settleState{
 			firstWinner: -1,
 			totalDeltas: make([]int, len(userIDs)),
@@ -218,7 +238,12 @@ func (e *Engine) SetClaimTimeout(d time.Duration) { e.claim.timeout = d }
 // SetTurnTimeout 设置自由行动阶段的出牌时限；超时由 ExpireTurn 自动代打。
 func (e *Engine) SetTurnTimeout(d time.Duration) { e.turn.timeout = d }
 
-// Start 洗牌发牌：庄 21、闲 20、底 19，并示众底牌最后一张。
+// SetDeclareTimeout 设置发牌后爆牌声明阶段的时限；超时未表态视为放弃。
+// 传 0 表示不设超时，一直等待玩家操作。
+func (e *Engine) SetDeclareTimeout(d time.Duration) { e.declare.timeout = d }
+
+// Start 洗牌发牌：三家各 20 张、底牌 20 张，示众底牌最后一张，随后进入爆牌声明阶段。
+// 庄家不爆牌时在声明结束后补摸 1 张底牌，凑成 21 张庄家起手。
 func (e *Engine) Start() error {
 	if len(e.players) != 3 {
 		return fmt.Errorf("当前引擎仅支持 3 人，当前 %d 人", len(e.players))
@@ -230,14 +255,12 @@ func (e *Engine) Start() error {
 	Shuffle(deck, e.rng)
 	idx := 0
 	for seat := range e.players {
-		count := 20
-		if seat == e.dealer {
-			count = 21
-		}
+		const count = 20
 		e.players[seat].Hand = append([]Card(nil), deck[idx:idx+count]...)
 		idx += count
 		sortHand(e.players[seat].Hand)
 		e.players[seat].dealtQuads = dealtQuads(e.players[seat].Hand)
+		// 庄家视为已进牌，可先声明垅再打牌；闲家须真正进牌后才可示众垅。
 		e.players[seat].HasEntered = seat == e.dealer
 	}
 	e.turn.wall = append([]Card(nil), deck[idx:]...)
@@ -246,11 +269,12 @@ func (e *Engine) Start() error {
 	if !e.settle.circleCard.IsRed() {
 		e.settle.circleCard = Card{Suit: SuitLower, Rank: 2}
 	}
-	e.turn.phase = PhasePlaying
+	e.turn.phase = PhaseDeclaring
 	e.turn.current = e.dealer
-	e.turn.awaiting = true
+	e.turn.awaiting = false
+	// 声明阶段仍属于“开局未行牌”，允许所有座位先声明起手特殊胡。
 	e.turn.opening = true
-	e.armTurnDeadline()
+	e.armDeclareDeadline()
 	e.recordAction("start", e.dealer, nil, -1, fmt.Sprintf("底牌 %d 张", len(e.turn.wall)))
 	return nil
 }
@@ -268,6 +292,14 @@ func (e *Engine) Result() *RoundResult { return e.settle.result }
 func (e *Engine) ResultSeq() int { return e.settle.resultSeq }
 
 func (e *Engine) ExposedWallCard() Card { return e.settle.exposedWall }
+
+// DeclareExpiry 返回爆牌声明阶段的截止时间；未设超时或不在声明阶段时为零值。
+func (e *Engine) DeclareExpiry() time.Time {
+	if e.turn.phase != PhaseDeclaring {
+		return time.Time{}
+	}
+	return e.declare.expiry
+}
 
 func (e *Engine) CircleCard() Card { return e.settle.circleCard }
 

@@ -35,6 +35,7 @@ const (
 	opGamePass        = int64(daerapi.GameOpCode_GAME_OP_PASS)
 	opGameClaimZhao   = int64(daerapi.GameOpCode_GAME_OP_CLAIM_ZHAO)
 	opGameKeepDraw    = int64(daerapi.GameOpCode_GAME_OP_KEEP_DRAW)
+	opGameDeclareBao  = int64(daerapi.GameOpCode_GAME_OP_DECLARE_BAO)
 
 	eventGameState  = int64(daerapi.GameEventCode_GAME_EVENT_STATE)
 	eventGameResult = int64(daerapi.GameEventCode_GAME_EVENT_RESULT)

@@ -13,6 +13,11 @@ func newStartedEngine(t *testing.T) *game.Engine {
 	if err := engine.Start(); err != nil {
 		t.Fatalf("Start 失败: %v", err)
 	}
+	for seat := 0; seat < engine.PlayerCount(); seat++ {
+		if err := engine.Pass(seat); err != nil {
+			t.Fatalf("座位 %d 放弃爆牌失败: %v", seat, err)
+		}
+	}
 	return engine
 }
 
@@ -29,6 +34,39 @@ func TestProtoMessagesCarryProtocolVersion(t *testing.T) {
 	}
 	if got := buildGameResultProto(room, &game.RoundResult{}).GetProtocolVersion(); got != daerapi.ProtocolVersion {
 		t.Fatalf("GameResult.protocol_version = %d, 期望 %d", got, daerapi.ProtocolVersion)
+	}
+}
+
+// TestBuildGameStateProtoDeclaringPhase 锁定发牌后的爆牌声明阶段与表态字段下发。
+func TestBuildGameStateProtoDeclaringPhase(t *testing.T) {
+	engine := game.NewEngine([]string{"u0", "u1", "u2"}, game.DefaultRuleConfig(), 0, 7)
+	if err := engine.Start(); err != nil {
+		t.Fatalf("Start 失败: %v", err)
+	}
+	room := &roomState{RoomID: "room", Engine: engine}
+
+	gs := buildGameStateProto(room, engine.SnapshotFor(0))
+	if gs.GetPhase() != game.PhaseDeclaring.String() {
+		t.Fatalf("Phase = %q, 期望 %q", gs.GetPhase(), game.PhaseDeclaring.String())
+	}
+	if gs.GetDeclareDeadlineMs() == 0 {
+		t.Fatal("声明阶段应下发 declare_deadline_ms")
+	}
+	for seat, p := range gs.GetPlayers() {
+		if p.GetDeclareResponded() {
+			t.Fatalf("座位 %d 尚未表态，declare_responded 应为 false", seat)
+		}
+	}
+
+	if err := engine.Pass(1); err != nil {
+		t.Fatalf("座位 1 放弃爆牌失败: %v", err)
+	}
+	gs = buildGameStateProto(room, engine.SnapshotFor(0))
+	if !gs.GetPlayers()[1].GetDeclareResponded() {
+		t.Fatal("座位 1 已放弃爆牌，declare_responded 应为 true")
+	}
+	if got := len(gs.GetSelfHand()); got != 20 {
+		t.Fatalf("声明阶段 SelfHand = %d 张, 期望 20", got)
 	}
 }
 

@@ -837,6 +837,7 @@ const match = await socket.joinMatch(matchId)
 | 客户端 → 服务端 | `16` | `GAME_OP_PASS` | `PassRequest` |
 | 客户端 → 服务端 | `17` | `GAME_OP_CLAIM_ZHAO` | `ClaimZhaoRequest` |
 | 客户端 → 服务端 | `18` | `GAME_OP_KEEP_DRAW`（已废弃） | `KeepDrawRequest`，服务端按 `PASS` 处理 |
+| 客户端 → 服务端 | `19` | `GAME_OP_DECLARE_BAO` | `DeclareBaoRequest`，发牌声明阶段爆牌/叫牌；不爆牌用 `PASS(16)` |
 | 服务端 → 客户端 | `200` | `GAME_EVENT_STATE` | `GameState`（按玩家私发） |
 | 服务端 → 客户端 | `201` | `GAME_EVENT_RESULT` | `GameResult`（全员广播） |
 
@@ -1057,10 +1058,13 @@ async function reconnect(newToken, newRefreshToken) {
 
 ### 5.9 行牌流程与牌局消息
 
-三人全部 `ready` 后服务端自动发牌（庄 21 / 闲 20 / 底 19），随后进入行牌，规则由创建房间时的 `GameRuleConfig` 决定。
+三人全部 `ready` 后服务端自动发牌（三家各 20 张、底 20 张），先进入 `declaring` 爆牌声明阶段，规则由创建房间时的 `GameRuleConfig` 决定。
 
 ```
-开局 (GAME_START + GAME_STATE)
+开局 (GAME_START + GAME_STATE，phase=declaring)
+   │  可 DeclareBao(19) 爆牌 / Pass(16) 放弃；默认 15 秒超时
+   ▼
+声明结束：庄家未爆牌补摸第 21 张；已爆牌不补摸
    │
    ▼
 轮到 current_seat：已进牌待打牌
@@ -1081,7 +1085,7 @@ async function reconnect(newToken, newRefreshToken) {
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `room_id` | string | 房间号 |
-| `phase` | string | `playing` / `claiming` / `finished` |
+| `phase` | string | `declaring` / `playing` / `claiming` / `finished` |
 | `current_seat` | int32 | 当前行动座位 |
 | `dealer_seat` | int32 | 庄家座位（首期为 0） |
 | `wall_remain` | int32 | 底牌剩余张数 |
@@ -1101,6 +1105,10 @@ async function reconnect(newToken, newRefreshToken) {
 | `circle_card` | Card | 本局圈牌 |
 | `result_seq` | int32 | 已产生的结算序号，血战递增 |
 | `self_can_special_win` | bool | 本人当前可声明起手特殊胡 |
+| `self_can_declare_bao` | bool | 声明阶段本人当前是否满足爆牌条件 |
+| `declare_deadline_ms` | int64 | 声明阶段截止时间戳（毫秒），非 declaring 为 0 |
+| `players[].bao` | bool | 该玩家本局是否已爆牌 |
+| `players[].declare_responded` | bool | 声明阶段是否已表态 |
 | `action_deadline_at` | int64 | 房间无行动自动解散时间（Unix 秒） |
 
 **GameResult（opCode 201，广播）**
@@ -1124,6 +1132,7 @@ async function reconnect(newToken, newRefreshToken) {
 | `special` / `bao_type` | string | 特殊胡 / 爆牌类型 |
 | `bottom_card` | Card | 红底、二维码等判定使用的底牌 |
 | `ting_seats` | repeated int32 | 黄庄查叫时已下叫座位 |
+| `bao_seats` | repeated int32 | 本局爆牌（叫牌）座位 |
 | `round` | int32 | 本场第几局，1 起 |
 | `final_round` | bool | 是否为本场最后一局；`true` 表示本场结束 |
 | `match_total_deltas` | repeated int32 | 本场累计净得分（含本局） |

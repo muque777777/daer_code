@@ -12,6 +12,7 @@ const (
 	RecommendClaimPeng   = "claim_peng"
 	RecommendClaimChi    = "claim_chi"
 	RecommendPass        = "pass"
+	RecommendDeclareBao  = "declare_bao"
 )
 
 // Recommendation 是服务端给某个座位的行牌建议。
@@ -52,6 +53,15 @@ func (e *Engine) RecommendationFor(seat int) *Recommendation {
 		return nil
 	}
 	switch e.turn.phase {
+	case PhaseDeclaring:
+		if p.DeclareResponded || !e.CanDeclareBao(seat) {
+			return nil
+		}
+		return &Recommendation{
+			Action: RecommendDeclareBao,
+			Reason: "手牌已下叫，建议爆牌（叫牌）",
+			Score:  250000,
+		}
 	case PhaseClaiming:
 		opts, ok := e.claim.pending[seat]
 		if !ok || e.claim.responded[seat] || len(e.claim.lastDiscard) == 0 {

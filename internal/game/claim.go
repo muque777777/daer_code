@@ -160,6 +160,7 @@ func (e *Engine) claimOptionsFor(seat int, d Card) ClaimOptions {
 			opts.CanChi = len(opts.ChiOptions) > 0
 		}
 		opts.MustClaim = opts.CanZhao || opts.CanPeng
+		applyBaoRestrictions(p, &opts)
 		return opts
 	}
 	all := allCards(p)
@@ -177,7 +178,20 @@ func (e *Engine) claimOptionsFor(seat int, d Card) ClaimOptions {
 		opts.CanChi = len(opts.ChiOptions) > 0
 	}
 	opts.MustClaim = opts.CanZhao || opts.CanPeng
+	applyBaoRestrictions(p, &opts)
 	return opts
+}
+
+// applyBaoRestrictions 应用爆牌状态限制：禁吃碰、保留胡与招，有招必须招。
+func applyBaoRestrictions(p *PlayerState, opts *ClaimOptions) {
+	if !p.Bao {
+		return
+	}
+	opts.CanChi = false
+	opts.ChiOptions = nil
+	opts.ChiCompareOptions = nil
+	opts.CanPeng = false
+	opts.MustClaim = opts.CanZhao
 }
 
 func (e *Engine) ClaimHu(seat int) error {
@@ -205,6 +219,9 @@ func (e *Engine) ClaimChiWithCompare(seat int, cards [2]Card, compare []Card) er
 // 必碰/必招不能放弃。
 // 翻牌人过牌即放弃自摸/自吃/自碰，翻牌随后由系统自动打入牌河，不需要手动出牌。
 func (e *Engine) Pass(seat int) error {
+	if e.turn.phase == PhaseDeclaring {
+		return e.DeclineBao(seat)
+	}
 	if e.turn.phase == PhaseClaiming && e.turn.lastCardIsDraw && seat == e.claim.lastDiscardSeat {
 		if e.turn.drawerAck {
 			return ErrWrongPhase
@@ -383,6 +400,8 @@ func (e *Engine) Abandon(seat int) bool {
 		return false
 	}
 	switch e.turn.phase {
+	case PhaseDeclaring:
+		return e.DeclineBao(seat) == nil
 	case PhasePlaying:
 		if !e.turn.awaiting || e.turn.current != seat {
 			return false
@@ -539,8 +558,8 @@ func (e *Engine) applyZhao(seat, source int, d Card) {
 	p.HasEntered = true
 	p.lastDraw = Card{}
 	p.baoNext = false
-	// 招与自行声明一样必须先补牌；第二次及以后（八块）补牌后免出。
-	p.skipDiscard = p.QuadActionCount > 1
+	// 招与自行声明一样必须先补牌；爆牌玩家招牌后免出，第二次及以后（八块）同样免出。
+	p.skipDiscard = p.Bao || p.QuadActionCount > 1
 	e.clearClaimState()
 	e.turn.current = seat
 	e.turn.awaiting = false

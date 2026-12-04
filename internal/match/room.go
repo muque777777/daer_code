@@ -399,6 +399,14 @@ func (m *RoomMatch) MatchLoop(ctx context.Context, logger runtime.Logger, db *sq
 		return state
 	}
 
+	// 爆牌声明超时：未表态视为放弃，庄家按是否爆牌决定补牌并进入行牌。
+	if room.Engine != nil && room.Engine.Phase() == game.PhaseDeclaring {
+		if room.Engine.ExpireDeclare(time.Now()) {
+			room.lastActionAt = time.Now()
+			m.afterGameAction(dispatcher, logger, room)
+		}
+	}
+
 	// 舍牌响应超时，视为放弃并推进牌局。
 	if room.Engine != nil && room.Engine.Phase() == game.PhaseClaiming {
 		if room.Engine.ExpireClaims(time.Now()) {

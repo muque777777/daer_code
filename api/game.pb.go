@@ -144,6 +144,7 @@ const (
 	GameOpCode_GAME_OP_PASS          GameOpCode = 16 // 放弃本次响应，payload=PassRequest。
 	GameOpCode_GAME_OP_CLAIM_ZHAO    GameOpCode = 17 // 响应招，payload=ClaimZhaoRequest。
 	GameOpCode_GAME_OP_KEEP_DRAW     GameOpCode = 18 // 已废弃：翻牌不可保留，服务端按 PASS 处理。
+	GameOpCode_GAME_OP_DECLARE_BAO   GameOpCode = 19 // 发牌声明阶段宣布爆牌，payload=DeclareBaoRequest。
 )
 
 // Enum value maps for GameOpCode.
@@ -159,6 +160,7 @@ var (
 		16: "GAME_OP_PASS",
 		17: "GAME_OP_CLAIM_ZHAO",
 		18: "GAME_OP_KEEP_DRAW",
+		19: "GAME_OP_DECLARE_BAO",
 	}
 	GameOpCode_value = map[string]int32{
 		"GAME_OP_UNSPECIFIED":   0,
@@ -171,6 +173,7 @@ var (
 		"GAME_OP_PASS":          16,
 		"GAME_OP_CLAIM_ZHAO":    17,
 		"GAME_OP_KEEP_DRAW":     18,
+		"GAME_OP_DECLARE_BAO":   19,
 	}
 )
 
@@ -735,6 +738,44 @@ func (*KeepDrawRequest) Descriptor() ([]byte, []int) {
 	return file_api_proto_game_proto_rawDescGZIP(), []int{10}
 }
 
+// DeclareBaoRequest 发牌声明阶段宣布爆牌（叫牌）。
+// 服务端校验 self_can_declare_bao；不爆牌时发送 PassRequest 放弃。
+type DeclareBaoRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeclareBaoRequest) Reset() {
+	*x = DeclareBaoRequest{}
+	mi := &file_api_proto_game_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeclareBaoRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeclareBaoRequest) ProtoMessage() {}
+
+func (x *DeclareBaoRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_game_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeclareBaoRequest.ProtoReflect.Descriptor instead.
+func (*DeclareBaoRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_game_proto_rawDescGZIP(), []int{11}
+}
+
 // ChiOption 一种吃法。
 type ChiOption struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
@@ -747,7 +788,7 @@ type ChiOption struct {
 
 func (x *ChiOption) Reset() {
 	*x = ChiOption{}
-	mi := &file_api_proto_game_proto_msgTypes[11]
+	mi := &file_api_proto_game_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -759,7 +800,7 @@ func (x *ChiOption) String() string {
 func (*ChiOption) ProtoMessage() {}
 
 func (x *ChiOption) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_game_proto_msgTypes[11]
+	mi := &file_api_proto_game_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -772,7 +813,7 @@ func (x *ChiOption) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChiOption.ProtoReflect.Descriptor instead.
 func (*ChiOption) Descriptor() ([]byte, []int) {
-	return file_api_proto_game_proto_rawDescGZIP(), []int{11}
+	return file_api_proto_game_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ChiOption) GetFirst() *Card {
@@ -807,7 +848,7 @@ type ChiCompareOption struct {
 
 func (x *ChiCompareOption) Reset() {
 	*x = ChiCompareOption{}
-	mi := &file_api_proto_game_proto_msgTypes[12]
+	mi := &file_api_proto_game_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -819,7 +860,7 @@ func (x *ChiCompareOption) String() string {
 func (*ChiCompareOption) ProtoMessage() {}
 
 func (x *ChiCompareOption) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_game_proto_msgTypes[12]
+	mi := &file_api_proto_game_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -832,7 +873,7 @@ func (x *ChiCompareOption) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChiCompareOption.ProtoReflect.Descriptor instead.
 func (*ChiCompareOption) Descriptor() ([]byte, []int) {
-	return file_api_proto_game_proto_rawDescGZIP(), []int{12}
+	return file_api_proto_game_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ChiCompareOption) GetCards() []*Card {
@@ -858,7 +899,7 @@ type ClaimOptions struct {
 
 func (x *ClaimOptions) Reset() {
 	*x = ClaimOptions{}
-	mi := &file_api_proto_game_proto_msgTypes[13]
+	mi := &file_api_proto_game_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -870,7 +911,7 @@ func (x *ClaimOptions) String() string {
 func (*ClaimOptions) ProtoMessage() {}
 
 func (x *ClaimOptions) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_game_proto_msgTypes[13]
+	mi := &file_api_proto_game_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -883,7 +924,7 @@ func (x *ClaimOptions) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClaimOptions.ProtoReflect.Descriptor instead.
 func (*ClaimOptions) Descriptor() ([]byte, []int) {
-	return file_api_proto_game_proto_rawDescGZIP(), []int{13}
+	return file_api_proto_game_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ClaimOptions) GetCanHu() bool {
@@ -943,8 +984,8 @@ type GamePlayerState struct {
 	Melds           []*Meld                `protobuf:"bytes,4,rep,name=melds,proto3" json:"melds,omitempty"`                                                // 已废弃（v3）：改由 GameState.table.seats[].melds 下发。
 	IsDealer        bool                   `protobuf:"varint,5,opt,name=is_dealer,json=isDealer,proto3" json:"is_dealer,omitempty"`                         // 是否庄家。
 	HasEntered      bool                   `protobuf:"varint,6,opt,name=has_entered,json=hasEntered,proto3" json:"has_entered,omitempty"`                   // 闲家是否已真正进牌；决定能否示众垅。
-	NoChi           bool                   `protobuf:"varint,7,opt,name=no_chi,json=noChi,proto3" json:"no_chi,omitempty"`                                  // 本局是否已过吃；true 时不能再吃。
-	NoPeng          bool                   `protobuf:"varint,8,opt,name=no_peng,json=noPeng,proto3" json:"no_peng,omitempty"`                               // 本局是否已过碰；true 时不能再碰。
+	NoChi           bool                   `protobuf:"varint,7,opt,name=no_chi,json=noChi,proto3" json:"no_chi,omitempty"`                                  // 本局是否发生过主动过张（放弃可吃）；仅表示状态，具体禁吃哪张由服务端判定。
+	NoPeng          bool                   `protobuf:"varint,8,opt,name=no_peng,json=noPeng,proto3" json:"no_peng,omitempty"`                               // 已废弃：过张不再禁止碰，恒为 false。
 	ZhaoCount       int32                  `protobuf:"varint,9,opt,name=zhao_count,json=zhaoCount,proto3" json:"zhao_count,omitempty"`                      // 招（明杠）次数，用于三招胡判定。
 	QuadActionCount int32                  `protobuf:"varint,10,opt,name=quad_action_count,json=quadActionCount,proto3" json:"quad_action_count,omitempty"` // 招+垅总次数；大于 1 时触发八块免出。
 	Out             bool                   `protobuf:"varint,11,opt,name=out,proto3" json:"out,omitempty"`                                                  // 血战中是否已胡牌退出本局。
@@ -955,14 +996,17 @@ type GamePlayerState struct {
 	//
 	//	discard -> 玩家主动打出的牌；
 	//	flip    -> 翻牌无人使用，由系统自动打入牌河。
-	DiscardTags   []string `protobuf:"bytes,18,rep,name=discard_tags,json=discardTags,proto3" json:"discard_tags,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	DiscardTags []string `protobuf:"bytes,18,rep,name=discard_tags,json=discardTags,proto3" json:"discard_tags,omitempty"`
+	Bao         bool     `protobuf:"varint,19,opt,name=bao,proto3" json:"bao,omitempty"` // 本局是否已爆牌（叫牌）。
+	// 发牌声明阶段是否已表态（爆牌或放弃）；声明阶段结束后恒为 true。
+	DeclareResponded bool `protobuf:"varint,20,opt,name=declare_responded,json=declareResponded,proto3" json:"declare_responded,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *GamePlayerState) Reset() {
 	*x = GamePlayerState{}
-	mi := &file_api_proto_game_proto_msgTypes[14]
+	mi := &file_api_proto_game_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -974,7 +1018,7 @@ func (x *GamePlayerState) String() string {
 func (*GamePlayerState) ProtoMessage() {}
 
 func (x *GamePlayerState) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_game_proto_msgTypes[14]
+	mi := &file_api_proto_game_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -987,7 +1031,7 @@ func (x *GamePlayerState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GamePlayerState.ProtoReflect.Descriptor instead.
 func (*GamePlayerState) Descriptor() ([]byte, []int) {
-	return file_api_proto_game_proto_rawDescGZIP(), []int{14}
+	return file_api_proto_game_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *GamePlayerState) GetSeat() int32 {
@@ -1095,6 +1139,20 @@ func (x *GamePlayerState) GetDiscardTags() []string {
 	return nil
 }
 
+func (x *GamePlayerState) GetBao() bool {
+	if x != nil {
+		return x.Bao
+	}
+	return false
+}
+
+func (x *GamePlayerState) GetDeclareResponded() bool {
+	if x != nil {
+		return x.DeclareResponded
+	}
+	return false
+}
+
 // GameSeatTable 单个座位的公共可视信息。
 // 公共信息与座位私有信息分离后，便于后续按版本号做增量下发。
 type GameSeatTable struct {
@@ -1111,7 +1169,7 @@ type GameSeatTable struct {
 
 func (x *GameSeatTable) Reset() {
 	*x = GameSeatTable{}
-	mi := &file_api_proto_game_proto_msgTypes[15]
+	mi := &file_api_proto_game_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1123,7 +1181,7 @@ func (x *GameSeatTable) String() string {
 func (*GameSeatTable) ProtoMessage() {}
 
 func (x *GameSeatTable) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_game_proto_msgTypes[15]
+	mi := &file_api_proto_game_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1136,7 +1194,7 @@ func (x *GameSeatTable) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GameSeatTable.ProtoReflect.Descriptor instead.
 func (*GameSeatTable) Descriptor() ([]byte, []int) {
-	return file_api_proto_game_proto_rawDescGZIP(), []int{15}
+	return file_api_proto_game_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *GameSeatTable) GetSeat() int32 {
@@ -1186,7 +1244,7 @@ type GameTable struct {
 
 func (x *GameTable) Reset() {
 	*x = GameTable{}
-	mi := &file_api_proto_game_proto_msgTypes[16]
+	mi := &file_api_proto_game_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1198,7 +1256,7 @@ func (x *GameTable) String() string {
 func (*GameTable) ProtoMessage() {}
 
 func (x *GameTable) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_game_proto_msgTypes[16]
+	mi := &file_api_proto_game_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1211,7 +1269,7 @@ func (x *GameTable) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GameTable.ProtoReflect.Descriptor instead.
 func (*GameTable) Descriptor() ([]byte, []int) {
-	return file_api_proto_game_proto_rawDescGZIP(), []int{16}
+	return file_api_proto_game_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *GameTable) GetSeats() []*GameSeatTable {
@@ -1236,6 +1294,7 @@ type ActionRecommendation struct {
 	//	claim_peng      响应碰
 	//	claim_chi       响应吃，使用 cards + compare_cards
 	//	pass            放弃响应
+	//	declare_bao     发牌声明阶段宣布爆牌（叫牌）
 	Action        string  `protobuf:"bytes,1,opt,name=action,proto3" json:"action,omitempty"`
 	Card          *Card   `protobuf:"bytes,2,opt,name=card,proto3" json:"card,omitempty"`                                     // discard / declare_quad 的目标牌；其他动作为空。
 	Cards         []*Card `protobuf:"bytes,3,rep,name=cards,proto3" json:"cards,omitempty"`                                   // claim_chi 时吃牌用的两张手牌。
@@ -1248,7 +1307,7 @@ type ActionRecommendation struct {
 
 func (x *ActionRecommendation) Reset() {
 	*x = ActionRecommendation{}
-	mi := &file_api_proto_game_proto_msgTypes[17]
+	mi := &file_api_proto_game_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1260,7 +1319,7 @@ func (x *ActionRecommendation) String() string {
 func (*ActionRecommendation) ProtoMessage() {}
 
 func (x *ActionRecommendation) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_game_proto_msgTypes[17]
+	mi := &file_api_proto_game_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1273,7 +1332,7 @@ func (x *ActionRecommendation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActionRecommendation.ProtoReflect.Descriptor instead.
 func (*ActionRecommendation) Descriptor() ([]byte, []int) {
-	return file_api_proto_game_proto_rawDescGZIP(), []int{17}
+	return file_api_proto_game_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ActionRecommendation) GetAction() string {
@@ -1325,6 +1384,7 @@ type GameState struct {
 	RoomId string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"` // 房间号。
 	// 当前阶段：
 	//
+	//	declaring 发牌后的爆牌声明阶段（三家同时决定是否叫牌）
 	//	playing   自由出牌阶段
 	//	claiming  等待其他玩家响应（胡/碰/招/吃/过）
 	//	finished  本局结束，等待结算/准备
@@ -1361,14 +1421,17 @@ type GameState struct {
 	// 客户端据此判断服务端协议能力，新增字段/语义变更时递增。
 	ProtocolVersion int32 `protobuf:"varint,22,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
 	// 全桌公共牌河/副露/翻牌；v3 起与 players 分离，只下发一次。
-	Table         *GameTable `protobuf:"bytes,23,opt,name=table,proto3" json:"table,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Table             *GameTable `protobuf:"bytes,23,opt,name=table,proto3" json:"table,omitempty"`
+	SelfCanDeclareBao bool       `protobuf:"varint,24,opt,name=self_can_declare_bao,json=selfCanDeclareBao,proto3" json:"self_can_declare_bao,omitempty"` // 声明阶段：自己当前是否满足爆牌条件。
+	// 声明阶段截止时间（Unix 毫秒）；不设超时时为 0。
+	DeclareDeadlineMs int64 `protobuf:"varint,25,opt,name=declare_deadline_ms,json=declareDeadlineMs,proto3" json:"declare_deadline_ms,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *GameState) Reset() {
 	*x = GameState{}
-	mi := &file_api_proto_game_proto_msgTypes[18]
+	mi := &file_api_proto_game_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1380,7 +1443,7 @@ func (x *GameState) String() string {
 func (*GameState) ProtoMessage() {}
 
 func (x *GameState) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_game_proto_msgTypes[18]
+	mi := &file_api_proto_game_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1393,7 +1456,7 @@ func (x *GameState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GameState.ProtoReflect.Descriptor instead.
 func (*GameState) Descriptor() ([]byte, []int) {
-	return file_api_proto_game_proto_rawDescGZIP(), []int{18}
+	return file_api_proto_game_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *GameState) GetRoomId() string {
@@ -1557,6 +1620,20 @@ func (x *GameState) GetTable() *GameTable {
 	return nil
 }
 
+func (x *GameState) GetSelfCanDeclareBao() bool {
+	if x != nil {
+		return x.SelfCanDeclareBao
+	}
+	return false
+}
+
+func (x *GameState) GetDeclareDeadlineMs() int64 {
+	if x != nil {
+		return x.DeclareDeadlineMs
+	}
+	return 0
+}
+
 // GameHand 本局结束公示时某位玩家的剩余手牌。
 type GameHand struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1569,7 +1646,7 @@ type GameHand struct {
 
 func (x *GameHand) Reset() {
 	*x = GameHand{}
-	mi := &file_api_proto_game_proto_msgTypes[19]
+	mi := &file_api_proto_game_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1581,7 +1658,7 @@ func (x *GameHand) String() string {
 func (*GameHand) ProtoMessage() {}
 
 func (x *GameHand) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_game_proto_msgTypes[19]
+	mi := &file_api_proto_game_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1594,7 +1671,7 @@ func (x *GameHand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GameHand.ProtoReflect.Descriptor instead.
 func (*GameHand) Descriptor() ([]byte, []int) {
-	return file_api_proto_game_proto_rawDescGZIP(), []int{19}
+	return file_api_proto_game_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *GameHand) GetSeat() int32 {
@@ -1660,14 +1737,15 @@ type GameResult struct {
 	// 服务端不再填充，仅为兼容保留字段编号；客户端请读取结束态 GameState。
 	Hands []*GameHand `protobuf:"bytes,26,rep,name=hands,proto3" json:"hands,omitempty"`
 	// 协议版本号，见 api.ProtocolVersion（当前为 3）。
-	ProtocolVersion int32 `protobuf:"varint,27,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
+	ProtocolVersion int32   `protobuf:"varint,27,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
+	BaoSeats        []int32 `protobuf:"varint,28,rep,packed,name=bao_seats,json=baoSeats,proto3" json:"bao_seats,omitempty"` // 本局爆牌（叫牌）的座位列表。
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
 
 func (x *GameResult) Reset() {
 	*x = GameResult{}
-	mi := &file_api_proto_game_proto_msgTypes[20]
+	mi := &file_api_proto_game_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1679,7 +1757,7 @@ func (x *GameResult) String() string {
 func (*GameResult) ProtoMessage() {}
 
 func (x *GameResult) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_game_proto_msgTypes[20]
+	mi := &file_api_proto_game_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1692,7 +1770,7 @@ func (x *GameResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GameResult.ProtoReflect.Descriptor instead.
 func (*GameResult) Descriptor() ([]byte, []int) {
-	return file_api_proto_game_proto_rawDescGZIP(), []int{20}
+	return file_api_proto_game_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *GameResult) GetRoomId() string {
@@ -1884,6 +1962,13 @@ func (x *GameResult) GetProtocolVersion() int32 {
 	return 0
 }
 
+func (x *GameResult) GetBaoSeats() []int32 {
+	if x != nil {
+		return x.BaoSeats
+	}
+	return nil
+}
+
 var File_api_proto_game_proto protoreflect.FileDescriptor
 
 const file_api_proto_game_proto_rawDesc = "" +
@@ -1908,7 +1993,8 @@ const file_api_proto_game_proto_rawDesc = "" +
 	"\x05cards\x18\x01 \x03(\v2\x0e.daer.api.CardR\x05cards\x123\n" +
 	"\rcompare_cards\x18\x02 \x03(\v2\x0e.daer.api.CardR\fcompareCards\"\r\n" +
 	"\vPassRequest\"\x11\n" +
-	"\x0fKeepDrawRequest\"\x9e\x01\n" +
+	"\x0fKeepDrawRequest\"\x13\n" +
+	"\x11DeclareBaoRequest\"\x9e\x01\n" +
 	"\tChiOption\x12$\n" +
 	"\x05first\x18\x01 \x01(\v2\x0e.daer.api.CardR\x05first\x12&\n" +
 	"\x06second\x18\x02 \x01(\v2\x0e.daer.api.CardR\x06second\x12C\n" +
@@ -1923,7 +2009,7 @@ const file_api_proto_game_proto_rawDesc = "" +
 	"\vchi_options\x18\x05 \x03(\v2\x13.daer.api.ChiOptionR\n" +
 	"chiOptions\x12\x1d\n" +
 	"\n" +
-	"must_claim\x18\x06 \x01(\bR\tmustClaim\"\xf6\x03\n" +
+	"must_claim\x18\x06 \x01(\bR\tmustClaim\"\xb5\x04\n" +
 	"\x0fGamePlayerState\x12\x12\n" +
 	"\x04seat\x18\x01 \x01(\x05R\x04seat\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x1d\n" +
@@ -1943,7 +2029,9 @@ const file_api_proto_game_proto_rawDesc = "" +
 	"\x04hand\x18\f \x03(\v2\x0e.daer.api.CardR\x04hand\x12*\n" +
 	"\bdiscards\x18\r \x03(\v2\x0e.daer.api.CardR\bdiscards\x123\n" +
 	"\rexposed_draws\x18\x0e \x03(\v2\x0e.daer.api.CardR\fexposedDraws\x12!\n" +
-	"\fdiscard_tags\x18\x12 \x03(\tR\vdiscardTags\"\xcd\x01\n" +
+	"\fdiscard_tags\x18\x12 \x03(\tR\vdiscardTags\x12\x10\n" +
+	"\x03bao\x18\x13 \x01(\bR\x03bao\x12+\n" +
+	"\x11declare_responded\x18\x14 \x01(\bR\x10declareResponded\"\xcd\x01\n" +
 	"\rGameSeatTable\x12\x12\n" +
 	"\x04seat\x18\x01 \x01(\x05R\x04seat\x12$\n" +
 	"\x05melds\x18\x02 \x03(\v2\x0e.daer.api.MeldR\x05melds\x12*\n" +
@@ -1958,7 +2046,7 @@ const file_api_proto_game_proto_rawDesc = "" +
 	"\x05cards\x18\x03 \x03(\v2\x0e.daer.api.CardR\x05cards\x123\n" +
 	"\rcompare_cards\x18\x04 \x03(\v2\x0e.daer.api.CardR\fcompareCards\x12\x16\n" +
 	"\x06reason\x18\x05 \x01(\tR\x06reason\x12\x14\n" +
-	"\x05score\x18\x06 \x01(\x05R\x05score\"\xfe\a\n" +
+	"\x05score\x18\x06 \x01(\x05R\x05score\"\xdf\b\n" +
 	"\tGameState\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x14\n" +
 	"\x05phase\x18\x02 \x01(\tR\x05phase\x12!\n" +
@@ -1987,11 +2075,13 @@ const file_api_proto_game_proto_rawDesc = "" +
 	"\x12action_deadline_at\x18\x14 \x01(\x03R\x10actionDeadlineAt\x12F\n" +
 	"\x0erecommendation\x18\x15 \x01(\v2\x1e.daer.api.ActionRecommendationR\x0erecommendation\x12)\n" +
 	"\x10protocol_version\x18\x16 \x01(\x05R\x0fprotocolVersion\x12)\n" +
-	"\x05table\x18\x17 \x01(\v2\x13.daer.api.GameTableR\x05table\"]\n" +
+	"\x05table\x18\x17 \x01(\v2\x13.daer.api.GameTableR\x05table\x12/\n" +
+	"\x14self_can_declare_bao\x18\x18 \x01(\bR\x11selfCanDeclareBao\x12.\n" +
+	"\x13declare_deadline_ms\x18\x19 \x01(\x03R\x11declareDeadlineMs\"]\n" +
 	"\bGameHand\x12\x12\n" +
 	"\x04seat\x18\x01 \x01(\x05R\x04seat\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\x12$\n" +
-	"\x05cards\x18\x03 \x03(\v2\x0e.daer.api.CardR\x05cards\"\xbc\x06\n" +
+	"\x05cards\x18\x03 \x03(\v2\x0e.daer.api.CardR\x05cards\"\xd9\x06\n" +
 	"\n" +
 	"GameResult\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x16\n" +
@@ -2026,7 +2116,8 @@ const file_api_proto_game_proto_rawDesc = "" +
 	"\x12match_total_deltas\x18\x18 \x03(\x05R\x10matchTotalDeltas\x12\x19\n" +
 	"\bround_id\x18\x19 \x01(\tR\aroundId\x12(\n" +
 	"\x05hands\x18\x1a \x03(\v2\x12.daer.api.GameHandR\x05hands\x12)\n" +
-	"\x10protocol_version\x18\x1b \x01(\x05R\x0fprotocolVersion*<\n" +
+	"\x10protocol_version\x18\x1b \x01(\x05R\x0fprotocolVersion\x12\x1b\n" +
+	"\tbao_seats\x18\x1c \x03(\x05R\bbaoSeats*<\n" +
 	"\x04Suit\x12\x14\n" +
 	"\x10SUIT_UNSPECIFIED\x10\x00\x12\x0e\n" +
 	"\n" +
@@ -2039,7 +2130,7 @@ const file_api_proto_game_proto_rawDesc = "" +
 	"\bMELD_KAN\x10\x02\x12\r\n" +
 	"\tMELD_ZHAO\x10\x03\x12\r\n" +
 	"\tMELD_LONG\x10\x04\x12\f\n" +
-	"\bMELD_CHI\x10\x05*\xf5\x01\n" +
+	"\bMELD_CHI\x10\x05*\x8e\x02\n" +
 	"\n" +
 	"GameOpCode\x12\x17\n" +
 	"\x13GAME_OP_UNSPECIFIED\x10\x00\x12\x13\n" +
@@ -2052,7 +2143,8 @@ const file_api_proto_game_proto_rawDesc = "" +
 	"\x11GAME_OP_CLAIM_CHI\x10\x0f\x12\x10\n" +
 	"\fGAME_OP_PASS\x10\x10\x12\x16\n" +
 	"\x12GAME_OP_CLAIM_ZHAO\x10\x11\x12\x15\n" +
-	"\x11GAME_OP_KEEP_DRAW\x10\x12*Z\n" +
+	"\x11GAME_OP_KEEP_DRAW\x10\x12\x12\x17\n" +
+	"\x13GAME_OP_DECLARE_BAO\x10\x13*Z\n" +
 	"\rGameEventCode\x12\x1a\n" +
 	"\x16GAME_EVENT_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x10GAME_EVENT_STATE\x10\xc8\x01\x12\x16\n" +
@@ -2071,7 +2163,7 @@ func file_api_proto_game_proto_rawDescGZIP() []byte {
 }
 
 var file_api_proto_game_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_api_proto_game_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
+var file_api_proto_game_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
 var file_api_proto_game_proto_goTypes = []any{
 	(Suit)(0),                    // 0: daer.api.Suit
 	(MeldKind)(0),                // 1: daer.api.MeldKind
@@ -2088,16 +2180,17 @@ var file_api_proto_game_proto_goTypes = []any{
 	(*ClaimChiRequest)(nil),      // 12: daer.api.ClaimChiRequest
 	(*PassRequest)(nil),          // 13: daer.api.PassRequest
 	(*KeepDrawRequest)(nil),      // 14: daer.api.KeepDrawRequest
-	(*ChiOption)(nil),            // 15: daer.api.ChiOption
-	(*ChiCompareOption)(nil),     // 16: daer.api.ChiCompareOption
-	(*ClaimOptions)(nil),         // 17: daer.api.ClaimOptions
-	(*GamePlayerState)(nil),      // 18: daer.api.GamePlayerState
-	(*GameSeatTable)(nil),        // 19: daer.api.GameSeatTable
-	(*GameTable)(nil),            // 20: daer.api.GameTable
-	(*ActionRecommendation)(nil), // 21: daer.api.ActionRecommendation
-	(*GameState)(nil),            // 22: daer.api.GameState
-	(*GameHand)(nil),             // 23: daer.api.GameHand
-	(*GameResult)(nil),           // 24: daer.api.GameResult
+	(*DeclareBaoRequest)(nil),    // 15: daer.api.DeclareBaoRequest
+	(*ChiOption)(nil),            // 16: daer.api.ChiOption
+	(*ChiCompareOption)(nil),     // 17: daer.api.ChiCompareOption
+	(*ClaimOptions)(nil),         // 18: daer.api.ClaimOptions
+	(*GamePlayerState)(nil),      // 19: daer.api.GamePlayerState
+	(*GameSeatTable)(nil),        // 20: daer.api.GameSeatTable
+	(*GameTable)(nil),            // 21: daer.api.GameTable
+	(*ActionRecommendation)(nil), // 22: daer.api.ActionRecommendation
+	(*GameState)(nil),            // 23: daer.api.GameState
+	(*GameHand)(nil),             // 24: daer.api.GameHand
+	(*GameResult)(nil),           // 25: daer.api.GameResult
 }
 var file_api_proto_game_proto_depIdxs = []int32{
 	0,  // 0: daer.api.Card.suit:type_name -> daer.api.Suit
@@ -2109,9 +2202,9 @@ var file_api_proto_game_proto_depIdxs = []int32{
 	4,  // 6: daer.api.ClaimChiRequest.compare_cards:type_name -> daer.api.Card
 	4,  // 7: daer.api.ChiOption.first:type_name -> daer.api.Card
 	4,  // 8: daer.api.ChiOption.second:type_name -> daer.api.Card
-	16, // 9: daer.api.ChiOption.compare_options:type_name -> daer.api.ChiCompareOption
+	17, // 9: daer.api.ChiOption.compare_options:type_name -> daer.api.ChiCompareOption
 	4,  // 10: daer.api.ChiCompareOption.cards:type_name -> daer.api.Card
-	15, // 11: daer.api.ClaimOptions.chi_options:type_name -> daer.api.ChiOption
+	16, // 11: daer.api.ClaimOptions.chi_options:type_name -> daer.api.ChiOption
 	5,  // 12: daer.api.GamePlayerState.melds:type_name -> daer.api.Meld
 	4,  // 13: daer.api.GamePlayerState.hand:type_name -> daer.api.Card
 	4,  // 14: daer.api.GamePlayerState.discards:type_name -> daer.api.Card
@@ -2119,22 +2212,22 @@ var file_api_proto_game_proto_depIdxs = []int32{
 	5,  // 16: daer.api.GameSeatTable.melds:type_name -> daer.api.Meld
 	4,  // 17: daer.api.GameSeatTable.discards:type_name -> daer.api.Card
 	4,  // 18: daer.api.GameSeatTable.exposed_draws:type_name -> daer.api.Card
-	19, // 19: daer.api.GameTable.seats:type_name -> daer.api.GameSeatTable
+	20, // 19: daer.api.GameTable.seats:type_name -> daer.api.GameSeatTable
 	4,  // 20: daer.api.ActionRecommendation.card:type_name -> daer.api.Card
 	4,  // 21: daer.api.ActionRecommendation.cards:type_name -> daer.api.Card
 	4,  // 22: daer.api.ActionRecommendation.compare_cards:type_name -> daer.api.Card
 	4,  // 23: daer.api.GameState.last_discard:type_name -> daer.api.Card
-	18, // 24: daer.api.GameState.players:type_name -> daer.api.GamePlayerState
+	19, // 24: daer.api.GameState.players:type_name -> daer.api.GamePlayerState
 	4,  // 25: daer.api.GameState.self_hand:type_name -> daer.api.Card
-	17, // 26: daer.api.GameState.claim_options:type_name -> daer.api.ClaimOptions
+	18, // 26: daer.api.GameState.claim_options:type_name -> daer.api.ClaimOptions
 	4,  // 27: daer.api.GameState.self_quad_cards:type_name -> daer.api.Card
 	4,  // 28: daer.api.GameState.exposed_wall_card:type_name -> daer.api.Card
 	4,  // 29: daer.api.GameState.circle_card:type_name -> daer.api.Card
-	21, // 30: daer.api.GameState.recommendation:type_name -> daer.api.ActionRecommendation
-	20, // 31: daer.api.GameState.table:type_name -> daer.api.GameTable
+	22, // 30: daer.api.GameState.recommendation:type_name -> daer.api.ActionRecommendation
+	21, // 31: daer.api.GameState.table:type_name -> daer.api.GameTable
 	4,  // 32: daer.api.GameHand.cards:type_name -> daer.api.Card
 	4,  // 33: daer.api.GameResult.bottom_card:type_name -> daer.api.Card
-	23, // 34: daer.api.GameResult.hands:type_name -> daer.api.GameHand
+	24, // 34: daer.api.GameResult.hands:type_name -> daer.api.GameHand
 	35, // [35:35] is the sub-list for method output_type
 	35, // [35:35] is the sub-list for method input_type
 	35, // [35:35] is the sub-list for extension type_name
@@ -2153,7 +2246,7 @@ func file_api_proto_game_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_game_proto_rawDesc), len(file_api_proto_game_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   21,
+			NumMessages:   22,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -32,6 +32,7 @@ func TestSnapshotClonesResult(t *testing.T) {
 	if err := engine.Start(); err != nil {
 		t.Fatalf("Start 失败: %v", err)
 	}
+	closeDeclaring(t, engine)
 
 	var hand []Card
 	for _, rank := range []Rank{1, 2, 3, 4, 5, 6, 8} {

@@ -76,7 +76,8 @@ func (e *Engine) DeclareQuad(seat int, card Card) error {
 	if kind == MeldZhao {
 		p.ZhaoCount++
 	}
-	p.skipDiscard = p.QuadActionCount > 1
+	// 爆牌玩家招牌后免出牌；八块免出逻辑保持不变。
+	p.skipDiscard = p.Bao || p.QuadActionCount > 1
 	e.turn.awaiting = false
 	e.turn.opening = false
 	if e.cfg.Enabled(SpecialThreeZhaoWin) && p.ZhaoCount >= 3 {

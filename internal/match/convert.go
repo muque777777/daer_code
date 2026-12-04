@@ -15,6 +15,7 @@ func buildGameStateProto(room *roomState, snap game.Snapshot) *daerapi.GameState
 		LastCardIsDraw: snap.LastCardIsDraw, DrawAckRequired: snap.DrawAckRequired,
 		ClaimOptions: protoconv.ClaimOptionsToProto(snap.ClaimOptions), ResultSeq: int32(snap.ResultSeq),
 		SelfCanSpecialWin: snap.SelfCanSpecialWin,
+		SelfCanDeclareBao: snap.SelfCanDeclareBao,
 		Recommendation:    protoconv.RecommendationToProto(snap.Recommendation),
 		ProtocolVersion:   daerapi.ProtocolVersion,
 	}
@@ -39,6 +40,7 @@ func buildGameStateProto(room *roomState, snap game.Snapshot) *daerapi.GameState
 			IsDealer: p.IsDealer, HasEntered: p.HasEntered, NoChi: p.NoChi,
 			NoPeng: p.NoPeng, ZhaoCount: int32(p.ZhaoCount),
 			QuadActionCount: int32(p.QuadActionCount), Out: p.Out,
+			Bao: p.Bao, DeclareResponded: p.DeclareResponded,
 		}
 		// 牌河/副露/翻牌自 v3 起统一在 table.seats 下发，players 内不再重复。
 		// 快照已按阶段过滤：仅本局结束公示时 p.Hand 才会被填充。
@@ -46,6 +48,9 @@ func buildGameStateProto(room *roomState, snap game.Snapshot) *daerapi.GameState
 		gs.Players = append(gs.Players, gp)
 	}
 	gs.Table = &daerapi.GameTable{Seats: buildGameTableProto(snap.Players)}
+	if snap.Phase == game.PhaseDeclaring.String() && !snap.DeclareExpiry.IsZero() {
+		gs.DeclareDeadlineMs = snap.DeclareExpiry.UnixMilli()
+	}
 	if snap.Phase == game.PhaseClaiming.String() && !snap.ClaimExpiry.IsZero() {
 		gs.ClaimDeadlineMs = snap.ClaimExpiry.UnixMilli()
 	} else if snap.Phase == game.PhasePlaying.String() && !snap.ActionExpiry.IsZero() {
@@ -107,6 +112,9 @@ func buildGameResultProto(room *roomState, res *game.RoundResult) *daerapi.GameR
 	}
 	for _, seat := range res.TingSeats {
 		gr.TingSeats = append(gr.TingSeats, int32(seat))
+	}
+	for _, seat := range res.BaoSeats {
+		gr.BaoSeats = append(gr.BaoSeats, int32(seat))
 	}
 	// hands 自 v3 起停止填充：本局结束公示的手牌已随结束态 GameState 下发，
 	// 客户端请读取 GameState.players[].hand + GameState.table.seats[].exposed_draws。

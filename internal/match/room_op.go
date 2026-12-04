@@ -70,6 +70,9 @@ var gameOpHandlers = map[int64]gameOpHandler{
 	opGameKeepDraw: func(_ *RoomMatch, _ runtime.Logger, _ runtime.MatchDispatcher, room *roomState, p *player, _ []byte) error {
 		return room.Engine.Pass(p.Seat)
 	},
+	opGameDeclareBao: func(_ *RoomMatch, _ runtime.Logger, _ runtime.MatchDispatcher, room *roomState, p *player, _ []byte) error {
+		return room.Engine.DeclareBao(p.Seat)
+	},
 }
 
 // handleGameMessage 处理行牌动作。

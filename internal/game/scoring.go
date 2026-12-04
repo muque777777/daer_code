@@ -39,6 +39,10 @@ type ScoreInput struct {
 	// BottomCard 为红底/堂底归翻出的牌，CircleCard 为本局圈牌。
 	BottomCard Card
 	CircleCard Card
+	// BaoCount 为本局爆牌（叫牌）人数，WinnerBao 表示赢家是否已爆牌。
+	// 爆牌番型与 BaoType（天爆/地爆/顶爆）相互独立。
+	BaoCount  int
+	WinnerBao bool
 	// ActivePlayers 用于血战：已经胡牌退出的玩家不再付款。nil 表示全部在场。
 	ActivePlayers []bool
 }
@@ -157,6 +161,19 @@ func EvaluateFan(in ScoreInput) (fan int, qiaHu, luanHu bool, patterns []string,
 	if in.BaoType != "" {
 		fan += 2
 		patterns = append(patterns, in.BaoType)
+	}
+	// 爆牌番型：1 家爆牌且爆牌者胡＝爆胡 2 番；≥2 家爆牌任意人胡＝顶爆胡 4 番；
+	// 出现爆牌时非爆牌者胡＝杀爆 2 番。
+	switch {
+	case in.BaoCount >= 2:
+		fan += 4
+		patterns = append(patterns, "ding_bao_hu")
+	case in.BaoCount == 1 && in.WinnerBao:
+		fan += 2
+		patterns = append(patterns, "bao_hu")
+	case in.BaoCount == 1:
+		fan += 2
+		patterns = append(patterns, "sha_bao")
 	}
 
 	// 坤胡：每一列均含红子（2/7/10）。

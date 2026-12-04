@@ -18,11 +18,13 @@ type Snapshot struct {
 	SelfHand          []Card
 	SelfQuadCards     []Card
 	SelfCanSpecialWin bool
+	SelfCanDeclareBao bool
 	Players           []PlayerSnapshot
 	ClaimOptions      *ClaimOptions
 	Recommendation    *Recommendation
 	ClaimExpiry       time.Time
 	ActionExpiry      time.Time
+	DeclareExpiry     time.Time
 	ExposedWallCard   Card
 	CircleCard        Card
 	ResultSeq         int
@@ -30,21 +32,23 @@ type Snapshot struct {
 }
 
 type PlayerSnapshot struct {
-	Seat            int
-	UserID          string
-	HandCount       int
-	Hand            []Card // 手牌；仅在本局结束公示时对外下发
-	ExposedDraws    []Card // 翻牌：普通摸出的明示牌，所有玩家可见，不可加入手牌
-	Melds           []Meld
-	Discards        []Card   // 本局已打出且未被取走的牌
-	DiscardTags     []string // 与 Discards 一一对应：discard=主动打出，flip=翻牌自动过
-	IsDealer        bool
-	HasEntered      bool
-	NoChi           bool
-	NoPeng          bool
-	ZhaoCount       int
-	QuadActionCount int
-	Out             bool
+	Seat             int
+	UserID           string
+	HandCount        int
+	Hand             []Card // 手牌；仅在本局结束公示时对外下发
+	ExposedDraws     []Card // 翻牌：普通摸出的明示牌，所有玩家可见，不可加入手牌
+	Melds            []Meld
+	Discards         []Card   // 本局已打出且未被取走的牌
+	DiscardTags      []string // 与 Discards 一一对应：discard=主动打出，flip=翻牌自动过
+	IsDealer         bool
+	HasEntered       bool
+	NoChi            bool
+	NoPeng           bool
+	ZhaoCount        int
+	QuadActionCount  int
+	Out              bool
+	Bao              bool
+	DeclareResponded bool
 }
 
 // SnapshotCommon 构建与具体座位无关的公共牌局快照。
@@ -54,8 +58,9 @@ func (e *Engine) SnapshotCommon() Snapshot {
 		Phase: e.turn.phase.String(), CurrentSeat: e.turn.current, DealerSeat: e.dealer,
 		WallRemain: len(e.turn.wall), LastDiscard: append([]Card(nil), e.claim.lastDiscard...),
 		LastDiscardSeat: e.claim.lastDiscardSeat, LastCardIsDraw: e.turn.lastCardIsDraw,
-		ClaimExpiry: e.claim.expiry, ActionExpiry: e.turn.deadline, ExposedWallCard: e.settle.exposedWall,
-		CircleCard: e.settle.circleCard, ResultSeq: e.settle.resultSeq,
+		ClaimExpiry: e.claim.expiry, ActionExpiry: e.turn.deadline, DeclareExpiry: e.DeclareExpiry(),
+		ExposedWallCard: e.settle.exposedWall,
+		CircleCard:      e.settle.circleCard, ResultSeq: e.settle.resultSeq,
 		Result: cloneRoundResult(e.settle.result),
 	}
 	// 仅在本局结束时对外公示所有玩家手牌，避免行牌中经快照泄牌。
@@ -74,6 +79,7 @@ func (e *Engine) SnapshotCommon() Snapshot {
 			DiscardTags: append([]string(nil), p.DiscardTags...),
 			HasEntered:  p.HasEntered, NoChi: len(p.PassedChi) > 0, NoPeng: false,
 			ZhaoCount: p.ZhaoCount, QuadActionCount: p.QuadActionCount, Out: p.Out,
+			Bao: p.Bao, DeclareResponded: p.DeclareResponded,
 		})
 	}
 	return snap
@@ -93,6 +99,9 @@ func (e *Engine) WithSeat(base Snapshot, seat int) Snapshot {
 		}
 		if e.turn.opening {
 			_, snap.SelfCanSpecialWin = e.openingSpecial(seat)
+		}
+		if e.turn.phase == PhaseDeclaring {
+			snap.SelfCanDeclareBao = e.CanDeclareBao(seat)
 		}
 		if opts, ok := e.claim.pending[seat]; ok && e.turn.phase == PhaseClaiming {
 			snap.ClaimOptions = cloneClaimOptions(&opts)
@@ -114,6 +123,7 @@ func cloneRoundResult(res *RoundResult) *RoundResult {
 	clone.Score.Patterns = append([]string(nil), res.Score.Patterns...)
 	clone.TotalDeltas = append([]int(nil), res.TotalDeltas...)
 	clone.TingSeats = append([]int(nil), res.TingSeats...)
+	clone.BaoSeats = append([]int(nil), res.BaoSeats...)
 	return &clone
 }
 

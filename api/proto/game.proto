@@ -23,6 +23,7 @@ option go_package = "github.com/muque777777/daer_code/api;api";
 //     GAME_OP_PASS           (16) -> PassRequest
 //     GAME_OP_CLAIM_ZHAO     (17) -> ClaimZhaoRequest
 //     GAME_OP_KEEP_DRAW      (18) -> KeepDrawRequest（已废弃，等价于 Pass）
+//     GAME_OP_DECLARE_BAO    (19) -> DeclareBaoRequest（发牌声明阶段爆牌/叫牌）
 //
 // 三、服务端 -> 客户端
 //     GAME_EVENT_STATE  (200) -> GameState（按座位私发，只包含自己的手牌）
@@ -78,6 +79,7 @@ enum GameOpCode {
   GAME_OP_PASS = 16;           // 放弃本次响应，payload=PassRequest。
   GAME_OP_CLAIM_ZHAO = 17;     // 响应招，payload=ClaimZhaoRequest。
   GAME_OP_KEEP_DRAW = 18;      // 已废弃：翻牌不可保留，服务端按 PASS 处理。
+  GAME_OP_DECLARE_BAO = 19;    // 发牌声明阶段宣布爆牌，payload=DeclareBaoRequest。
 }
 
 // GameEventCode 服务端 -> 客户端行牌消息类型。
@@ -124,6 +126,10 @@ message PassRequest {}
 
 // KeepDrawRequest 已废弃，仅兼容旧客户端；服务端按 PassRequest 处理。
 message KeepDrawRequest {}
+
+// DeclareBaoRequest 发牌声明阶段宣布爆牌（叫牌）。
+// 服务端校验 self_can_declare_bao；不爆牌时发送 PassRequest 放弃。
+message DeclareBaoRequest {}
 
 // ChiOption 一种吃法。
 message ChiOption {
@@ -173,6 +179,9 @@ message GamePlayerState {
   //   discard -> 玩家主动打出的牌；
   //   flip    -> 翻牌无人使用，由系统自动打入牌河。
   repeated string discard_tags = 18;
+  bool bao = 19; // 本局是否已爆牌（叫牌）。
+  // 发牌声明阶段是否已表态（爆牌或放弃）；声明阶段结束后恒为 true。
+  bool declare_responded = 20;
 }
 
 // GameSeatTable 单个座位的公共可视信息。
@@ -206,6 +215,7 @@ message ActionRecommendation {
   //   claim_peng      响应碰
   //   claim_chi       响应吃，使用 cards + compare_cards
   //   pass            放弃响应
+  //   declare_bao     发牌声明阶段宣布爆牌（叫牌）
   string action = 1;
   Card card = 2;               // discard / declare_quad 的目标牌；其他动作为空。
   repeated Card cards = 3;     // claim_chi 时吃牌用的两张手牌。
@@ -219,6 +229,7 @@ message ActionRecommendation {
 message GameState {
   string room_id = 1;    // 房间号。
   // 当前阶段：
+  //   declaring 发牌后的爆牌声明阶段（三家同时决定是否叫牌）
   //   playing   自由出牌阶段
   //   claiming  等待其他玩家响应（胡/碰/招/吃/过）
   //   finished  本局结束，等待结算/准备
@@ -254,6 +265,9 @@ message GameState {
   int32 protocol_version = 22;
   // 全桌公共牌河/副露/翻牌；v3 起与 players 分离，只下发一次。
   GameTable table = 23;
+  bool self_can_declare_bao = 24; // 声明阶段：自己当前是否满足爆牌条件。
+  // 声明阶段截止时间（Unix 毫秒）；不设超时时为 0。
+  int64 declare_deadline_ms = 25;
 }
 
 // GameHand 本局结束公示时某位玩家的剩余手牌。
@@ -303,4 +317,5 @@ message GameResult {
   repeated GameHand hands = 26;
   // 协议版本号，见 api.ProtocolVersion（当前为 3）。
   int32 protocol_version = 27;
+  repeated int32 bao_seats = 28; // 本局爆牌（叫牌）的座位列表。
 }

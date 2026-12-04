@@ -134,14 +134,19 @@ func (e *Engine) finishHu(winner, discarder int, wt WinType, huShu int, special,
 	// 底牌统一取发牌时示众的底牌，避免胡牌与查叫使用不同口径。
 	bottom := e.settle.exposedWall
 	active := make([]bool, len(e.players))
+	baoCount := 0
 	for i, player := range e.players {
 		active[i] = !player.Out
+		if player.Bao {
+			baoCount++
+		}
 	}
 	score := ComputeScore(ScoreInput{
 		Config: e.cfg, HuShu: huShu, WinnerSeat: winner, DiscarderSeat: discarder,
 		WinType: wt, PlayerCount: len(e.players), DealerSeat: e.dealer,
 		Cards: cards, Groups: groups, QuadCount: quadCount, SpecialWin: special,
 		BaoType: bao, BottomCard: bottom, CircleCard: e.settle.circleCard, ActivePlayers: active,
+		BaoCount: baoCount, WinnerBao: p.Bao,
 	})
 	for seat, delta := range score.Deltas {
 		e.settle.totalDeltas[seat] += delta
@@ -154,7 +159,7 @@ func (e *Engine) finishHu(winner, discarder int, wt WinType, huShu int, special,
 	e.settle.result = &RoundResult{
 		WinnerSeat: winner, DiscarderSeat: discarder, WinType: wt, HuShu: huShu,
 		Score: score, Reason: "hu", Seq: e.settle.resultSeq, NextDealerSeat: nextDealer,
-		TotalDeltas: append([]int(nil), e.settle.totalDeltas...),
+		TotalDeltas: append([]int(nil), e.settle.totalDeltas...), BaoSeats: e.baoSeats(),
 	}
 	winDetail := "self_draw"
 	if wt == WinDiscard {
@@ -230,7 +235,7 @@ func (e *Engine) finishDraw() {
 	e.settle.result = &RoundResult{
 		WinnerSeat: -1, DiscarderSeat: -1, Reason: "draw", Seq: e.settle.resultSeq,
 		Score: ScoreResult{Deltas: deltas}, NextDealerSeat: nextDealer,
-		TotalDeltas: append([]int(nil), e.settle.totalDeltas...), TingSeats: ting,
+		TotalDeltas: append([]int(nil), e.settle.totalDeltas...), TingSeats: ting, BaoSeats: e.baoSeats(),
 	}
 	e.recordAction("draw_result", -1, nil, -1, fmt.Sprintf("下叫座位 %v", ting))
 	e.clearClaimState()
@@ -346,6 +351,17 @@ func (e *Engine) IsTing(seat int) bool {
 		}
 	}
 	return false
+}
+
+// baoSeats 返回本局爆牌座位列表，按座位号升序。
+func (e *Engine) baoSeats() []int {
+	var seats []int
+	for _, p := range e.players {
+		if p.Bao {
+			seats = append(seats, p.Seat)
+		}
+	}
+	return seats
 }
 
 func (p *PlayerState) baoNextBao() string {
