@@ -887,6 +887,63 @@ func TestDiscardClaimHu(t *testing.T) {
 	}
 }
 
+func TestMultiHuPrefersNextSeatAfterDiscarder(t *testing.T) {
+	// 两家同时胡同一张舍牌时取距舍牌者最近的一家：
+	// 三家中只有这一家的上家是舍牌者，对应手册「上家优先」。
+	huHand := func(d Card) []Card {
+		hand := make([]Card, 0, 20)
+		for _, rank := range []Rank{1, 2, 3, 4, 5, 6} {
+			hand = append(hand, repeat(c(SuitUpper, rank), 3)...)
+		}
+		return append(hand, repeat(d, 2)...)
+	}
+	cases := []struct {
+		name     string
+		source   int
+		claimors []int
+		wantWin  int
+	}{
+		{name: "舍牌座0", source: 0, claimors: []int{2, 1}, wantWin: 1},
+		{name: "舍牌座2", source: 2, claimors: []int{1, 0}, wantWin: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := controlledEngine(DefaultRuleConfig())
+			e.turn.current = tc.source
+			d := c(SuitUpper, 7)
+			e.Player(tc.source).Hand = []Card{c(SuitLower, 1), d}
+			for _, seat := range tc.claimors {
+				e.Player(seat).Hand = huHand(d)
+			}
+
+			if err := e.Discard(tc.source, d); err != nil {
+				t.Fatalf("舍牌失败: %v", err)
+			}
+			for _, seat := range tc.claimors {
+				if !e.PendingClaim()[seat].CanHu {
+					t.Fatalf("座位 %d 缺少点炮胡选项", seat)
+				}
+			}
+
+			// 后位先提交也不影响结算，顺序不应成为优先级依据。
+			for _, seat := range tc.claimors {
+				if err := e.ClaimHu(seat); err != nil {
+					t.Fatalf("座位 %d 声明胡失败: %v", seat, err)
+				}
+			}
+
+			res := e.Result()
+			if e.Phase() != PhaseFinished || res == nil {
+				t.Fatalf("两家声明胡后未结算: phase=%v result=%+v", e.Phase(), res)
+			}
+			if res.WinnerSeat != tc.wantWin || res.WinType != WinDiscard || res.DiscarderSeat != tc.source {
+				t.Fatalf("赢家 = 座%d type=%v 点炮座=%d, 期望 座%d 点炮 座%d",
+					res.WinnerSeat, res.WinType, res.DiscarderSeat, tc.wantWin, tc.source)
+			}
+		})
+	}
+}
+
 func TestDiscardsShownAndRemovedWhenClaimed(t *testing.T) {
 	e := controlledEngine(DefaultRuleConfig())
 	d := c(SuitLower, 2)
