@@ -791,10 +791,38 @@ func TestOpeningThreeLongOrFourKan(t *testing.T) {
 			if err := e.SelfDrawWin(0); err != nil {
 				t.Fatal(err)
 			}
-			if e.Result().Score.Special != SpecialWinThreeLongKan {
-				t.Fatalf("特殊胡 = %s", e.Result().Score.Special)
+			if e.Result().Score.Special != SpecialWinThreeLongKan || e.Result().Score.BaoType != "天爆" {
+				t.Fatalf("特殊胡 = %s 爆牌 = %s, 期望天爆", e.Result().Score.Special, e.Result().Score.BaoType)
 			}
 		})
+	}
+}
+
+func TestReplacementDrawSelfWinIsDiBao(t *testing.T) {
+	e := controlledEngine(DefaultRuleConfig())
+	p := e.Player(0)
+	// 六个坎 + 两张边张，补牌摸进中间张成列，凑成 7 列。
+	for _, rank := range []Rank{1, 3, 5, 7, 9} {
+		p.Hand = append(p.Hand, repeat(c(SuitLower, rank), 3)...)
+	}
+	p.Hand = append(p.Hand, repeat(c(SuitUpper, 1), 3)...)
+	p.Hand = append(p.Hand, c(SuitUpper, 2), c(SuitUpper, 4))
+	e.turn.wall = []Card{c(SuitUpper, 3)}
+
+	e.drawInto(0, true)
+	if !p.baoNext {
+		t.Fatal("招/垅补牌后应标记地爆候选")
+	}
+	if err := e.SelfDrawWin(0); err != nil {
+		t.Fatalf("补牌自摸失败: %v", err)
+	}
+
+	res := e.Result()
+	if res == nil || res.WinType != WinSelfDraw || res.WinnerSeat != 0 {
+		t.Fatalf("补牌自摸结算错误: %+v", res)
+	}
+	if res.Score.BaoType != "地爆" || !containsString(res.Score.Patterns, "地爆") {
+		t.Fatalf("爆牌类型 = %q patterns=%v, 期望地爆", res.Score.BaoType, res.Score.Patterns)
 	}
 }
 
@@ -809,6 +837,9 @@ func TestThirdZhaoWinsWithoutTenHu(t *testing.T) {
 	e.startTurn(0)
 	if e.Phase() != PhaseFinished || e.Result().Score.Special != SpecialWinThreeZhao || e.Result().HuShu != 0 {
 		t.Fatalf("三招胡应自动执行且不受 10 胡限制: %+v", e.Result())
+	}
+	if e.Result().Score.BaoType != "顶爆" {
+		t.Fatalf("三招胡爆牌类型 = %q, 期望顶爆", e.Result().Score.BaoType)
 	}
 }
 

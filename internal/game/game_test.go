@@ -286,6 +286,8 @@ func TestEvaluateSpecialFans(t *testing.T) {
 		{"圈", SpecialCircle, ScoreInput{Cards: mixedCards, Groups: []Meld{redPeng, plainRun}, CircleCard: c(SuitLower, 2)}, 2, "circle"},
 		{"空中飞", SpecialAirFly, ScoreInput{Cards: mixedCards, SpecialWin: SpecialWinAirFly}, 2, "air_fly"},
 		{"黑摆", SpecialBlackOpening, ScoreInput{Cards: []Card{c(SuitLower, 1)}, SpecialWin: SpecialWinBlackOpening, BaoType: "天爆"}, 16, "black_opening"},
+		{"地爆", SpecialGui, ScoreInput{Cards: mixedCards, BaoType: "地爆"}, 2, "地爆"},
+		{"顶爆", SpecialGui, ScoreInput{Cards: mixedCards, BaoType: "顶爆"}, 2, "顶爆"},
 		{"昆归", SpecialKunGui, ScoreInput{Cards: []Card{c(SuitLower, 1)}, Groups: []Meld{blackQuad}}, 14, "kun_gui"},
 		{"红底续翻", SpecialRedBottom, ScoreInput{Cards: mixedCards, Groups: []Meld{redPeng, plainRun}, BottomCard: c(SuitLower, 2)}, 2, "red_bottom_follow"},
 		{"堂底归", SpecialHallBottomGui, ScoreInput{Cards: mixedCards, Groups: []Meld{{Kind: MeldLong, Cards: repeat(c(SuitLower, 2), 4)}, plainRun}, BottomCard: c(SuitLower, 2)}, 2, "hall_bottom_gui"},
