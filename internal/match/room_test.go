@@ -349,21 +349,6 @@ func TestCanContinue(t *testing.T) {
 	}
 }
 
-func TestBuildGameResultDoesNotLeakHandsDuringPlay(t *testing.T) {
-	engine := game.NewEngine([]string{"u0", "u1", "u2"}, game.DefaultRuleConfig(), 0, 9)
-	if err := engine.Start(); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	room := &roomState{
-		RoomID: "room", Round: 1, Rounds: 2, RoundID: "round-id",
-		Engine: engine, TotalDeltas: []int{0, 0, 0}, RoundSettled: true,
-	}
-	result := buildGameResultProto(room, &game.RoundResult{})
-	if len(result.Hands) != 0 {
-		t.Fatalf("血战中间结算不应公示手牌，实际 %d 名玩家", len(result.Hands))
-	}
-}
-
 func TestParseDissolveSignal(t *testing.T) {
 	userID, ok := parseDissolveSignal("dissolve:abc-123")
 	if !ok || userID != "abc-123" {

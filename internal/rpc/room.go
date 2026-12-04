@@ -31,7 +31,6 @@ func (h *Handlers) createRoom(ctx context.Context, logger runtime.Logger, db *sq
 
 	info, err := h.room.Create(ctx, userID, service.CreateRoomInput{
 		GameMode:      req.GetGameMode(),
-		BaseScore:     int(req.GetBaseScore()),
 		Rounds:        int(req.GetRounds()),
 		Rules:         protoconv.RuleConfigFromProto(req.GetRules()),
 		CompetitionID: req.GetCompetitionId(),

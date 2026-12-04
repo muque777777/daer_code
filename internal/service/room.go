@@ -51,7 +51,6 @@ func NewRoom(nk runtime.NakamaModule, logger runtime.Logger, store *cache.RoomSt
 // 房间人数属于开局配置，随 Rules.MaxPlayers 传入。
 type CreateRoomInput struct {
 	GameMode      string
-	BaseScore     int
 	Rounds        int
 	Rules         game.RuleConfig
 	CompetitionID string
@@ -81,10 +80,6 @@ func (s *Room) Create(ctx context.Context, ownerID string, in CreateRoomInput) (
 	cfg := in.Rules
 	if isZeroRules(cfg) {
 		cfg = game.DefaultRuleConfig()
-	}
-	// 兼容旧的 base_score 字段。
-	if cfg.BaseScore == 0 && in.BaseScore > 0 {
-		cfg.BaseScore = in.BaseScore
 	}
 	maxPlayers := cfg.MaxPlayers
 	if maxPlayers == 0 {

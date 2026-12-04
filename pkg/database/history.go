@@ -92,6 +92,15 @@ var migrations = []migration{
 	}},
 	shopSchemaMigration,
 	shopItemSeedMigration,
+	{version: 5, statements: []string{
+		`CREATE TABLE IF NOT EXISTS daer_group_codes (
+			code TEXT PRIMARY KEY,
+			group_id TEXT NOT NULL DEFAULT '',
+			created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+		)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_daer_group_codes_group
+			ON daer_group_codes (group_id) WHERE group_id <> ''`,
+	}},
 }
 
 // schemaMigrationLockKey 是执行迁移时使用的 PostgreSQL advisory lock key。
@@ -273,81 +282,6 @@ func (s *Store) SaveRound(ctx context.Context, rec RoundRecord, players []RoundP
 		return err
 	}
 	return tx.Commit()
-}
-
-// RoundHistoryEntry 是一局历史及其全部玩家，供控制台 Storage 回填使用。
-type RoundHistoryEntry struct {
-	Record  RoundRecord
-	Players []RoundPlayer
-}
-
-// ListRoundHistory 按完成时间顺序分页读取全部对局及其玩家，用于一次性回填控制台 Storage。
-func (s *Store) ListRoundHistory(ctx context.Context, offset, limit int) ([]RoundHistoryEntry, error) {
-	if limit <= 0 {
-		limit = 200
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT round_id, room_id, competition_id, game_mode,
-		round_no, rounds_total, dealer_seat, reason, winner_seat, discarder_seat, hu_shu,
-		special, bao_type, final_round, started_at, finished_at
-		FROM daer_rounds ORDER BY finished_at, round_id OFFSET $1 LIMIT $2`, offset, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	entries := make([]RoundHistoryEntry, 0, limit)
-	index := make(map[string]int, limit)
-	for rows.Next() {
-		var entry RoundHistoryEntry
-		if err = rows.Scan(&entry.Record.RoundID, &entry.Record.RoomID, &entry.Record.CompetitionID,
-			&entry.Record.GameMode, &entry.Record.RoundNo, &entry.Record.RoundsTotal,
-			&entry.Record.DealerSeat, &entry.Record.Reason, &entry.Record.WinnerSeat,
-			&entry.Record.DiscarderSeat, &entry.Record.HuShu, &entry.Record.Special,
-			&entry.Record.BaoType, &entry.Record.FinalRound, &entry.Record.StartedAt,
-			&entry.Record.FinishedAt); err != nil {
-			return nil, err
-		}
-		index[entry.Record.RoundID] = len(entries)
-		entries = append(entries, entry)
-	}
-	if err = rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(entries) == 0 {
-		return entries, nil
-	}
-
-	placeholders := make([]string, 0, len(entries))
-	args := make([]interface{}, 0, len(entries))
-	for i, entry := range entries {
-		placeholders = append(placeholders, fmt.Sprintf("$%d", i+1))
-		args = append(args, entry.Record.RoundID)
-	}
-	playerRows, err := s.db.QueryContext(ctx, `SELECT round_id, seat, user_id, nickname, delta, match_total, is_winner
-		FROM daer_round_players WHERE round_id IN (`+strings.Join(placeholders, ",")+`)
-		ORDER BY round_id, seat`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer playerRows.Close()
-	for playerRows.Next() {
-		var roundID string
-		var player RoundPlayer
-		if err = playerRows.Scan(&roundID, &player.Seat, &player.UserID, &player.Nickname,
-			&player.Delta, &player.MatchTotal, &player.IsWinner); err != nil {
-			return nil, err
-		}
-		if idx, ok := index[roundID]; ok {
-			entries[idx].Players = append(entries[idx].Players, player)
-		}
-	}
-	if err = playerRows.Err(); err != nil {
-		return nil, err
-	}
-	return entries, nil
 }
 
 // insertRoundPlayers 按批次写入玩家得分。

@@ -66,10 +66,6 @@ var gameOpHandlers = map[int64]gameOpHandler{
 	opGamePass: func(_ *RoomMatch, _ runtime.Logger, _ runtime.MatchDispatcher, room *roomState, p *player, _ []byte) error {
 		return room.Engine.Pass(p.Seat)
 	},
-	// 兼容旧客户端：翻牌不可保留，按“过牌”处理，随后必须打出翻牌。
-	opGameKeepDraw: func(_ *RoomMatch, _ runtime.Logger, _ runtime.MatchDispatcher, room *roomState, p *player, _ []byte) error {
-		return room.Engine.Pass(p.Seat)
-	},
 	opGameDeclareBao: func(_ *RoomMatch, _ runtime.Logger, _ runtime.MatchDispatcher, room *roomState, p *player, _ []byte) error {
 		return room.Engine.DeclareBao(p.Seat)
 	},

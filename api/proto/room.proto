@@ -75,9 +75,9 @@ message GameRuleConfig {
 // CreateRoomRequest 创建房间请求。
 // 对应 RPC：room_create。调用者自动成为房主，并占用一个座位。
 message CreateRoomRequest {
-  reserved 1;               // 原 max_players，已移入 GameRuleConfig.max_players。
+  reserved 1, 3;            // 1: 原 max_players（移入 GameRuleConfig）；3: 原 base_score（统一用 rules.base_score）。
+  reserved "max_players", "base_score";
   string game_mode = 2;     // 玩法标识，默认 "classic"；当前仅用于展示与记录。
-  int32 base_score = 3;     // 已废弃；请使用 rules.base_score，本字段仅在 rules.base_score 为 0 时作为兜底。
   int32 rounds = 4;         // 本场局数（发牌到胡牌/黄庄为一局）；<=0 时按 1 处理。
   GameRuleConfig rules = 5; // 计分与特殊玩法规则；为空时使用服务端默认规则。
   string competition_id = 6; // 可选，归属的比赛 ID；创建者必须是该比赛的有效成员。

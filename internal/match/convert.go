@@ -116,8 +116,8 @@ func buildGameResultProto(room *roomState, res *game.RoundResult) *daerapi.GameR
 	for _, seat := range res.BaoSeats {
 		gr.BaoSeats = append(gr.BaoSeats, int32(seat))
 	}
-	// hands 自 v3 起停止填充：本局结束公示的手牌已随结束态 GameState 下发，
-	// 客户端请读取 GameState.players[].hand + GameState.table.seats[].exposed_draws。
+	// 本局结束公示的手牌随结束态 GameState 下发，客户端读取
+	// GameState.players[].hand + GameState.table.seats[].exposed_draws。
 	if res.Score.BottomCard.Valid() {
 		gr.BottomCard = protoconv.CardToProto(res.Score.BottomCard)
 	}

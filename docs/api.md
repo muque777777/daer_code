@@ -106,6 +106,8 @@ POST /v2/rpc/auth_wechat_login  (免登录，HTTP)
 
 支付异步回调不是 RPC，而是公开 HTTP 接口：`POST /daer/pay/notify`（仅微信支付服务端调用）。
 
+WebSocket 传输层帧与业务 opCode 不在上表内，完整清单见 [5.5 消息类型与服务端处理规则](#55-消息类型与服务端处理规则)。
+
 Proto 定义文件：
 
 - [`api/proto/common.proto`](../api/proto/common.proto)
@@ -115,12 +117,13 @@ Proto 定义文件：
 - [`api/proto/history.proto`](../api/proto/history.proto)
 - [`api/proto/competition.proto`](../api/proto/competition.proto)
 - [`api/proto/shop.proto`](../api/proto/shop.proto)
+- [`api/proto/nakama.proto`](../api/proto/nakama.proto)：Nakama 原生 HTTP 认证/会话与 WebSocket 传输层帧
 
 重新生成 Go 代码：
 
 ```bash
 cd daer_code
-protoc --go_out=. --go_opt=module=github.com/muque777777/daer_code api/proto/common.proto api/proto/auth.proto api/proto/room.proto api/proto/game.proto api/proto/history.proto api/proto/competition.proto api/proto/shop.proto
+protoc --go_out=. --go_opt=module=github.com/muque777777/daer_code api/proto/common.proto api/proto/auth.proto api/proto/room.proto api/proto/game.proto api/proto/history.proto api/proto/competition.proto api/proto/shop.proto api/proto/nakama.proto
 ```
 
 ---
@@ -277,7 +280,6 @@ message GetProfileResponse {
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `game_mode` | string | 否 | 玩法标识，默认 `classic` |
-| `base_score` | int32 | 否 | 兼容旧字段，建议改用 `rules.base_score` |
 | `rounds` | int32 | 否 | 一场设定的局数，默认 `1`；大于 1 时同一场内连续进行多局，打满后统一结算本场总分 |
 | `rules` | GameRuleConfig | 否 | 计分规则，不传则使用默认规则 |
 | `competition_id` | string | 否 | 可选，房间归属的比赛 ID；创建者必须是该比赛的有效成员，否则返回 `COMPETITION_MEMBER_REQUIRED` |
@@ -336,9 +338,8 @@ message GameRuleConfig {
 }
 
 message CreateRoomRequest {
-  reserved 1; // 原 max_players，已移入 GameRuleConfig.max_players
+  reserved 1, 3; // 1: 原 max_players；3: 原 base_score（统一用 rules.base_score）
   string game_mode = 2;
-  int32 base_score = 3;
   int32 rounds = 4;
   GameRuleConfig rules = 5;
   string competition_id = 6; // 可选，归属比赛 ID
@@ -981,30 +982,56 @@ const match = await socket.joinMatch(matchId, null, {
 
 ### 5.5 消息类型与服务端处理规则
 
-| 方向 | opCode | 名称 | payload |
-| --- | --- | --- | --- |
-| 客户端 → 服务端 | `1` | `ROOM_OP_READY` | `ReadyRequest` |
-| 客户端 → 服务端 | `2` | `ROOM_OP_LOCATION_CONFIRM` | `LocationConfirmRequest` |
-| 服务端 → 客户端 | `100` | `ROOM_EVENT_STATE` | `RoomState` |
-| 服务端 → 客户端 | `101` | `ROOM_EVENT_GAME_START` | `GameStartEvent` |
-| 服务端 → 客户端 | `102` | `ROOM_EVENT_LOCATION_CONFLICT` | `LocationConflictEvent`（昵称 + 冲突玩家大致坐标） |
-| 服务端 → 客户端 | `103` | `ROOM_EVENT_SNAPSHOT` | `RoomSnapshot`（进房/重连者私发，一次性恢复） |
-| 客户端 → 服务端 | `10` | `GAME_OP_DISCARD` | `DiscardRequest` |
-| 客户端 → 服务端 | `11` | `GAME_OP_SELF_DRAW_WIN` | `SelfDrawWinRequest` |
-| 客户端 → 服务端 | `12` | `GAME_OP_DECLARE_QUAD` | `DeclareQuadRequest` |
-| 客户端 → 服务端 | `13` | `GAME_OP_CLAIM_HU` | `ClaimHuRequest` |
-| 客户端 → 服务端 | `14` | `GAME_OP_CLAIM_PENG` | `ClaimPengRequest` |
-| 客户端 → 服务端 | `15` | `GAME_OP_CLAIM_CHI` | `ClaimChiRequest` |
-| 客户端 → 服务端 | `16` | `GAME_OP_PASS` | `PassRequest` |
-| 客户端 → 服务端 | `17` | `GAME_OP_CLAIM_ZHAO` | `ClaimZhaoRequest` |
-| 客户端 → 服务端 | `18` | `GAME_OP_KEEP_DRAW`（已废弃） | `KeepDrawRequest`，服务端按 `PASS` 处理 |
-| 客户端 → 服务端 | `19` | `GAME_OP_DECLARE_BAO` | `DeclareBaoRequest`，发牌声明阶段爆牌/叫牌；不爆牌用 `PASS(16)` |
-| 客户端 → 服务端 | `20` | `GAME_OP_VOICE` | `VoiceRequest`，发送预设语音；任意房间阶段可用 |
-| 服务端 → 客户端 | `200` | `GAME_EVENT_STATE` | `GameState`（按玩家私发） |
-| 服务端 → 客户端 | `201` | `GAME_EVENT_RESULT` | `GameResult`（全员广播） |
-| 服务端 → 客户端 | `202` | `GAME_EVENT_VOICE` | `VoiceEvent`（预设语音全员广播） |
+WebSocket 消息分两类：Nakama 原生传输层帧（负责连接、进房与消息投递）和业务 opCode（`match_data` 的 payload）。
+
+**传输层帧（Nakama 原生）**
+
+| 帧 | 方向 | 说明 |
+| --- | --- | --- |
+| `match_join` | 客户端 → 服务端 | 加入对局。携带 `match_id`，并通过 `metadata` 上报 `lat` / `lng`；需带 `cid` |
+| `match` | 服务端 → 客户端 | `match_join` 成功回执，含 `match_id`、`authoritative=true`；失败时回 `error` |
+| `match_leave` | 客户端 → 服务端 | 离开对局。服务端广播 `RoomState`；最后一人离开则对局结束 |
+| `match_data_send` | 客户端 → 服务端 | 发送业务消息：`match_id` + `op_code` + Base64 编码的 `data` |
+| `match_data` | 服务端 → 客户端 | 推送业务消息：`match_id` + `op_code` + Base64 编码的 `data` |
+| `match_presence_event` | 服务端 → 客户端 | 玩家加入/离开/断线的 presence 变化，仅用于提示，房间状态以 `RoomState` 为准 |
+| `ping` / `pong` | 双向 | 心跳，客户端发 `ping`，服务端回 `pong` |
+| `error` | 服务端 → 客户端 | 请求失败，带 `cid`、`code`、`message` |
+
+> 认证 token 在 WebSocket 握手参数中提供，不存在单独的认证帧。本服务不使用 `matchmaker_*`、`channel_*` 等其他 Nakama 帧。
+>
+> 上表帧的字段与字段编号已整理为 [`api/proto/nakama.proto`](../api/proto/nakama.proto) 中的 `Envelope` 子集，可直接用于客户端生成类型定义。
+
+**业务 opCode**
+
+| opCode | 名称 | 方向 | payload | 可用阶段 / 触发时机 | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| `1` | `ROOM_OP_READY` | 客户端 → 服务端 | `ReadyRequest` | `waiting` / `between_rounds` | 切换准备状态，服务端广播 `RoomState` |
+| `2` | `ROOM_OP_LOCATION_CONFIRM` | 客户端 → 服务端 | `LocationConfirmRequest`（可为空） | `waiting` / `between_rounds` | 确认位置相近提示，幂等；服务端广播全量 `RoomState` |
+| `10` | `GAME_OP_DISCARD` | 客户端 → 服务端 | `DiscardRequest` | 轮到自己出牌 | 打出一张牌 |
+| `11` | `GAME_OP_SELF_DRAW_WIN` | 客户端 → 服务端 | `SelfDrawWinRequest` | 自己摸牌后（含起手胡） | 自摸/起手胡 |
+| `12` | `GAME_OP_DECLARE_QUAD` | 客户端 → 服务端 | `DeclareQuadRequest` | 手牌/翻牌满足招、垅 | 声明招或垅 |
+| `13` | `GAME_OP_CLAIM_HU` | 客户端 → 服务端 | `ClaimHuRequest` | 他人打牌后的响应阶段 | 响应胡 |
+| `14` | `GAME_OP_CLAIM_PENG` | 客户端 → 服务端 | `ClaimPengRequest` | 他人打牌后的响应阶段 | 响应碰 |
+| `15` | `GAME_OP_CLAIM_CHI` | 客户端 → 服务端 | `ClaimChiRequest` | 他人打牌后的响应阶段 | 响应吃 |
+| `16` | `GAME_OP_PASS` | 客户端 → 服务端 | `PassRequest` | 待响应阶段 / `declaring` 声明阶段 | 放弃本次响应；`declaring` 阶段用于放弃爆牌 |
+| `17` | `GAME_OP_CLAIM_ZHAO` | 客户端 → 服务端 | `ClaimZhaoRequest` | 他人打牌后的响应阶段 | 响应招 |
+| `19` | `GAME_OP_DECLARE_BAO` | 客户端 → 服务端 | `DeclareBaoRequest` | `declaring` 声明阶段 | 宣布爆牌；不爆牌用 `PASS(16)` |
+| `20` | `GAME_OP_VOICE` | 客户端 → 服务端 | `VoiceRequest` | `waiting` / `playing` / `between_rounds` | 发送预设语音 |
+| `100` | `ROOM_EVENT_STATE` | 服务端 → 客户端 | `RoomState` | 成员、准备、阶段变化 | 全房广播；新进房/重连者改收 `103` |
+| `101` | `ROOM_EVENT_GAME_START` | 服务端 → 客户端 | `GameStartEvent` | 开局（含本场后续局） | 全房广播，带 `current_round`、`round_id` |
+| `102` | `ROOM_EVENT_LOCATION_CONFLICT` | 服务端 → 客户端 | `LocationConflictEvent` | `waiting` / `between_rounds` 阶段新进房且与在场玩家位置相近 | 全房广播，含昵称与大致坐标；`playing` 阶段重连/回座不广播 |
+| `103` | `ROOM_EVENT_SNAPSHOT` | 服务端 → 客户端 | `RoomSnapshot` | 进房 / 重连 | 仅私发给进入者，一次性恢复房间、牌局与结算 |
+| `200` | `GAME_EVENT_STATE` | 服务端 → 客户端 | `GameState` | 行牌状态变化 | 按玩家私发，仅含自己的 `self_hand` |
+| `201` | `GAME_EVENT_RESULT` | 服务端 → 客户端 | `GameResult` | 一局结束 / 血战中间胡 | 全房广播 |
+| `202` | `GAME_EVENT_VOICE` | 服务端 → 客户端 | `VoiceEvent` | 有人发送 `GAME_OP_VOICE` | 全房广播，含发送者座位、昵称、`voice_id` 与文本 |
 
 > 行牌 opCode 从 `10` 起编号，避免与 `ROOM_OP_READY(1)` 冲突。完整行牌算法见 [`docs/行牌算法.md`](./行牌算法.md)。
+
+接收门禁：
+
+- 行牌 opCode `10`–`19` 仅在房间状态为 `playing` 时分发（`declaring` 是 `playing` 内的引擎子阶段）；`waiting` / `between_rounds` 下这些消息会被静默丢弃，`GAME_OP_VOICE(20)` 不受此限制。
+- `ROOM_OP_READY(1)`、`ROOM_OP_LOCATION_CONFIRM(2)` 仅在 `waiting` / `between_rounds` 处理，`playing` 阶段忽略。
+- 发送者必须是当前房间成员，非房间成员的消息（含语音）一律丢弃。
 
 广播时机：
 
@@ -1341,16 +1368,15 @@ async function reconnect(newToken, newRefreshToken, location) {
 | `final_round` | bool | 是否为本场最后一局；`true` 表示本场结束 |
 | `match_total_deltas` | repeated int32 | 本场累计净得分（含本局） |
 | `round_id` | string | 本局唯一 ID，对应牌局历史 |
-| `hands` | repeated GameHand | 已废弃：v3 起不再下发，请读取结束态 `GameState.players[].hand` + `GameState.table.seats[].exposed_draws` |
 
 ```proto
 message Card { Suit suit = 1; int32 rank = 2; }
 
 message GamePlayerState {
+  reserved 4, 13, 14, 18; // 原 melds / discards / exposed_draws / discard_tags
   int32 seat = 1;
   string user_id = 2;
   int32 hand_count = 3;
-  repeated Meld melds = 4; // 已废弃（v3）：改读 table.seats[].melds
   bool is_dealer = 5;
   bool has_entered = 6;
   bool no_chi = 7;
@@ -1372,12 +1398,6 @@ message GameSeatTable {
 
 message GameTable {
   repeated GameSeatTable seats = 1; // 按座位号排列，与 players 一一对应
-}
-
-message GameHand {
-  int32 seat = 1;
-  string user_id = 2;
-  repeated Card cards = 3;
 }
 
 message GameState {
@@ -1405,6 +1425,7 @@ message GameState {
 }
 
 message GameResult {
+  reserved 26; // 原 hands
   string room_id = 1;
   string reason = 2;
   int32 winner_seat = 3;
@@ -1430,7 +1451,6 @@ message GameResult {
   bool final_round = 23;
   repeated int32 match_total_deltas = 24;
   string round_id = 25;
-  repeated GameHand hands = 26; // 公示结果时所有人的剩余手牌
 }
 ```
 
@@ -1479,7 +1499,7 @@ message ClaimChiRequest {
 
 处理规则：
 
-- `GAME_EVENT_STATE` 按玩家私发，行牌过程中每个玩家只收到自己的 `self_hand`；对手只暴露 `hand_count`、公共牌河/副露（`table.seats`）和行牌状态。`phase=finished` 时 `players[].hand` 会附带所有人的剩余手牌，结算手牌由结束态 `GameState` 组装，不再重复下发 `GAME_RESULT.hands`。
+- `GAME_EVENT_STATE` 按玩家私发，行牌过程中每个玩家只收到自己的 `self_hand`；对手只暴露 `hand_count`、公共牌河/副露（`table.seats`）和行牌状态。`phase=finished` 时 `players[].hand` 会附带所有人的剩余手牌，结算手牌统一由结束态 `GameState` 组装。
 - 摸牌即翻牌明示；翻牌不可保留，翻牌人可先胡/碰/砍/吃，未操作则过牌并必须打出该张翻牌。
 - 打牌限制：翻牌仍在明示区时必须打出该张，不能打手牌；该牌被招/碰/吃/胡取走或本回合没有翻牌（吃/碰后打牌、招/垅补牌后打牌）时，才从手牌中打出。打出的牌进入牌河（出牌区），此时仅下家可决定是否吃。
 - 自己碰：翻牌与手牌中的一对凑成三张时，服务端自动组成碰并亮桌，玩家改从手牌打牌；若该翻牌已能直接胡牌，则保留胡牌权，不自动碰。
@@ -1589,8 +1609,10 @@ const resp = await socket.rpc('user_get_profile', fromByteArray(bytes))
 POST /v2/account/session/refresh
 Content-Type: application/json
 
-{"refresh_token": "<refresh_token>"}
+{"token": "<refresh_token>"}
 ```
+
+> 请求体字段是 `token`（Nakama 官方 `AccountRefresh` 定义），值填登录返回的 `refresh_token`。
 
 ---
 
@@ -1704,19 +1726,3 @@ WECHAT_PAY_NOTIFY_URL=https://api.example.com/daer/pay/notify
 - 钱包镜像采用「数据库余额 - 已镜像余额 = 差额」的方式更新，重复同步不会重复累加；控制台手工改动钱包会在下一次同步时被校准回数据库余额。
 - 对局历史以原始 JSON 展示，适合按用户或 `round_id` 定位；如需按时间、房间、比赛等多条件检索，仍应查询 PostgreSQL 或使用独立运营后台。
 - 充值订单、道具订单、比赛成员等自定义表不会出现在控制台中。
-
-**历史对局回填**
-
-上线前已产生的对局不会自动出现在控制台，可执行一次性脚本 [backfill-round-storage.sh](file:///Users/lichuan/Documents/Trae-CN/泸州大贰/daer_code/scripts/backfill-round-storage.sh)：
-
-```bash
-cd daer_code
-NAKAMA_URL=http://127.0.0.1:7350 \
-NAKAMA_HTTP_KEY=daer-runtime-http-key \
-BATCH_SIZE=500 \
-./scripts/backfill-round-storage.sh
-```
-
-- 脚本分页调用服务端 RPC `admin_backfill_round_storage`，按 `round_id` 幂等覆盖，可重复执行。
-- `NAKAMA_HTTP_KEY` 对应 Nakama 的 `runtime.http_key`，由 docker-compose 的 `NAKAMA_RUNTIME_HTTP_KEY` 配置；普通用户 token 调用该 RPC 会被拒绝。
-- 全部回填完成后，`storage` 表中 `collection=daer_rounds` 的记录数应与 `daer_round_players` 行数一致。

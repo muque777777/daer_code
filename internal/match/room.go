@@ -79,8 +79,8 @@ type roomState struct {
 	terminateNextTick bool
 }
 
-// competitionMembers 是比赛成员校验的最小接口，便于测试替身。
-type competitionMembers interface {
+// CompetitionMembers 是比赛成员校验的最小接口，便于测试替身。
+type CompetitionMembers interface {
 	IsActiveCompetitionMember(ctx context.Context, competitionID, userID string) (bool, error)
 }
 
@@ -94,7 +94,7 @@ type RoomMatch struct {
 	store   *cache.RoomStore
 	profile nicknameProvider
 	history *database.Store
-	members competitionMembers
+	members CompetitionMembers
 	nk      runtime.NakamaModule
 	logger  runtime.Logger
 
@@ -110,8 +110,8 @@ type RoomMatch struct {
 	historyWarnAt time.Time // 上次输出落库积压告警的时间，用于限流
 }
 
-func NewRoomMatch(store *cache.RoomStore, profile nicknameProvider, history *database.Store, nk runtime.NakamaModule, logger runtime.Logger) *RoomMatch {
-	return &RoomMatch{store: store, profile: profile, history: history, members: history, nk: nk, logger: logger}
+func NewRoomMatch(store *cache.RoomStore, profile nicknameProvider, history *database.Store, members CompetitionMembers, nk runtime.NakamaModule, logger runtime.Logger) *RoomMatch {
+	return &RoomMatch{store: store, profile: profile, history: history, members: members, nk: nk, logger: logger}
 }
 
 // MatchInit 根据创建房间时传入的参数初始化对局状态。

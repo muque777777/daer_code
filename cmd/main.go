@@ -51,7 +51,7 @@ func InitModule(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runti
 
 	historyStore := database.New(db)
 	historyService := service.NewHistory(historyStore)
-	competitionService := service.NewCompetition(historyStore, profileService)
+	competitionService := service.NewCompetition(historyStore, profileService, nk, logger)
 
 	payMock := strings.TrimSpace(os.Getenv("WECHAT_PAY_MOCK")) == "1"
 	payClient, payErr := payment.NewClient(payment.Config{
@@ -84,7 +84,7 @@ func InitModule(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runti
 	schemaCancel()
 
 	if err := initializer.RegisterMatch(service.MatchModuleRoom, func(_ context.Context, _ runtime.Logger, _ *sql.DB, nk runtime.NakamaModule) (runtime.Match, error) {
-		return roommatch.NewRoomMatch(roomStore, profileService, historyStore, nk, logger), nil
+		return roommatch.NewRoomMatch(roomStore, profileService, historyStore, competitionService, nk, logger), nil
 	}); err != nil {
 		logger.Error("failed to register room match: %v", err)
 		return err

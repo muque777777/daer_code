@@ -425,7 +425,6 @@ func (x *GameRuleConfig) GetMaxPlayers() int32 {
 type CreateRoomRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	GameMode      string                 `protobuf:"bytes,2,opt,name=game_mode,json=gameMode,proto3" json:"game_mode,omitempty"`                // 玩法标识，默认 "classic"；当前仅用于展示与记录。
-	BaseScore     int32                  `protobuf:"varint,3,opt,name=base_score,json=baseScore,proto3" json:"base_score,omitempty"`            // 已废弃；请使用 rules.base_score，本字段仅在 rules.base_score 为 0 时作为兜底。
 	Rounds        int32                  `protobuf:"varint,4,opt,name=rounds,proto3" json:"rounds,omitempty"`                                   // 本场局数（发牌到胡牌/黄庄为一局）；<=0 时按 1 处理。
 	Rules         *GameRuleConfig        `protobuf:"bytes,5,opt,name=rules,proto3" json:"rules,omitempty"`                                      // 计分与特殊玩法规则；为空时使用服务端默认规则。
 	CompetitionId string                 `protobuf:"bytes,6,opt,name=competition_id,json=competitionId,proto3" json:"competition_id,omitempty"` // 可选，归属的比赛 ID；创建者必须是该比赛的有效成员。
@@ -468,13 +467,6 @@ func (x *CreateRoomRequest) GetGameMode() string {
 		return x.GameMode
 	}
 	return ""
-}
-
-func (x *CreateRoomRequest) GetBaseScore() int32 {
-	if x != nil {
-		return x.BaseScore
-	}
-	return 0
 }
 
 func (x *CreateRoomRequest) GetRounds() int32 {
@@ -1581,12 +1573,11 @@ const file_api_proto_room_proto_rawDesc = "" +
 	"\vmax_players\x18\b \x01(\x05R\n" +
 	"maxPlayers\"\xc4\x01\n" +
 	"\x11CreateRoomRequest\x12\x1b\n" +
-	"\tgame_mode\x18\x02 \x01(\tR\bgameMode\x12\x1d\n" +
-	"\n" +
-	"base_score\x18\x03 \x01(\x05R\tbaseScore\x12\x16\n" +
+	"\tgame_mode\x18\x02 \x01(\tR\bgameMode\x12\x16\n" +
 	"\x06rounds\x18\x04 \x01(\x05R\x06rounds\x12.\n" +
 	"\x05rules\x18\x05 \x01(\v2\x18.daer.api.GameRuleConfigR\x05rules\x12%\n" +
-	"\x0ecompetition_id\x18\x06 \x01(\tR\rcompetitionIdJ\x04\b\x01\x10\x02\"\xf5\x01\n" +
+	"\x0ecompetition_id\x18\x06 \x01(\tR\rcompetitionIdJ\x04\b\x01\x10\x02J\x04\b\x03\x10\x04R\vmax_playersR\n" +
+	"base_score\"\xf5\x01\n" +
 	"\x12CreateRoomResponse\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x19\n" +
 	"\bmatch_id\x18\x02 \x01(\tR\amatchId\x12\x1b\n" +

@@ -34,7 +34,6 @@ const (
 	opGameClaimChi    = int64(daerapi.GameOpCode_GAME_OP_CLAIM_CHI)
 	opGamePass        = int64(daerapi.GameOpCode_GAME_OP_PASS)
 	opGameClaimZhao   = int64(daerapi.GameOpCode_GAME_OP_CLAIM_ZHAO)
-	opGameKeepDraw    = int64(daerapi.GameOpCode_GAME_OP_KEEP_DRAW)
 	opGameDeclareBao  = int64(daerapi.GameOpCode_GAME_OP_DECLARE_BAO)
 	opGameVoice       = int64(daerapi.GameOpCode_GAME_OP_VOICE)
 

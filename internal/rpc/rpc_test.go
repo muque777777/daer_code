@@ -204,13 +204,6 @@ func TestCompetitionLeaderboardRejectsInvalidWindow(t *testing.T) {
 	assertAppCode(t, err, apperr.CodeInvalidArgument)
 }
 
-func TestBackfillRoundStorageRequiresServerKey(t *testing.T) {
-	_, err := (&Handlers{}).backfillRoundStorage(sessionCtx("u1"), &fakeLogger{}, nil, nil, "")
-	if err == nil {
-		t.Fatal("客户端用户调用回填 RPC 应被拒绝")
-	}
-}
-
 func TestRegisterRegistersAllRPCs(t *testing.T) {
 	initializer := &fakeInitializer{}
 	shop := service.NewShop(nil, nil, nil, nil, true)
@@ -227,7 +220,6 @@ func TestRegisterRegistersAllRPCs(t *testing.T) {
 		"competition_detail", "competition_leaderboard",
 		"shop_wallet_get", "shop_products_list", "shop_recharge_create", "shop_recharge_get", "shop_recharge_list",
 		"shop_items_list", "shop_item_purchase",
-		"admin_backfill_round_storage",
 	}
 	if len(initializer.ids) != len(want) {
 		t.Fatalf("注册 %d 个 RPC, 期望 %d：%v", len(initializer.ids), len(want), initializer.ids)

@@ -97,40 +97,6 @@ func TestBuildGameStateProtoUsesCommonTable(t *testing.T) {
 	if got := seat0.GetDiscardTags(); len(got) != 1 || got[0] != "discard" {
 		t.Fatalf("table.seats[0].discard_tags = %v, 期望 [discard]", got)
 	}
-	for i, p := range gs.GetPlayers() {
-		if len(p.GetDiscards()) != 0 || len(p.GetMelds()) != 0 ||
-			len(p.GetExposedDraws()) != 0 || len(p.GetDiscardTags()) != 0 {
-			t.Fatalf("座位 %d 的公共牌河/副露不应在 players 内重复下发", i)
-		}
-	}
-}
-
-// TestBuildGameResultProtoOmitsHands 锁定 v3 结算不再重复下发 hands。
-func TestBuildGameResultProtoOmitsHands(t *testing.T) {
-	engine := newStartedEngine(t)
-	var hand []game.Card
-	for _, rank := range []game.Rank{1, 2, 3, 4, 5, 6, 8} {
-		for i := 0; i < 3; i++ {
-			hand = append(hand, game.Card{Suit: game.SuitLower, Rank: rank})
-		}
-	}
-	engine.Player(0).Hand = hand
-	if err := engine.SelfDrawWin(0); err != nil {
-		t.Fatalf("SelfDrawWin 失败: %v", err)
-	}
-	room := &roomState{RoomID: "room", Engine: engine}
-
-	gr := buildGameResultProto(room, engine.Result())
-	if got := len(gr.GetHands()); got != 0 {
-		t.Fatalf("GameResult.hands 应为空（v3 已停止填充），实际 %d 条", got)
-	}
-	// 结束态 GameState 仍应公示手牌，供前端组装结算展示。
-	gs := buildGameStateProto(room, engine.SnapshotFor(0))
-	for seat, p := range gs.GetPlayers() {
-		if len(p.GetHand()) == 0 {
-			t.Fatalf("结束公示时座位 %d 的手牌应下发", seat)
-		}
-	}
 }
 
 // TestBuildGameStateProtoHidesHandsWhilePlaying 锁定对局中只下发自摸手牌、不下发他人手牌。
