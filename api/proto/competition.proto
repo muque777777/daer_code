@@ -1,0 +1,173 @@
+syntax = "proto3";
+
+package daer.api;
+
+option go_package = "github.com/muque777777/daer_code/api;api";
+
+// ============================================================================
+// 比赛
+//
+// 对应 RPC：
+//   competition_create         -> CreateCompetitionRequest         / CreateCompetitionResponse
+//   competition_end            -> EndCompetitionRequest            / EndCompetitionResponse
+//   competition_apply          -> ApplyCompetitionRequest          / ApplyCompetitionResponse
+//   competition_review         -> ReviewCompetitionRequest         / ReviewCompetitionResponse
+//   competition_leave          -> LeaveCompetitionRequest          / LeaveCompetitionResponse
+//   competition_remove_member  -> RemoveCompetitionMemberRequest   / RemoveCompetitionMemberResponse
+//   competition_list           -> ListCompetitionsRequest          / ListCompetitionsResponse
+//   competition_detail         -> GetCompetitionRequest            / GetCompetitionResponse
+//   competition_leaderboard    -> CompetitionLeaderboardRequest    / CompetitionLeaderboardResponse
+//
+// 规则摘要：
+//   - 比赛只使用 6 位数字 ID 标识，不支持名称和备注。
+//   - 创建者自动成为 owner（也是 active 成员）。
+//   - owner 可以审批申请、移除成员、结束比赛、查看排行榜。
+//   - owner 不能主动退出比赛，只能结束比赛。
+//   - 申请加入后状态为 pending，需要 owner 审批后才变为 active。
+//   - 房间可以绑定 competition_id；绑定后创建/加入房间都需要是有效成员。
+// ============================================================================
+
+// CompetitionSummary 比赛列表中的摘要。
+message CompetitionSummary {
+  reserved 2, 3; // 原 name / note，比赛只使用 6 位 ID 标识，不支持名称与备注。
+  string competition_id = 1; // 6 位数字比赛 ID。
+  string owner_id = 4;       // 拥有者 user_id。
+  int64 created_at = 5;      // 创建时间（Unix 秒）。
+  string my_role = 6;        // 当前查看者的角色：owner / member / applicant。
+  int32 member_count = 7;    // 有效成员数（active）。
+  int32 pending_count = 8;   // 待审批申请数；仅 owner 可见，其他角色为 0。
+}
+
+// CompetitionMember 比赛成员或申请人。
+message CompetitionMember {
+  string user_id = 1;   // 玩家唯一 ID。
+  string nickname = 2;  // 昵称，用于直接展示。
+  // 成员状态：
+  //   pending  申请中，等待 owner 审批
+  //   active   有效成员
+  //   left     已主动退出
+  //   removed  已被 owner 移除
+  //   rejected 申请被拒绝
+  string status = 3;
+  int64 joined_at = 4; // 加入时间（Unix 秒）；未加入/未通过时为 0。
+}
+
+// CompetitionDetail 比赛详情。
+// owner 额外获得 pending 申请列表；普通成员该列表为空。
+message CompetitionDetail {
+  CompetitionSummary summary = 1;      // 比赛摘要。
+  repeated CompetitionMember members = 2; // 成员列表（含各自身份状态）。
+  repeated CompetitionMember pending = 3; // 待审批申请；仅 owner 可见。
+}
+
+// CompetitionLeaderboardEntry 排行榜中的一行。
+message CompetitionLeaderboardEntry {
+  int32 rank = 1;       // 名次，从 1 开始，服务端已排好序。
+  string user_id = 2;   // 玩家唯一 ID。
+  string nickname = 3;  // 昵称。
+  int32 rounds = 4;     // 统计窗口内参与局数。
+  int32 wins = 5;       // 统计窗口内胜局数。
+  int32 net_score = 6;  // 统计窗口内累计净得分。
+}
+
+// CreateCompetitionRequest 创建比赛。
+// ID 由服务端生成，请求无业务字段；payload 可为空对象 {}。
+message CreateCompetitionRequest {
+  reserved 1, 2; // 原 name / note。
+}
+
+// CreateCompetitionResponse 创建比赛响应。
+message CreateCompetitionResponse {
+  CompetitionSummary competition = 1; // 新比赛摘要；my_role 固定为 "owner"。
+}
+
+// EndCompetitionRequest 结束比赛，仅拥有者可操作。
+// 结束后比赛不可再查询/加入，排行榜也不再可查。
+message EndCompetitionRequest {
+  string competition_id = 1; // 必填，6 位数字比赛 ID。
+}
+
+// EndCompetitionResponse 结束比赛响应。
+message EndCompetitionResponse {
+  bool ended = 1;            // 成功固定为 true。
+  string competition_id = 2; // 被结束的比赛 ID。
+}
+
+// ApplyCompetitionRequest 申请加入比赛。
+message ApplyCompetitionRequest {
+  string competition_id = 1; // 必填，6 位数字比赛 ID。
+}
+
+// ApplyCompetitionResponse 申请结果。
+message ApplyCompetitionResponse {
+  string status = 1; // pending=已提交申请；active=已经是有效成员（重复申请时原样返回）。
+}
+
+// ReviewCompetitionRequest owner 同意或拒绝一条 pending 申请。
+message ReviewCompetitionRequest {
+  string competition_id = 1; // 必填，比赛 ID。
+  string user_id = 2;        // 必填，被审批的申请者 user_id。
+  bool approve = 3;          // true=同意（变为 active）；false=拒绝（变为 rejected）。
+}
+
+// ReviewCompetitionResponse 审批结果。
+message ReviewCompetitionResponse {
+  string status = 1; // active=已通过；rejected=已拒绝。
+}
+
+// LeaveCompetitionRequest 成员主动退出比赛。
+// owner 不能退出，只能结束比赛。
+message LeaveCompetitionRequest {
+  string competition_id = 1; // 必填，比赛 ID。
+}
+
+// LeaveCompetitionResponse 退出结果。
+message LeaveCompetitionResponse {
+  bool left = 1; // 成功固定为 true。
+}
+
+// RemoveCompetitionMemberRequest owner 移除成员。
+// owner 不能移除自己。
+message RemoveCompetitionMemberRequest {
+  string competition_id = 1; // 必填，比赛 ID。
+  string user_id = 2;        // 必填，要移除的成员 user_id。
+}
+
+// RemoveCompetitionMemberResponse 移除结果。
+message RemoveCompetitionMemberResponse {
+  bool removed = 1; // 成功固定为 true。
+}
+
+// ListCompetitionsRequest 查询当前用户可见的比赛。
+// 包括自己是 owner 的比赛，以及自己是 member/applicant 的比赛。
+message ListCompetitionsRequest {}
+
+// ListCompetitionsResponse 比赛列表。
+message ListCompetitionsResponse {
+  repeated CompetitionSummary competitions = 1; // 比赛摘要列表。
+}
+
+// GetCompetitionRequest 查询比赛详情。
+// 仅 owner 或 active 成员可见。
+message GetCompetitionRequest {
+  string competition_id = 1; // 必填，比赛 ID。
+}
+
+// GetCompetitionResponse 比赛详情响应。
+message GetCompetitionResponse {
+  CompetitionDetail detail = 1; // 比赛详情；owner 会多拿到 pending 申请。
+}
+
+// CompetitionLeaderboardRequest 查询比赛排行榜，仅 owner 可用。
+message CompetitionLeaderboardRequest {
+  string competition_id = 1; // 必填，比赛 ID。
+  int64 start_ms = 2;        // 起始时间（毫秒）；最早为结束时间前 30 天。
+  int64 end_ms = 3;          // 结束时间（毫秒）；缺省为当前时间，晚于当前时间时截断。
+}
+
+// CompetitionLeaderboardResponse 排行榜响应。
+message CompetitionLeaderboardResponse {
+  repeated CompetitionLeaderboardEntry entries = 1; // 已按名次排序。
+  int64 start_ms = 2; // 实际生效的起始时间（毫秒），可能被服务端钳制。
+  int64 end_ms = 3;   // 实际生效的结束时间（毫秒），可能被服务端钳制。
+}

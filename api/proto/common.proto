@@ -1,0 +1,36 @@
+syntax = "proto3";
+
+package daer.api;
+
+option go_package = "github.com/muque777777/daer_code/api;api";
+
+// ============================================================================
+// 通用消息 / 健康检查
+//
+// 前端接入约定：
+//   1. 业务接口均为 Nakama RPC：
+//        POST {server}/v2/rpc/{rpc_name}?unwrap=true
+//        Authorization: Bearer {session_token}
+//        Content-Type: application/json
+//   2. 请求体是「protobuf 二进制 -> Base64 字符串」；响应体同理。
+//      unwrap=true 时 Nakama 返回 JSON 字符串，前端需要先 JSON.parse，
+//      得到 Base64 后再用对应 Response 消息解码。
+//   3. 对局中的实时消息走 WebSocket，不是 RPC：
+//        op_code 见 room.proto / game.proto，
+//        match_data.data 为 Base64 编码的 protobuf。
+// ============================================================================
+
+// HealthRequest 健康检查请求。
+// 对应 RPC：daer_health。
+// payload 可以为空对象 {}，也可以为空字符串。
+message HealthRequest {}
+
+// HealthResponse 健康检查响应。
+// 用于确认后端插件已成功挂载、RPC 可正常调用。
+message HealthResponse {
+  string status = 1;  // 固定为 "ok"；不是 "ok" 时前端应提示服务异常。
+  string service = 2; // 服务标识，固定为 "daer_code"。
+  // 协议版本号，见 api.ProtocolVersion（当前为 3）。
+  // 客户端可据此判断后端能力，与前端支持的协议版本不一致时应提示升级。
+  int32 protocol_version = 3;
+}

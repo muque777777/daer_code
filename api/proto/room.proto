@@ -1,0 +1,242 @@
+syntax = "proto3";
+
+package daer.api;
+
+import "api/proto/game.proto";
+
+option go_package = "github.com/muque777777/daer_code/api;api";
+
+// ============================================================================
+// 房间与开局
+//
+// 典型流程：
+//   1. 房主调用 room_create -> CreateRoomResponse，得到 room_id 与 match_id。
+//   2. 其他玩家调用 room_join -> JoinRoomResponse，凭 6 位 room_id 加入。
+//   3. 每个玩家用 Nakama WebSocket 的 joinMatch(match_id) 进入对局房间。
+//   4. 房间内广播 RoomState（op_code=100）；所有人准备后广播
+//      GameStartEvent（op_code=101）。
+//   5. 房间内准备操作通过 WebSocket 发送：op_code=1，payload=ReadyRequest。
+//
+// 对应 RPC：
+//   room_create   -> CreateRoomRequest   / CreateRoomResponse
+//   room_join     -> JoinRoomRequest     / JoinRoomResponse
+//   room_dissolve -> DissolveRoomRequest / DissolveRoomResponse
+// ============================================================================
+
+// BaseMode 底分模式。
+enum BaseMode {
+  BASE_MODE_UNSPECIFIED = 0; // 未指定；服务端按 BASE_MODE_ADD 处理。
+  BASE_MODE_ADD = 1;         // 加底：底家额外参与计分，底分可选 3/4/5/6/7。
+  BASE_MODE_PLAIN = 2;       // 不加底：底家不参与加分，底分可选 2/3/4。
+}
+
+// QiaLuanMode 恰乱档，决定恰胡/乱胡的番数。
+enum QiaLuanMode {
+  QIA_LUAN_UNSPECIFIED = 0; // 未指定；服务端按 QIA_LUAN_DEFAULT 处理。
+  QIA_LUAN_DEFAULT = 1;     // 恰 2 番 / 乱 2 番。
+  QIA_LUAN_5_6 = 2;         // 恰 5 番 / 乱 6 番。
+  QIA_LUAN_8_8 = 3;         // 恰 8 番 / 乱 8 番。
+  QIA_LUAN_8_10 = 4;        // 恰 8 番 / 乱 10 番。
+}
+
+// SpecialPlay 手册第 3～13 项特殊玩法。
+// 第 1 项「自摸翻倍」、第 2 项「放炮包赔」不在此枚举中，
+// 分别使用 GameRuleConfig.self_draw_double / discard_pay_all 独立开关。
+enum SpecialPlay {
+  SPECIAL_PLAY_UNSPECIFIED = 0;
+  SPECIAL_THREE_LONG_FOUR_KAN = 3;  // 三龙四坎。
+  SPECIAL_GUI = 4;                  // 归。
+  SPECIAL_THREE_ZHAO_WIN = 5;       // 三招胡。
+  SPECIAL_CIRCLE = 6;               // 圈。
+  SPECIAL_AIR_FLY = 7;              // 飞天（空中飞）。
+  SPECIAL_BLACK_OPENING = 8;        // 黑开（黑摆）。
+  SPECIAL_KUN_GUI = 9;              // 困归。
+  SPECIAL_RED_BOTTOM = 10;          // 红底。
+  SPECIAL_HALL_BOTTOM_GUI = 11;     // 堂底归。
+  SPECIAL_QR_CODE = 12;             // 二维码。
+  SPECIAL_BLOOD_BATTLE = 13;        // 血战：可多家胡牌，已胡玩家退出本局。
+}
+
+// GameRuleConfig 行牌与计分规则，由客户端创建房间时选定。
+// 注意：如果整个 rules 消息为空（所有字段都是默认值），服务端会使用默认规则：
+//   加底 4、封顶 96、恰 2/乱 2、自摸翻倍。
+// 如果只填写部分字段，请确保 base_score 落在所选 base_mode 的合法档位内。
+message GameRuleConfig {
+  BaseMode base_mode = 1;   // 底分模式；0 按 BASE_MODE_ADD 处理。
+  int32 base_score = 2;     // 底分：加底 3/4/5/6/7；不加底 2/3/4。
+  int32 score_cap = 3;      // 封顶颗数：48/96/128/256/280；0 按 96 处理。
+  QiaLuanMode qia_luan_mode = 4; // 恰乱档；0 按 QIA_LUAN_DEFAULT 处理。
+  bool self_draw_double = 5;     // 特殊玩法 1：自摸翻倍。
+  bool discard_pay_all = 6;      // 特殊玩法 2：放炮包赔（点炮者承担全部赔付）。
+  repeated SpecialPlay special_plays = 7; // 特殊玩法 3～13，按枚举值传递，不能重复。
+  int32 max_players = 8; // 房间人数，属于开局配置；首期仅支持 3，传 0 也按 3 处理。
+}
+
+// CreateRoomRequest 创建房间请求。
+// 对应 RPC：room_create。调用者自动成为房主，并占用一个座位。
+message CreateRoomRequest {
+  reserved 1;               // 原 max_players，已移入 GameRuleConfig.max_players。
+  string game_mode = 2;     // 玩法标识，默认 "classic"；当前仅用于展示与记录。
+  int32 base_score = 3;     // 已废弃；请使用 rules.base_score，本字段仅在 rules.base_score 为 0 时作为兜底。
+  int32 rounds = 4;         // 本场局数（发牌到胡牌/黄庄为一局）；<=0 时按 1 处理。
+  GameRuleConfig rules = 5; // 计分与特殊玩法规则；为空时使用服务端默认规则。
+  string competition_id = 6; // 可选，归属的比赛 ID；创建者必须是该比赛的有效成员。
+}
+
+// CreateRoomResponse 创建房间响应。
+// 字段与 JoinRoomResponse 完全一致，客户端可复用同一套进房逻辑。
+message CreateRoomResponse {
+  string room_id = 1;     // 6 位数字房间号，其他玩家凭此调用 room_join 加入。
+  string match_id = 2;    // Nakama match ID；所有玩家用它 joinMatch 进入 WebSocket 对局。
+  string game_mode = 3;   // 玩法标识，通常为 "classic"。
+  int32 max_players = 4;  // 房间最大人数，来自 rules.max_players。
+  string status = 5;      // waiting / playing / between_rounds / dissolved，见 RoomState.status。
+  GameRuleConfig rules = 6; // 本房间实际生效的规则。
+  string competition_id = 7; // 所属比赛 ID；空字符串表示不归属比赛。
+}
+
+// JoinRoomRequest 通过房间号加入房间。
+// 对应 RPC：room_join。房间归属比赛时，调用者必须是该比赛的有效成员。
+message JoinRoomRequest {
+  string room_id = 1; // 必填，6 位数字房间号。
+}
+
+// JoinRoomResponse 加入房间响应。
+message JoinRoomResponse {
+  string room_id = 1;     // 房间号。
+  string match_id = 2;    // 用于 WebSocket joinMatch 的 match ID。
+  string game_mode = 3;   // 玩法标识，通常为 "classic"。
+  int32 max_players = 4;  // 房间最大人数，当前固定为 3。
+  string status = 5;      // waiting / playing / between_rounds / dissolved，见 RoomState.status。
+  GameRuleConfig rules = 6; // 本房间实际生效的规则。
+  string competition_id = 7; // 所属比赛 ID；空字符串表示不归属比赛。
+}
+
+// DissolveRoomRequest 房主主动解散房间。
+// 对应 RPC：room_dissolve。只有房主可以操作。
+message DissolveRoomRequest {
+  string room_id = 1; // 必填，要解散的房间号。
+}
+
+// DissolveRoomResponse 解散结果。
+message DissolveRoomResponse {
+  bool dissolved = 1; // 解散成功固定为 true。
+  string room_id = 2; // 被解散的房间号。
+}
+
+// RoomOpCode 客户端 -> 服务端 WebSocket 消息类型。
+// 发送方式：socket.sendMatchState(match_id, op_code, base64(protobuf))。
+enum RoomOpCode {
+  ROOM_OP_UNSPECIFIED = 0;
+  ROOM_OP_READY = 1;          // payload 为 ReadyRequest。
+  ROOM_OP_LOCATION_CONFIRM = 2; // payload 为 LocationConfirmRequest；确认与位置相近玩家继续本局。
+}
+
+// RoomEventCode 服务端 -> 客户端 WebSocket 消息类型。
+// 客户端收到 match_data 后按 op_code 分派，data 为 Base64 protobuf。
+enum RoomEventCode {
+  ROOM_EVENT_UNSPECIFIED = 0;
+  ROOM_EVENT_STATE = 100;       // payload 为 RoomState：房间全量状态。
+  ROOM_EVENT_GAME_START = 101;  // payload 为 GameStartEvent：新一局开始。
+  ROOM_EVENT_LOCATION_CONFLICT = 102; // payload 为 LocationConflictEvent：全房提示位置相近（仅昵称）。
+  ROOM_EVENT_SNAPSHOT = 103;    // payload 为 RoomSnapshot：进房/重连时一次性恢复房间与牌局。
+}
+
+// ReadyRequest 修改自己的准备状态。
+// 发送 op_code=ROOM_OP_READY，data=Base64(ReadyRequest)。
+message ReadyRequest {
+  bool ready = 1; // true=准备；false=取消准备。
+}
+
+// LocationConfirmRequest 确认“位置相近”提示后继续本局。
+// 发送 op_code=ROOM_OP_LOCATION_CONFIRM，payload 可为空消息。
+message LocationConfirmRequest {}
+
+// LocationConflict 一对位置相近的玩家。
+// 服务端只下发 user_id，具体坐标见 LocationConflictEvent.players / RoomState.conflict_locations。
+message LocationConflict {
+  string user_id_a = 1; // 玩家 A 的 user_id。
+  string user_id_b = 2; // 玩家 B 的 user_id。
+}
+
+// PlayerLocation 处于位置相近关系中的玩家坐标，用于确认弹窗展示大致位置。
+message PlayerLocation {
+  string user_id = 1; // 玩家 user_id。
+  double lat = 2;     // 纬度。
+  double lng = 3;     // 经度。
+}
+
+// LocationConflictEvent 新进房玩家与已有玩家位置相近时的全房提示。
+// 广播 op_code=102；players 携带相关玩家的经纬度，供确认弹窗展示大致位置。
+message LocationConflictEvent {
+  repeated string nicknames = 1;         // 相关玩家昵称（按座位排序、去重）。
+  repeated PlayerLocation players = 2;   // 相关玩家坐标（与 nicknames 对应的冲突参与者）。
+}
+
+// RoomSnapshot 进房/重连时的全量快照。
+// 服务端私发 op_code=103，只发给本次进入的玩家；其他玩家仍收到 RoomState。
+// 一个消息内含房间、牌局与最近结算，避免多条消息到达顺序影响前端渲染。
+message RoomSnapshot {
+  RoomState room = 1;   // 房间全量状态（与 ROOM_EVENT_STATE 一致）。
+  GameState game = 2;   // 牌局快照；has_game=false 时无意义。
+  GameResult result = 3; // 最近一次结算；has_result=false 时无意义。
+  bool has_game = 4;    // 是否存在进行中的牌局快照。
+  bool has_result = 5;  // 是否包含最近一次结算。
+  // 协议版本号，见 api.ProtocolVersion（当前为 3）。
+  int32 protocol_version = 6;
+}
+
+// RoomPlayer 房间内的玩家。
+message RoomPlayer {
+  string user_id = 1;  // 玩家唯一 ID。
+  string username = 2; // Nakama 用户名，可能为空。
+  string nickname = 3; // 展示昵称，可能为空；前端展示时应有兜底文案。
+  bool ready = 4;      // 是否已准备；开局/下一局需要所有在线玩家准备。
+  int32 seat = 5;      // 座位号，从 0 开始；total_deltas 等数组均按该下标取值。
+  bool location_confirmed = 6; // 是否已完成本房间的位置相近确认；新房间才重新开始。
+}
+
+// RoomState 房间完整状态。
+// 在玩家加入、离开、准备状态变化、对局状态变化时全量广播。
+message RoomState {
+  string room_id = 1;    // 房间号。
+  string owner_id = 2;   // 房主 user_id；只有房主可以解散房间。
+  string game_mode = 3;  // 玩法标识，通常为 "classic"。
+  int32 max_players = 4; // 房间最大人数，当前固定为 3。
+  int32 base_score = 5;  // 已废弃：与 rules.base_score 保持一致，仅为兼容旧客户端；请改用 rules.base_score。
+  int32 rounds = 6;      // 本场设定的总局数。
+  // 房间状态：
+  //   waiting        等待玩家准备开始本场第一局
+  //   playing        行牌中
+  //   between_rounds 一局结束，等待所有人准备开启下一局
+  //   dissolved      已解散，客户端应关闭对局界面
+  string status = 7;
+  repeated RoomPlayer players = 8; // 当前房间内玩家；seat 为稳定座位号。
+  GameRuleConfig rules = 9;        // 本房间实际生效的规则。
+  int32 current_round = 10;        // 本场当前局序号，从 1 开始；尚未开局为 0。
+  repeated int32 total_deltas = 11; // 本场截至当前各局累计净得分，下标为座位号。
+  int64 action_deadline_at = 12;   // 房间无有效行动自动解散的时间（Unix 秒）；0 表示暂无。
+  string competition_id = 13;      // 所属比赛 ID；空字符串表示不归属比赛。
+  repeated LocationConflict location_conflicts = 14; // 当前在线玩家之间的位置相近关系。
+  int32 location_confirm_pending = 15;              // 仍需确认的在线玩家数；>0 时所有人确认后才允许开局。
+  repeated PlayerLocation conflict_locations = 16;  // 冲突参与者的坐标，供确认弹窗展示大致位置。
+  // 协议版本号，见 api.ProtocolVersion（当前为 3）。
+  int32 protocol_version = 17;
+}
+
+// GameStartEvent 所有玩家准备后，自动开始本场第一局或下一局。
+// 广播 op_code=101；收到后前端应清空上一局 UI 状态并等待 GameState。
+message GameStartEvent {
+  string room_id = 1;    // 房间号。
+  string game_mode = 2;  // 玩法标识，通常为 "classic"。
+  int32 base_score = 3;  // 已废弃：与 rules.base_score 保持一致，仅为兼容旧客户端；请改用 rules.base_score。
+  int32 rounds = 4;      // 本场设定的总局数。
+  repeated RoomPlayer players = 5; // 本局参与者及座位。
+  int64 started_at = 6;  // 开局时间（Unix 秒）。
+  GameRuleConfig rules = 7; // 本房间实际生效的规则。
+  int32 current_round = 8;  // 本场第几局，从 1 开始。
+  repeated int32 total_deltas = 9; // 本局开始前（即此前各局）的累计净得分，下标为座位号。
+  string round_id = 10; // 本局唯一 ID；结算后可用它调用 game_history_get 查询详情。
+  // 协议版本号，见 api.ProtocolVersion（当前为 3）。
+  int32 protocol_version = 11;
+}

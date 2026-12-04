@@ -1,0 +1,157 @@
+# 泸州大贰 棋牌游戏后端一键部署
+#
+# 组成:
+#   - postgres       Nakama 主存储(账号/钱包/匹配/牌局快照等)
+#   - redis          daer_code 插件使用的缓存/房间状态存储(Nakama 内核本身不依赖 Redis)
+#   - plugin-builder 用与 Nakama 3.37.0 完全一致的工具链把 daer_code 编译成 Go 插件 backend.so
+#   - nakama         官方镜像, 启动前自动执行数据库迁移, 并加载 backend.so
+#
+# 使用:
+#   docker compose up -d --build
+#
+# 常用地址:
+#   API/WebSocket  http://localhost:7350
+#   gRPC           localhost:7349
+#   Nakama 控制台  http://localhost:7351
+#   Prometheus     http://localhost:9100
+#
+# 所有变量均可用 daer_code/.env 覆盖, 未设置时使用下面的默认值.
+
+name: daer
+
+services:
+  postgres:
+    image: postgres:16.8-alpine
+    container_name: daer-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-nakama}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-localdb}
+      TZ: ${TZ:-Asia/Shanghai}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+    networks:
+      - daer
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: daer-redis
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-daer_redis_pwd}
+      TZ: ${TZ:-Asia/Shanghai}
+    command:
+      - sh
+      - -c
+      - 'exec redis-server --appendonly yes --requirepass "$${REDIS_PASSWORD}"'
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    networks:
+      - daer
+
+  plugin-builder:
+    image: registry.heroiclabs.com/heroiclabs/nakama-pluginbuilder:3.37.0
+    container_name: daer-plugin-builder
+    restart: "no"
+    working_dir: /backend
+    environment:
+      CGO_ENABLED: "1"
+      GOCACHE: /go/cache
+      GOPROXY: ${GOPROXY:-https://goproxy.cn,direct}
+    volumes:
+      - ./:/backend
+      - plugin-out:/out
+      - go-mod-cache:/go/pkg/mod
+      - go-build-cache:/go/cache
+    entrypoint:
+      - go
+    command:
+      - build
+      - --trimpath
+      - --buildmode=plugin
+      - -o
+      - /out/backend.so
+      - ./cmd
+    networks:
+      - daer
+
+  nakama:
+    image: registry.heroiclabs.com/heroiclabs/nakama:3.37.0
+    container_name: daer-nakama
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      plugin-builder:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_ADDRESS: ${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-localdb}@postgres:5432/${POSTGRES_DB:-nakama}
+      NAKAMA_LOG_LEVEL: ${NAKAMA_LOG_LEVEL:-INFO}
+      NAKAMA_CONSOLE_USERNAME: ${NAKAMA_CONSOLE_USERNAME:-admin}
+      NAKAMA_CONSOLE_PASSWORD: ${NAKAMA_CONSOLE_PASSWORD:-password}
+      NAKAMA_SESSION_TOKEN_EXPIRY_SEC: ${NAKAMA_SESSION_TOKEN_EXPIRY_SEC:-7200}
+      REDIS_ADDRESS: redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-daer_redis_pwd}
+      REDIS_DB: ${REDIS_DB:-0}
+      WECHAT_APP_ID: ${WECHAT_APP_ID:-}
+      WECHAT_APP_SECRET: ${WECHAT_APP_SECRET:-}
+      TZ: ${TZ:-Asia/Shanghai}
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - >
+        /nakama/nakama migrate up --database.address "$${DATABASE_ADDRESS}" &&
+        exec /nakama/nakama
+        --name nakama1
+        --database.address "$${DATABASE_ADDRESS}"
+        --runtime.path /nakama/data/modules
+        --logger.level "$${NAKAMA_LOG_LEVEL}"
+        --session.token_expiry_sec "$${NAKAMA_SESSION_TOKEN_EXPIRY_SEC}"
+        --console.username "$${NAKAMA_CONSOLE_USERNAME}"
+        --console.password "$${NAKAMA_CONSOLE_PASSWORD}"
+        --metrics.prometheus_port 9100
+    ports:
+      - "${NAKAMA_GRPC_PORT:-7349}:7349"
+      - "${NAKAMA_API_PORT:-7350}:7350"
+      - "${NAKAMA_CONSOLE_PORT:-7351}:7351"
+      - "${NAKAMA_METRICS_PORT:-9100}:9100"
+    volumes:
+      - plugin-out:/nakama/data/modules:ro
+    healthcheck:
+      test: ["CMD", "/nakama/nakama", "healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - daer
+
+volumes:
+  postgres-data:
+  redis-data:
+  plugin-out:
+  go-mod-cache:
+  go-build-cache:
+
+networks:
+  daer:
+    driver: bridge

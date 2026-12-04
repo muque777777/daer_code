@@ -1,0 +1,12 @@
+# 构建产物
+build/
+*.so
+
+# 本地环境与密钥
+.env
+.env.*
+!.env.example
+
+# 系统/编辑器
+.DS_Store
+.idea/

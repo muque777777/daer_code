@@ -1,0 +1,105 @@
+syntax = "proto3";
+
+package daer.api;
+
+option go_package = "github.com/muque777777/daer_code/api;api";
+
+import "api/proto/game.proto";
+
+// ============================================================================
+// 牌局历史
+//
+// 对应 RPC：
+//   game_history_list -> GameHistoryListRequest  / GameHistoryListResponse
+//   game_history_get  -> GameHistoryGetRequest   / GameHistoryGetResponse
+//
+// 权限：
+//   - 列表只返回当前登录用户参与过的牌局。
+//   - 详情只有该局参与者可以查看，否则返回 round not found。
+//   - 指定 competition_id 时，调用者必须是该比赛的有效成员。
+//
+// 时间：
+//   - 请求里的 *_ms 为毫秒时间戳，服务端会钳制到最近 30 天。
+//   - 响应里的 finished_at / started_at 为 Unix 秒。
+// ============================================================================
+
+// GameHistoryListRequest 查询当前用户的牌局历史列表。
+message GameHistoryListRequest {
+  int32 limit = 1;   // 每页数量：<=0 时默认 20，最大 50。
+  string cursor = 2; // 上一页返回的 next_cursor；首次请求留空。
+  int64 start_ms = 3; // 起始时间（毫秒）；缺省或早于 30 天前时按 30 天前处理。
+  int64 end_ms = 4;   // 结束时间（毫秒）；缺省为当前时间，晚于当前时间时截断到当前时间。
+  string competition_id = 5; // 可选，按比赛筛选；非空时调用者必须是该比赛有效成员。
+}
+
+// GameHistoryListResponse 牌局历史列表。
+message GameHistoryListResponse {
+  repeated GameHistoryRound rounds = 1; // 按结束时间倒序排列。
+  string next_cursor = 2; // 下一页游标；空字符串表示没有更多数据。
+}
+
+// GameHistoryRound 一局牌在历史列表中的摘要（含查看者本人的得分）。
+message GameHistoryRound {
+  string round_id = 1;       // 本局唯一 ID，可用于 game_history_get。
+  string room_id = 2;        // 房间号。
+  string game_mode = 3;      // 玩法标识，通常为 "classic"。
+  int32 round = 4;           // 本场第几局，从 1 开始。
+  int32 rounds = 5;          // 本场设定的总局数。
+  string reason = 6;         // "hu"=有人胡牌；"draw"=黄庄/流局（可能含查叫）。
+  int32 winner_seat = 7;     // 胡牌者座位；黄庄为 -1。
+  int32 my_seat = 8;         // 查看者本局的座位号。
+  int32 my_delta = 9;        // 查看者本局净得分。
+  int32 my_match_total = 10; // 截至本局，查看者在本场的累计净得分。
+  bool final_round = 11;     // 是否为本场最后一局。
+  int64 finished_at = 12;    // 本局结束时间（Unix 秒）。
+  string competition_id = 13; // 所属比赛 ID；空字符串表示不归属比赛。
+}
+
+// GameHistoryGetRequest 查询单局详情。
+message GameHistoryGetRequest {
+  string round_id = 1; // 必填，来自 GameResult.round_id 或历史列表。
+}
+
+// GameHistoryGetResponse 单局完整行牌与结算详情。
+message GameHistoryGetResponse {
+  GameHistoryRound summary = 1; // 与列表项一致的摘要。
+  int32 dealer_seat = 2;        // 本局庄家座位。
+  int32 hu_shu = 3;             // 胡牌者的胡数；乱胡为 0；黄庄没有胡牌者时通常为 0。
+  string special = 4;           // 特殊胡来源，取值同 GameResult.special。
+  string bao_type = 5;          // 爆牌类型，取值同 GameResult.bao_type。
+  int64 started_at = 6;         // 本局开始时间（Unix 秒）。
+  repeated GameHistoryPlayer players = 7; // 本局参与者与得分。
+  repeated GameHistoryAction actions = 8; // 完整行牌流水，按 seq 升序。
+}
+
+// GameHistoryPlayer 单局参与者与得分。
+message GameHistoryPlayer {
+  int32 seat = 1;        // 座位号。
+  string user_id = 2;    // 玩家唯一 ID。
+  string nickname = 3;   // 玩家昵称，用于直接展示。
+  int32 delta = 4;       // 本局净得分。
+  int32 match_total = 5; // 截至本局的累计净得分。
+}
+
+// GameHistoryAction 一条行牌记录。
+message GameHistoryAction {
+  int32 seq = 1; // 行牌序号，从 1 递增。
+  // 记录类型：
+  //   start       开局（seat=庄家，detail 为底牌张数说明）
+  //   draw        摸牌（cards=摸到的牌；detail="补牌" 表示招/垅补牌）
+  //   discard     打牌（cards=打出的牌）
+  //   keep        旧客户端保留翻牌记录；当前服务端不再产生
+  //   quad        声明招/垅（cards=4 张；detail="招" 或 "垅"）
+  //   peng        碰（cards=3 张；source_seat=被碰牌来源）
+  //   zhao        招（cards=4 张；source_seat=被招牌来源）
+  //   chi         吃（cards=3 张；source_seat=被吃牌来源）
+  //   chi + detail="比牌"：比牌整列（cards=3 张；source_seat=-1）
+  //   pass        过牌/放弃响应（翻牌过牌时 cards=该翻牌，detail="翻牌"）
+  //   hu          胡牌（cards=赢家牌面；detail="self_draw" 或 "discard"）
+  //   draw_result 黄庄/血战查叫结果（detail 包含下叫座位说明）
+  string type = 2;
+  int32 seat = 3;        // 该动作所属座位；黄庄结果为 -1。
+  int32 source_seat = 4; // 碰/吃/胡的来源座位；无来源或比牌整列为 -1。
+  repeated Card cards = 5; // 该动作涉及的牌；含义随 type 变化，见上方说明。
+  string detail = 6;       // 补充说明；前端可直接展示，也可按 type 自行渲染。
+}
