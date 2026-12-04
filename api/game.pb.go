@@ -1648,7 +1648,7 @@ type GameResult struct {
 	//
 	//	""（普通）/ three_long_four_kan / three_zhao / black_opening / air_fly。
 	Special string `protobuf:"bytes,18,opt,name=special,proto3" json:"special,omitempty"`
-	// 爆牌类型：爆牌 / 地爆 / 顶爆 / 天爆；普通胡为空。
+	// 爆牌类型：空 / 地爆 / 顶爆 / 天爆。
 	BaoType          string  `protobuf:"bytes,19,opt,name=bao_type,json=baoType,proto3" json:"bao_type,omitempty"`
 	BottomCard       *Card   `protobuf:"bytes,20,opt,name=bottom_card,json=bottomCard,proto3" json:"bottom_card,omitempty"`                             // 本局底牌（发牌后示众的最后一张）。
 	TingSeats        []int32 `protobuf:"varint,21,rep,packed,name=ting_seats,json=tingSeats,proto3" json:"ting_seats,omitempty"`                        // 黄庄查叫或血战终局查叫时，已下叫的座位列表。

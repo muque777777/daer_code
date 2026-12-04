@@ -290,7 +290,7 @@ message GameResult {
   // 特殊胡来源：
   //   ""（普通）/ three_long_four_kan / three_zhao / black_opening / air_fly。
   string special = 18;
-  // 爆牌类型：爆牌 / 地爆 / 顶爆 / 天爆；普通胡为空。
+  // 爆牌类型：空 / 地爆 / 顶爆 / 天爆。
   string bao_type = 19;
   Card bottom_card = 20;  // 本局底牌（发牌后示众的最后一张）。
   repeated int32 ting_seats = 21; // 黄庄查叫或血战终局查叫时，已下叫的座位列表。
