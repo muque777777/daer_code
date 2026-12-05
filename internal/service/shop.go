@@ -47,7 +47,7 @@ type ShopStore interface {
 	ListPaymentOrders(ctx context.Context, userID string, limit int, cursor string) ([]database.PaymentOrder, string, error)
 	SettlePaymentOrder(ctx context.Context, outTradeNo, transactionID string, amountFen int64) (string, bool, error)
 	ListInventory(ctx context.Context, userID string) ([]database.InventoryItem, error)
-	PurchaseItem(ctx context.Context, userID, orderID, productID string, quantity int32) (*database.ItemPurchase, error)
+	PurchaseItem(ctx context.Context, userID, orderID, clientOrderID, productID string, quantity int32) (*database.ItemPurchase, bool, error)
 }
 
 // Shop 提供钻石钱包、充值档位与微信支付能力。
@@ -229,7 +229,49 @@ func (s *Shop) GetRecharge(ctx context.Context, userID, orderID string) (*databa
 	if err != nil {
 		return nil, apperr.Errorf(apperr.CodeInternal, "load recharge order: %v", err)
 	}
+	// 回调可能丢失：客户端轮询订单时主动查单补偿，失败不影响正常查询。
+	if err = s.reconcileRecharge(ctx, order); err != nil {
+		s.warn("query wechat pay order %s failed: %v", order.OutTradeNo, err)
+	} else if order.Status == database.PaymentStatusPaid {
+		if fresh, loadErr := s.store.GetPaymentOrder(ctx, orderID, userID); loadErr == nil {
+			order = fresh
+		}
+	}
 	return order, nil
+}
+
+// reconcileRecharge 在订单未支付时调用微信查单接口补偿丢失的回调。
+// 只在订单为 created/failed 且未启用 mock 时触发；查单失败由调用方记录日志。
+func (s *Shop) reconcileRecharge(ctx context.Context, order *database.PaymentOrder) error {
+	if s.mock || s.pay == nil || !s.pay.Configured() {
+		return nil
+	}
+	if order.Status != database.PaymentStatusCreated && order.Status != database.PaymentStatusFailed {
+		return nil
+	}
+	query, err := s.pay.QueryOrder(ctx, order.OutTradeNo)
+	if err != nil {
+		return err
+	}
+	if query.TradeState != "SUCCESS" {
+		return nil
+	}
+	if query.AmountFen != order.AmountFen {
+		return errors.New("wechat pay query amount mismatch")
+	}
+	userID, alreadyPaid, err := s.store.SettlePaymentOrder(ctx, order.OutTradeNo, query.TransactionID, query.AmountFen)
+	if err != nil {
+		return err
+	}
+	order.Status = database.PaymentStatusPaid
+	order.TransactionID = query.TransactionID
+	if !alreadyPaid {
+		s.mirrorPaymentOrderByID(ctx, userID, order.OutTradeNo)
+		s.mirrorWallet(ctx, userID, "recharge", order.OutTradeNo)
+		s.mirrorShopSummary(ctx, userID, "recharge")
+		s.logger.Info("wechat pay order %s settled by query compensation", order.OutTradeNo)
+	}
+	return nil
 }
 
 // ListRecharges 分页查询充值订单。
@@ -253,11 +295,15 @@ func (s *Shop) ListInventory(ctx context.Context, userID string) ([]database.Inv
 	return items, nil
 }
 
-// PurchaseItem 使用钻石购买道具：校验数量与余额后原子扣费并入背包。
-func (s *Shop) PurchaseItem(ctx context.Context, userID, productID string, quantity int32) (*ItemPurchaseResult, error) {
+// PurchaseItem 使用钻石购买道具：clientOrderID 为客户端幂等键，重复提交返回首次结果。
+func (s *Shop) PurchaseItem(ctx context.Context, userID, productID string, quantity int32, clientOrderID string) (*ItemPurchaseResult, error) {
 	productID = strings.TrimSpace(productID)
+	clientOrderID = strings.TrimSpace(clientOrderID)
 	if productID == "" {
 		return nil, apperr.New(apperr.CodeInvalidArgument, "product_id is required")
+	}
+	if len(clientOrderID) > 64 {
+		return nil, apperr.New(apperr.CodeInvalidArgument, "client_order_id must be at most 64 bytes")
 	}
 	if quantity == 0 {
 		quantity = 1
@@ -269,7 +315,7 @@ func (s *Shop) PurchaseItem(ctx context.Context, userID, productID string, quant
 		return nil, apperr.New(apperr.CodeRateLimited, "too many shop orders, please retry later")
 	}
 
-	purchase, err := s.store.PurchaseItem(ctx, userID, s.newItemOrderNo(), productID, quantity)
+	purchase, created, err := s.store.PurchaseItem(ctx, userID, s.newItemOrderNo(), clientOrderID, productID, quantity)
 	if errors.Is(err, database.ErrShopNotFound) {
 		return nil, apperr.New(apperr.CodeShopProductNotFound, "item product not found")
 	}
@@ -279,9 +325,11 @@ func (s *Shop) PurchaseItem(ctx context.Context, userID, productID string, quant
 	if err != nil {
 		return nil, apperr.Errorf(apperr.CodeInternal, "purchase item: %v", err)
 	}
-	s.mirrorItemOrder(ctx, userID, purchase)
-	s.mirrorWallet(ctx, userID, "purchase", purchase.OrderID)
-	s.mirrorShopSummary(ctx, userID, "purchase")
+	if created {
+		s.mirrorItemOrder(ctx, userID, purchase)
+		s.mirrorWallet(ctx, userID, "purchase", purchase.OrderID)
+		s.mirrorShopSummary(ctx, userID, "purchase")
+	}
 
 	return &ItemPurchaseResult{
 		OrderID:       purchase.OrderID,

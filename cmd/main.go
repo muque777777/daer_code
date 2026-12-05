@@ -54,6 +54,10 @@ func InitModule(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runti
 	competitionService := service.NewCompetition(historyStore, profileService, nk, logger)
 
 	payMock := strings.TrimSpace(os.Getenv("WECHAT_PAY_MOCK")) == "1"
+	if payMock && isProductionEnv() {
+		logger.Error("WECHAT_PAY_MOCK=1 is forbidden when DAER_ENV=production")
+		return errors.New("WECHAT_PAY_MOCK=1 is forbidden in production")
+	}
 	payClient, payErr := payment.NewClient(payment.Config{
 		AppID:           os.Getenv("WECHAT_APP_ID"),
 		MchID:           os.Getenv("WECHAT_MCH_ID"),
@@ -117,4 +121,14 @@ func envOrDefault(key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+// isProductionEnv 判断是否为生产部署；DAER_ENV 未设置时按开发环境处理。
+func isProductionEnv() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("DAER_ENV"))) {
+	case "prod", "production":
+		return true
+	default:
+		return false
+	}
 }

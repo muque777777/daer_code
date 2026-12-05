@@ -217,7 +217,7 @@ func (h *Handlers) purchaseItem(ctx context.Context, logger runtime.Logger, db *
 		return "", apperr.Errorf(apperr.CodeInvalidArgument, "%v", err)
 	}
 
-	result, err := h.shop.PurchaseItem(ctx, userID, req.GetProductId(), req.GetQuantity())
+	result, err := h.shop.PurchaseItem(ctx, userID, req.GetProductId(), req.GetQuantity(), req.GetClientOrderId())
 	if err != nil {
 		return "", err
 	}

@@ -122,6 +122,13 @@ var shopItemSeedMigration = migration{version: 4, statements: []string{
 	ON CONFLICT (product_id) DO NOTHING`,
 }}
 
+// shopItemIdempotencyMigration 为道具订单增加客户端幂等键，避免重试重复扣钻。
+var shopItemIdempotencyMigration = migration{version: 6, statements: []string{
+	`ALTER TABLE daer_item_orders ADD COLUMN IF NOT EXISTS client_order_id TEXT NOT NULL DEFAULT ''`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS uq_daer_item_orders_client
+		ON daer_item_orders (user_id, client_order_id) WHERE client_order_id <> ''`,
+}}
+
 // 道具订单状态：钻石购买即时完成。
 const ItemStatusCompleted = "completed"
 
@@ -456,7 +463,8 @@ func (s *Store) SettlePaymentOrder(ctx context.Context, outTradeNo, transactionI
 	if status == PaymentStatusPaid {
 		return userID, true, nil
 	}
-	if status != PaymentStatusCreated {
+	// failed 通常来自下单阶段的网络错误；若微信侧实际已收款（回调/查单补偿），仍允许入账。
+	if status != PaymentStatusCreated && status != PaymentStatusFailed {
 		return userID, false, fmt.Errorf("%w: status=%s", ErrOrderState, status)
 	}
 	if amountFen != amount {
@@ -520,10 +528,21 @@ func (s *Store) ListInventory(ctx context.Context, userID string) ([]InventoryIt
 }
 
 // PurchaseItem 在单个事务内用钻石购买道具：扣减余额、写流水、记录订单并累加背包。
-func (s *Store) PurchaseItem(ctx context.Context, userID, orderID, productID string, quantity int32) (*ItemPurchase, error) {
+// clientOrderID 是客户端幂等键：相同键重复提交时直接返回首次结果，created 为 false。
+func (s *Store) PurchaseItem(ctx context.Context, userID, orderID, clientOrderID, productID string, quantity int32) (*ItemPurchase, bool, error) {
+	if clientOrderID != "" {
+		existing, lookupErr := s.itemPurchaseByClientID(ctx, userID, clientOrderID)
+		if lookupErr == nil {
+			return existing, false, nil
+		}
+		if !errors.Is(lookupErr, ErrOrderNotFound) {
+			return nil, false, lookupErr
+		}
+	}
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -531,13 +550,13 @@ func (s *Store) PurchaseItem(ctx context.Context, userID, orderID, productID str
 		FROM daer_shop_products WHERE product_id = $1 AND active = TRUE FOR SHARE`, productID)
 	product, err := scanShopProduct(row)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrShopNotFound
+		return nil, false, ErrShopNotFound
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if product.Kind != "item" || product.Diamonds <= 0 {
-		return nil, ErrShopNotFound
+		return nil, false, ErrShopNotFound
 	}
 
 	total := product.Diamonds * int64(quantity)
@@ -545,33 +564,44 @@ func (s *Store) PurchaseItem(ctx context.Context, userID, orderID, productID str
 	err = tx.QueryRowContext(ctx, `SELECT diamonds FROM daer_wallets
 		WHERE user_id = $1 FOR UPDATE`, userID).Scan(&balance)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrInsufficientDiamonds
+		return nil, false, ErrInsufficientDiamonds
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if balance < total {
-		return nil, ErrInsufficientDiamonds
+		return nil, false, ErrInsufficientDiamonds
 	}
 	balance -= total
 
 	if _, err = tx.ExecContext(ctx, `UPDATE daer_wallets
 		SET diamonds = $2, updated_at = now() WHERE user_id = $1`, userID, balance); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	if _, err = tx.ExecContext(ctx, `INSERT INTO daer_diamond_ledger
 		(user_id, delta, balance_after, reason, ref_id)
 		VALUES ($1, $2, $3, 'purchase', $4)`,
 		userID, -total, balance, orderID); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
-	if _, err = tx.ExecContext(ctx, `INSERT INTO daer_item_orders (
-		order_id, user_id, product_id, diamonds, quantity, status, created_at, updated_at
-	) VALUES ($1, $2, $3, $4, $5, $6, now(), now())`,
-		orderID, userID, product.ProductID, product.Diamonds, quantity, ItemStatusCompleted); err != nil {
-		return nil, err
+	result, err := tx.ExecContext(ctx, `INSERT INTO daer_item_orders (
+		order_id, user_id, product_id, diamonds, quantity, status, client_order_id, created_at, updated_at
+	) VALUES ($1, $2, $3, $4, $5, $6, $7, now(), now())
+	ON CONFLICT (user_id, client_order_id) WHERE client_order_id <> '' DO NOTHING`,
+		orderID, userID, product.ProductID, product.Diamonds, quantity, ItemStatusCompleted, clientOrderID)
+	if err != nil {
+		return nil, false, err
+	}
+	// 并发重复提交：幂等键冲突说明另一请求已完成扣费，回滚本次并返回既有订单。
+	if affected, err := result.RowsAffected(); err == nil && affected == 0 {
+		_ = tx.Rollback()
+		existing, lookupErr := s.itemPurchaseByClientID(ctx, userID, clientOrderID)
+		if lookupErr != nil {
+			return nil, false, lookupErr
+		}
+		return existing, false, nil
 	}
 
 	if _, err = tx.ExecContext(ctx, `INSERT INTO daer_user_items (user_id, product_id, quantity, updated_at)
@@ -579,11 +609,11 @@ func (s *Store) PurchaseItem(ctx context.Context, userID, orderID, productID str
 		ON CONFLICT (user_id, product_id) DO UPDATE SET
 			quantity = daer_user_items.quantity + EXCLUDED.quantity,
 			updated_at = now()`, userID, product.ProductID, quantity); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	if err = tx.Commit(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	return &ItemPurchase{
 		OrderID:       orderID,
@@ -593,5 +623,29 @@ func (s *Store) PurchaseItem(ctx context.Context, userID, orderID, productID str
 		UnitDiamonds:  product.Diamonds,
 		TotalDiamonds: total,
 		BalanceAfter:  balance,
-	}, nil
+	}, true, nil
+}
+
+// itemPurchaseByClientID 按客户端幂等键读取已成功的道具订单。
+func (s *Store) itemPurchaseByClientID(ctx context.Context, userID, clientOrderID string) (*ItemPurchase, error) {
+	if clientOrderID == "" {
+		return nil, ErrOrderNotFound
+	}
+	var purchase ItemPurchase
+	err := s.db.QueryRowContext(ctx, `SELECT o.order_id, o.product_id, p.name, o.quantity, o.diamonds,
+		o.diamonds * o.quantity, COALESCE(w.diamonds, 0)
+		FROM daer_item_orders o
+		JOIN daer_shop_products p ON p.product_id = o.product_id
+		LEFT JOIN daer_wallets w ON w.user_id = o.user_id
+		WHERE o.user_id = $1 AND o.client_order_id = $2 AND o.status = $3`,
+		userID, clientOrderID, ItemStatusCompleted).
+		Scan(&purchase.OrderID, &purchase.ProductID, &purchase.ProductName, &purchase.Quantity,
+			&purchase.UnitDiamonds, &purchase.TotalDiamonds, &purchase.BalanceAfter)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrOrderNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &purchase, nil
 }

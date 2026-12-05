@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,12 +43,14 @@ type fakeShopStore struct {
 	purchase      *database.ItemPurchase
 	purchaseErr   error
 	purchaseCalls []purchaseCall
+	replayed      bool
 }
 
 type purchaseCall struct {
-	orderID   string
-	productID string
-	quantity  int32
+	orderID       string
+	clientOrderID string
+	productID     string
+	quantity      int32
 }
 
 type settledCall struct {
@@ -129,12 +132,14 @@ func (s *fakeShopStore) ListInventory(context.Context, string) ([]database.Inven
 	return s.inventory, s.inventoryErr
 }
 
-func (s *fakeShopStore) PurchaseItem(_ context.Context, _ string, orderID, productID string, quantity int32) (*database.ItemPurchase, error) {
+func (s *fakeShopStore) PurchaseItem(_ context.Context, _ string, orderID, clientOrderID, productID string, quantity int32) (*database.ItemPurchase, bool, error) {
 	if s.purchaseErr != nil {
-		return nil, s.purchaseErr
+		return nil, false, s.purchaseErr
 	}
-	s.purchaseCalls = append(s.purchaseCalls, purchaseCall{orderID: orderID, productID: productID, quantity: quantity})
-	return s.purchase, nil
+	s.purchaseCalls = append(s.purchaseCalls, purchaseCall{
+		orderID: orderID, clientOrderID: clientOrderID, productID: productID, quantity: quantity,
+	})
+	return s.purchase, !s.replayed, nil
 }
 
 func rechargeProduct() *database.ShopProduct {
@@ -252,7 +257,7 @@ func TestShopPurchaseItemSuccess(t *testing.T) {
 	}
 	shop := newTestShop(store, true)
 
-	result, err := shop.PurchaseItem(context.Background(), "u1", " item_rename_card ", 2)
+	result, err := shop.PurchaseItem(context.Background(), "u1", " item_rename_card ", 2, "client-1")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -260,7 +265,7 @@ func TestShopPurchaseItemSuccess(t *testing.T) {
 		t.Fatalf("unexpected result: %+v", result)
 	}
 	if len(store.purchaseCalls) != 1 || store.purchaseCalls[0].productID != "item_rename_card" ||
-		store.purchaseCalls[0].quantity != 2 {
+		store.purchaseCalls[0].quantity != 2 || store.purchaseCalls[0].clientOrderID != "client-1" {
 		t.Fatalf("unexpected purchase calls: %+v", store.purchaseCalls)
 	}
 	if len(store.purchaseCalls[0].orderID) < 2 || store.purchaseCalls[0].orderID[0] != 'I' {
@@ -272,7 +277,7 @@ func TestShopPurchaseItemDefaultsQuantity(t *testing.T) {
 	store := &fakeShopStore{purchase: &database.ItemPurchase{OrderID: "I1", ProductID: "item_rename_card", Quantity: 1}}
 	shop := newTestShop(store, true)
 
-	if _, err := shop.PurchaseItem(context.Background(), "u1", "item_rename_card", 0); err != nil {
+	if _, err := shop.PurchaseItem(context.Background(), "u1", "item_rename_card", 0, ""); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(store.purchaseCalls) != 1 || store.purchaseCalls[0].quantity != 1 {
@@ -284,7 +289,7 @@ func TestShopPurchaseItemInsufficientDiamonds(t *testing.T) {
 	store := &fakeShopStore{purchaseErr: database.ErrInsufficientDiamonds}
 	shop := newTestShop(store, true)
 
-	_, err := shop.PurchaseItem(context.Background(), "u1", "item_rename_card", 1)
+	_, err := shop.PurchaseItem(context.Background(), "u1", "item_rename_card", 1, "")
 	assertShopCode(t, err, apperr.CodeShopInsufficientDiamonds)
 }
 
@@ -292,17 +297,42 @@ func TestShopPurchaseItemProductNotFound(t *testing.T) {
 	store := &fakeShopStore{purchaseErr: database.ErrShopNotFound}
 	shop := newTestShop(store, true)
 
-	_, err := shop.PurchaseItem(context.Background(), "u1", "missing", 1)
+	_, err := shop.PurchaseItem(context.Background(), "u1", "missing", 1, "")
 	assertShopCode(t, err, apperr.CodeShopProductNotFound)
 }
 
 func TestShopPurchaseItemRejectsInvalidQuantity(t *testing.T) {
 	shop := newTestShop(&fakeShopStore{}, true)
-	_, err := shop.PurchaseItem(context.Background(), "u1", "item_rename_card", 100)
+	_, err := shop.PurchaseItem(context.Background(), "u1", "item_rename_card", 100, "")
 	assertShopCode(t, err, apperr.CodeInvalidArgument)
 
-	_, err = shop.PurchaseItem(context.Background(), "u1", " ", 1)
+	_, err = shop.PurchaseItem(context.Background(), "u1", " ", 1, "")
 	assertShopCode(t, err, apperr.CodeInvalidArgument)
+
+	_, err = shop.PurchaseItem(context.Background(), "u1", "item_rename_card", 1, strings.Repeat("x", 65))
+	assertShopCode(t, err, apperr.CodeInvalidArgument)
+}
+
+func TestShopPurchaseItemReplaySkipsMirror(t *testing.T) {
+	store := &fakeShopStore{
+		replayed: true,
+		purchase: &database.ItemPurchase{
+			OrderID: "I-original", ProductID: "item_rename_card", ProductName: "改名卡",
+			Quantity: 1, UnitDiamonds: 50, TotalDiamonds: 50, BalanceAfter: 10,
+		},
+	}
+	shop := newTestShop(store, true)
+
+	result, err := shop.PurchaseItem(context.Background(), "u1", "item_rename_card", 1, "client-2")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.OrderID != "I-original" || result.TotalDiamonds != 50 {
+		t.Fatalf("重复提交应返回首次订单: %+v", result)
+	}
+	if len(store.purchaseCalls) != 1 || store.purchaseCalls[0].clientOrderID != "client-2" {
+		t.Fatalf("幂等键未传给数据层: %+v", store.purchaseCalls)
+	}
 }
 
 func TestShopListInventory(t *testing.T) {

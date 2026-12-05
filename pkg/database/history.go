@@ -101,6 +101,7 @@ var migrations = []migration{
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_daer_group_codes_group
 			ON daer_group_codes (group_id) WHERE group_id <> ''`,
 	}},
+	shopItemIdempotencyMigration,
 }
 
 // schemaMigrationLockKey 是执行迁移时使用的 PostgreSQL advisory lock key。

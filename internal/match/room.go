@@ -28,6 +28,7 @@ type player struct {
 
 type roomState struct {
 	RoomID        string
+	MatchID       string // Nakama match ID，用于释放房号时校验绑定归属
 	OwnerID       string
 	GameMode      string
 	MaxPlayers    int
@@ -121,8 +122,10 @@ func (m *RoomMatch) MatchInit(ctx context.Context, logger runtime.Logger, db *sq
 		rounds = 1
 	}
 	maxPlayers := paramInt(params, "max_players")
+	matchID, _ := ctx.Value(runtime.RUNTIME_CTX_MATCH_ID).(string)
 	state := &roomState{
 		RoomID:        paramString(params, "room_id"),
+		MatchID:       matchID,
 		OwnerID:       paramString(params, "owner_id"),
 		GameMode:      paramString(params, "game_mode"),
 		MaxPlayers:    maxPlayers,
@@ -184,6 +187,11 @@ func (m *RoomMatch) MatchJoinAttempt(ctx context.Context, logger runtime.Logger,
 	if len(room.Players) >= room.MaxPlayers {
 		return state, false, "ROOM_FULL: room is full"
 	}
+	// 牌局中离场保留的座位同样占位；没有空闲座位时拒绝加入，避免生成 seat=-1 的幽灵玩家。
+	// 已保留座位的玩家在上面提前放行，不会走到这里。
+	if room.nextAvailableSeat() < 0 {
+		return state, false, "ROOM_FULL: no available seat"
+	}
 	if room.CompetitionID != "" && m.members != nil {
 		checkCtx, cancel := context.WithTimeout(ctx, roomCodeLookupTimeout)
 		defer cancel()
@@ -214,10 +222,21 @@ func (m *RoomMatch) MatchJoin(ctx context.Context, logger runtime.Logger, db *sq
 		userID := presence.GetUserId()
 		p, exists := room.Players[userID]
 		if !exists {
+			reservedSeat, reserved := room.reservedSeat(userID)
 			seat := room.nextAvailableSeat()
 			// 牌局中离场的玩家优先回到原座位，保证引擎内座位与玩家对应关系不变。
-			if reserved, ok := room.reservedSeat(userID); ok {
-				seat = reserved
+			if reserved {
+				seat = reservedSeat
+			}
+			if seat < 0 {
+				// 理论上 MatchJoinAttempt 已拒绝；仍做防御，避免把玩家放进无效座位。
+				logger.Error("room %s has no available seat for user %s, kicking presence", room.RoomID, userID)
+				if err := dispatcher.MatchKick([]runtime.Presence{presence}); err != nil {
+					logger.Warn("failed to kick user %s from room %s: %v", userID, room.RoomID, err)
+				}
+				continue
+			}
+			if reserved {
 				room.clearReservedSeat(userID)
 			} else if !room.SeenUsers[userID] {
 				// 仅首次出现在本房间的玩家视为“新玩家”；刷新/重连不重置确认。
@@ -460,11 +479,17 @@ func (m *RoomMatch) MatchTerminate(ctx context.Context, logger runtime.Logger, d
 	if !ok {
 		return state
 	}
+	// 进行中的一局若因全员掉线或服务端结束而中断，先快照落库再排空队列。
+	m.enqueueAbortedRound(logger, room)
 	m.stopHistoryWorker(logger, room, historyDrainTimeout)
 	if m.store == nil || room.RoomID == "" {
 		return state
 	}
-	if err := m.store.ReleaseRoomCode(ctx, room.RoomID); err != nil {
+	if room.MatchID == "" {
+		logger.Warn("room %s has no match id, skip releasing room code", room.RoomID)
+		return state
+	}
+	if _, err := m.store.ReleaseRoomBinding(ctx, room.RoomID, room.MatchID); err != nil {
 		logger.Error("failed to release room %s: %v", room.RoomID, err)
 	}
 	return state
@@ -508,6 +533,8 @@ func parseDissolveSignal(data string) (string, bool) {
 
 // dissolve 解散长时间无行动的房间：广播最终状态、踢出所有玩家并释放房间号。
 func (m *RoomMatch) dissolve(ctx context.Context, logger runtime.Logger, dispatcher runtime.MatchDispatcher, room *roomState) {
+	// 解散时本局可能仍在行牌中，先落库为未完成记录，避免整局数据丢失。
+	m.enqueueAbortedRound(logger, room)
 	room.Status = roompkg.StatusDissolved
 	m.broadcastState(dispatcher, logger, room)
 
@@ -522,8 +549,8 @@ func (m *RoomMatch) dissolve(ctx context.Context, logger runtime.Logger, dispatc
 			logger.Warn("failed to kick players when dissolving room %s: %v", room.RoomID, err)
 		}
 	}
-	if m.store != nil && room.RoomID != "" {
-		if err := m.store.ReleaseRoomCode(ctx, room.RoomID); err != nil {
+	if m.store != nil && room.RoomID != "" && room.MatchID != "" {
+		if _, err := m.store.ReleaseRoomBinding(ctx, room.RoomID, room.MatchID); err != nil {
 			logger.Error("failed to release room %s: %v", room.RoomID, err)
 		}
 	}

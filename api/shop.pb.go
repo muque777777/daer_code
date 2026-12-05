@@ -1131,9 +1131,11 @@ func (x *ListInventoryResponse) GetItems() []*InventoryItem {
 
 // PurchaseItemRequest 使用钻石购买道具。
 type PurchaseItemRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ProductId     string                 `protobuf:"bytes,1,opt,name=product_id,json=productId,proto3" json:"product_id,omitempty"` // 必填，道具商品 ID。
-	Quantity      int32                  `protobuf:"varint,2,opt,name=quantity,proto3" json:"quantity,omitempty"`                   // 购买数量 1-99，传 0 按 1 处理。
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	ProductId string                 `protobuf:"bytes,1,opt,name=product_id,json=productId,proto3" json:"product_id,omitempty"` // 必填，道具商品 ID。
+	Quantity  int32                  `protobuf:"varint,2,opt,name=quantity,proto3" json:"quantity,omitempty"`                   // 购买数量 1-99，传 0 按 1 处理。
+	// 可选。客户端幂等键，最长 64 字节；相同键重复提交会直接返回首次购买结果，不会重复扣钻。
+	ClientOrderId string `protobuf:"bytes,3,opt,name=client_order_id,json=clientOrderId,proto3" json:"client_order_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1180,6 +1182,13 @@ func (x *PurchaseItemRequest) GetQuantity() int32 {
 		return x.Quantity
 	}
 	return 0
+}
+
+func (x *PurchaseItemRequest) GetClientOrderId() string {
+	if x != nil {
+		return x.ClientOrderId
+	}
+	return ""
 }
 
 // PurchaseItemResponse 道具购买结果。
@@ -1364,11 +1373,12 @@ const file_api_proto_shop_proto_rawDesc = "" +
 	"\bquantity\x18\x05 \x01(\x03R\bquantity\"\x16\n" +
 	"\x14ListInventoryRequest\"F\n" +
 	"\x15ListInventoryResponse\x12-\n" +
-	"\x05items\x18\x01 \x03(\v2\x17.daer.api.InventoryItemR\x05items\"P\n" +
+	"\x05items\x18\x01 \x03(\v2\x17.daer.api.InventoryItemR\x05items\"x\n" +
 	"\x13PurchaseItemRequest\x12\x1d\n" +
 	"\n" +
 	"product_id\x18\x01 \x01(\tR\tproductId\x12\x1a\n" +
-	"\bquantity\x18\x02 \x01(\x05R\bquantity\"\x80\x02\n" +
+	"\bquantity\x18\x02 \x01(\x05R\bquantity\x12&\n" +
+	"\x0fclient_order_id\x18\x03 \x01(\tR\rclientOrderId\"\x80\x02\n" +
 	"\x14PurchaseItemResponse\x12\x19\n" +
 	"\border_id\x18\x01 \x01(\tR\aorderId\x12\x1d\n" +
 	"\n" +

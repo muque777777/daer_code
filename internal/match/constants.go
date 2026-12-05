@@ -43,6 +43,9 @@ const (
 
 	// signalTerminate 是服务端内部信号：要求 match 在下一个 tick 结束（如建房绑定房号失败）。
 	signalTerminate = "terminate"
+
+	// roundReasonAborted 表示一局因全员掉线或房间解散而中断，没有产生结算结果。
+	roundReasonAborted = "aborted"
 )
 
 // 局历史异步落库相关参数。

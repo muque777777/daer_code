@@ -108,6 +108,7 @@ services:
       NAKAMA_LOG_LEVEL: ${NAKAMA_LOG_LEVEL:-INFO}
       NAKAMA_CONSOLE_USERNAME: ${NAKAMA_CONSOLE_USERNAME:-admin}
       NAKAMA_CONSOLE_PASSWORD: ${NAKAMA_CONSOLE_PASSWORD:-password}
+      NAKAMA_SERVER_KEY: ${NAKAMA_SERVER_KEY:-defaultkey}
       NAKAMA_SESSION_TOKEN_EXPIRY_SEC: ${NAKAMA_SESSION_TOKEN_EXPIRY_SEC:-7200}
       NAKAMA_RUNTIME_HTTP_KEY: ${NAKAMA_RUNTIME_HTTP_KEY:-daer-runtime-http-key}
       REDIS_ADDRESS: redis:6379
@@ -122,6 +123,7 @@ services:
       WECHAT_PAY_PLATFORM_CERT_FILE: ${WECHAT_PAY_PLATFORM_CERT_FILE:-}
       WECHAT_PAY_NOTIFY_URL: ${WECHAT_PAY_NOTIFY_URL:-}
       WECHAT_PAY_MOCK: ${WECHAT_PAY_MOCK:-0}
+      DAER_ENV: ${DAER_ENV:-dev}
       TZ: ${TZ:-Asia/Shanghai}
     entrypoint:
       - /bin/sh
@@ -136,6 +138,7 @@ services:
         --session.token_expiry_sec "$${NAKAMA_SESSION_TOKEN_EXPIRY_SEC}"
         --console.username "$${NAKAMA_CONSOLE_USERNAME}"
         --console.password "$${NAKAMA_CONSOLE_PASSWORD}"
+        --socket.server_key "$${NAKAMA_SERVER_KEY}"
         --runtime.http_key "$${NAKAMA_RUNTIME_HTTP_KEY}"
         --metrics.prometheus_port 9100
     ports:

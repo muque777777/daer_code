@@ -155,6 +155,8 @@ message ListInventoryResponse {
 message PurchaseItemRequest {
   string product_id = 1; // 必填，道具商品 ID。
   int32 quantity = 2;    // 购买数量 1-99，传 0 按 1 处理。
+  // 可选。客户端幂等键，最长 64 字节；相同键重复提交会直接返回首次购买结果，不会重复扣钻。
+  string client_order_id = 3;
 }
 
 // PurchaseItemResponse 道具购买结果。

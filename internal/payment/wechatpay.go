@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -36,6 +37,7 @@ var (
 const (
 	defaultBaseURL = "https://api.mch.weixin.qq.com"
 	jsapiPath      = "/v3/pay/transactions/jsapi"
+	queryPath      = "/v3/pay/transactions/out-trade-no"
 	// notifyMaxSkew 是回调时间戳允许的最大偏移，避免重放。
 	notifyMaxSkew = 5 * time.Minute
 )
@@ -209,6 +211,84 @@ func (c *Client) CreateJSAPI(ctx context.Context, order JSAPIOrder) (*JSAPIResul
 			SignType:  "RSA",
 			PaySign:   paySign,
 		},
+	}, nil
+}
+
+// OrderQuery 是微信支付查单结果。
+type OrderQuery struct {
+	OutTradeNo    string // 商户订单号。
+	TransactionID string // 微信支付订单号；未支付时为空。
+	TradeState    string // SUCCESS / NOTPAY / CLOSED / REVOKED / USERPAYING / PAYERROR / REFUND。
+	AmountFen     int64  // 订单总金额（分）。
+}
+
+// QueryOrder 调用微信支付 v3 查单接口，用于支付回调丢失后的主动补偿。
+func (c *Client) QueryOrder(ctx context.Context, outTradeNo string) (*OrderQuery, error) {
+	if !c.Configured() {
+		return nil, ErrConfigMissing
+	}
+	if strings.TrimSpace(outTradeNo) == "" {
+		return nil, fmt.Errorf("%w: empty out_trade_no", ErrNotifyInvalid)
+	}
+
+	path := queryPath + "/" + url.PathEscape(outTradeNo) + "?mchid=" + c.cfg.MchID
+	timestamp := strconv.FormatInt(c.now().Unix(), 10)
+	nonce := randomNonce()
+	signature, err := c.sign(http.MethodGet + "\n" + path + "\n" + timestamp + "\n" + nonce + "\n\n")
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", fmt.Sprintf(
+		`WECHATPAY2-SHA256-RSA2048 mchid="%s",nonce_str="%s",signature="%s",timestamp="%s",serial_no="%s"`,
+		c.cfg.MchID, nonce, signature, timestamp, c.cfg.SerialNo))
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("wechat pay query order: %w", err)
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read wechat pay response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("wechat pay query status %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+	}
+
+	var result struct {
+		AppID         string `json:"appid"`
+		MchID         string `json:"mchid"`
+		OutTradeNo    string `json:"out_trade_no"`
+		TransactionID string `json:"transaction_id"`
+		TradeState    string `json:"trade_state"`
+		Amount        struct {
+			Total    int64  `json:"total"`
+			Currency string `json:"currency"`
+		} `json:"amount"`
+	}
+	if err = json.Unmarshal(respBody, &result); err != nil {
+		return nil, fmt.Errorf("decode wechat pay response: %w", err)
+	}
+	if result.AppID != c.cfg.AppID || result.MchID != c.cfg.MchID {
+		return nil, fmt.Errorf("%w: query appid/mchid mismatch", ErrNotifyInvalid)
+	}
+	if result.OutTradeNo != outTradeNo || result.TradeState == "" {
+		return nil, fmt.Errorf("%w: query order mismatch", ErrNotifyInvalid)
+	}
+	if currency := result.Amount.Currency; currency != "" && currency != "CNY" {
+		return nil, fmt.Errorf("%w: unsupported currency %s", ErrNotifyInvalid, currency)
+	}
+	return &OrderQuery{
+		OutTradeNo:    result.OutTradeNo,
+		TransactionID: result.TransactionID,
+		TradeState:    result.TradeState,
+		AmountFen:     result.Amount.Total,
 	}, nil
 }
 

@@ -7,6 +7,9 @@ build/
 .env.*
 !.env.example
 
+# 微信支付私钥/平台证书（只读挂载到容器，禁止入库）
+secrets/
+
 # 系统/编辑器
 .DS_Store
 .idea/

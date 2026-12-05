@@ -100,6 +100,76 @@ func (m *RoomMatch) buildRoundSaveTask(room *roomState) *roundSaveTask {
 	}
 }
 
+// enqueueAbortedRound 在房间终止（全员掉线超时、无行动解散、服务端结束）时，
+// 把仍在行牌中的当前局以 aborted 记录落库，避免整局数据完全丢失。
+// 已结算或已入队的局不会重复写入。
+func (m *RoomMatch) enqueueAbortedRound(logger runtime.Logger, room *roomState) {
+	if m.history == nil || room.Engine == nil || room.RoundID == "" || room.roundEnqueued || room.RoundPersisted {
+		return
+	}
+	task := m.buildAbortedRoundTask(room)
+	if task == nil {
+		return
+	}
+	room.roundEnqueued = true
+	logger.Info("room %s round %s aborted, saving partial history", room.RoomID, room.RoundID)
+	m.enqueueRoundSave(room, task)
+}
+
+// buildAbortedRoundTask 拷贝中断局当前的手牌与行牌日志；未结算不计得失分。
+func (m *RoomMatch) buildAbortedRoundTask(room *roomState) *roundSaveTask {
+	engine := room.Engine
+	if engine == nil {
+		return nil
+	}
+	record := database.RoundRecord{
+		RoundID: room.RoundID, RoomID: room.RoomID, CompetitionID: room.CompetitionID,
+		GameMode: room.GameMode, RoundNo: room.Round, RoundsTotal: room.Rounds,
+		DealerSeat:    engine.DealerSeat(),
+		Reason:        roundReasonAborted,
+		WinnerSeat:    -1,
+		FinishedAt:    time.Now(),
+		StartedAt:     room.RoundStartedAt,
+		DiscarderSeat: -1,
+	}
+
+	players := make([]database.RoundPlayer, 0, engine.PlayerCount())
+	for seat := 0; seat < engine.PlayerCount(); seat++ {
+		ps := engine.Player(seat)
+		if ps == nil {
+			continue
+		}
+		nickname := ps.UserID
+		if pl, ok := room.Players[ps.UserID]; ok {
+			if pl.Nickname != "" {
+				nickname = pl.Nickname
+			} else if pl.Username != "" {
+				nickname = pl.Username
+			}
+		}
+		total := 0
+		if seat < len(room.TotalDeltas) {
+			total = room.TotalDeltas[seat]
+		}
+		players = append(players, database.RoundPlayer{
+			Seat: seat, UserID: ps.UserID, Nickname: nickname, MatchTotal: total,
+		})
+	}
+
+	logs := engine.ActionLogs()
+	actions := make([]database.RoundAction, 0, len(logs))
+	for _, entry := range logs {
+		actions = append(actions, database.RoundAction{
+			Seq: entry.Seq, Type: entry.Type, Seat: entry.Seat, SourceSeat: entry.SourceSeat,
+			CardsJSON: protoconv.CardsJSON(entry.Cards), Detail: entry.Detail,
+		})
+	}
+
+	return &roundSaveTask{
+		roundID: room.RoundID, engine: engine, record: record, players: players, actions: actions,
+	}
+}
+
 // enqueueRoundSave 把落库任务交给串行 worker，避免数据库写入阻塞 MatchLoop。
 func (m *RoomMatch) enqueueRoundSave(room *roomState, task *roundSaveTask) {
 	if task == nil {

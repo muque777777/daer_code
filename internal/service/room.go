@@ -33,7 +33,8 @@ type roomStore interface {
 	ReserveRoomCode(ctx context.Context, code string) (bool, error)
 	BindRoomCode(ctx context.Context, code, matchID string) error
 	RoomMatchID(ctx context.Context, code string) (string, error)
-	ReleaseRoomCode(ctx context.Context, code string) error
+	ReleaseRoomReservation(ctx context.Context, code string) (bool, error)
+	ReleaseRoomBinding(ctx context.Context, code, matchID string) (bool, error)
 }
 
 // Room 提供创建房间与按房间号查找的能力。
@@ -128,13 +129,15 @@ func (s *Room) Create(ctx context.Context, ownerID string, in CreateRoomInput) (
 		}
 		matchID, err := s.nk.MatchCreate(ctx, MatchModuleRoom, params)
 		if err != nil {
-			_ = s.store.ReleaseRoomCode(ctx, code)
+			_, _ = s.store.ReleaseRoomReservation(ctx, code)
 			return nil, apperr.Errorf(apperr.CodeInternal, "create match: %v", err)
 		}
 		if err = s.store.BindRoomCode(ctx, code, matchID); err != nil {
 			// 绑定失败视为建房失败：释放房号并终止已创建的 match，避免房号被占用却无人能进入。
+			// 网络超时等场景下 Redis 可能已写入绑定，因此先按 matchID 条件释放，再释放未绑定预留。
 			s.logger.Error("failed to bind room %s to match %s: %v", code, matchID, err)
-			_ = s.store.ReleaseRoomCode(ctx, code)
+			_, _ = s.store.ReleaseRoomBinding(ctx, code, matchID)
+			_, _ = s.store.ReleaseRoomReservation(ctx, code)
 			if _, sigErr := s.nk.MatchSignal(ctx, matchID, "terminate"); sigErr != nil {
 				s.logger.Warn("failed to terminate match %s after bind failure: %v", matchID, sigErr)
 			}
@@ -190,7 +193,7 @@ func (s *Room) Join(ctx context.Context, roomID string) (*RoomInfo, error) {
 	match, err := s.nk.MatchGet(ctx, matchID)
 	if err != nil {
 		if errors.Is(err, runtime.ErrMatchNotFound) {
-			_ = s.store.ReleaseRoomCode(ctx, roomID)
+			_, _ = s.store.ReleaseRoomBinding(ctx, roomID, matchID)
 			return nil, apperr.New(apperr.CodeRoomNotFound, "room not found")
 		}
 		return nil, apperr.Errorf(apperr.CodeInternal, "get match: %v", err)

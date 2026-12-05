@@ -1,7 +1,7 @@
 # 泸州大贰 后端接口文档
 
-> 版本：v2.9
-> 更新日期：2026-12-04
+> 版本：v2.10
+> 更新日期：2026-12-05
 > 协议：Protobuf（运行在 Nakama Runtime RPC 之上）
 > 适用端：微信小程序
 
@@ -14,8 +14,9 @@
 | API / WebSocket | `http://<host>:7350` |
 | gRPC | `<host>:7349` |
 | Nakama 控制台 | `http://<host>:7351` |
+| Prometheus 指标 | `http://<host>:9100` |
 | RPC 路径 | `POST /v2/rpc/{rpc_id}` |
-| 服务端密钥 | `defaultkey`（Nakama `--socket.server_key`，生产环境请修改） |
+| 服务端密钥 | 默认 `defaultkey`，由环境变量 `NAKAMA_SERVER_KEY` 配置；生产环境必须修改，并同步更新客户端 |
 
 > 小程序正式环境要求请求域名使用 HTTPS，并在微信公众平台配置 request/socket 合法域名；本地开发可在开发者工具中关闭域名校验。
 
@@ -35,7 +36,7 @@ Nakama 的 RPC 请求体只能是字符串，因此本项目的 protobuf 消息�
 | 场（session） | 房间创建时由 `rounds` 设定的一组局；打满设定的局数即一场结束，房间随后回到 `waiting` 准备阶段。 |
 | 局间准备 | 每一局结束后房间进入 `between_rounds`，所有玩家需重新准备（可随时取消）才能开启本场下一局。 |
 | 房间（room） | 可连续进行多场：一场结束后保留在场玩家，重新准备即可开始下一场。 |
-| 提前结束 | 一场因 30 分钟无行动自动解散或房主主动解散而未打满设定局数时，视为该场提前结束，仍计为一场；其中已结束的局照常进入历史。 |
+| 提前结束 | 一场因 30 分钟无行动自动解散或房主主动解散而未打满设定局数时，视为该场提前结束，仍计为一场；其中已结束的局照常进入历史。解散时若仍有牌局在行牌中，该局会以 `reason=aborted` 落库（不计得失分），避免行牌记录丢失。 |
 
 > 接口字段 `round`、`current_round`、`round_id` 均指“局”；`rounds` 指“一场设定的局数”；`total_deltas` / `match_total_deltas` 为“本场累计净得分”。
 
@@ -363,7 +364,7 @@ message CreateRoomResponse {
 3. 把房间号与 match ID 的映射写入 Redis；
 4. 创建者同样需要用返回的 `match_id` 加入 WebSocket 对局。
 
-> 一场多局：`rounds > 1` 时，每局结束后房间进入 `between_rounds`，广播本局结算（含所有人手牌）后将所有玩家准备状态置为 `false`；所有玩家重新准备后自动开启下一局（重新洗牌发牌，庄家按上一局结算的 `next_dealer_seat` 顺延/连庄），`GameResult.match_total_deltas` 给出本场累计得分；打满 `rounds` 局后广播 `final_round=true`，本场结束，随后清空本场局数与累计分并回到 `waiting` 准备阶段，玩家重新准备即可在同一房间开始下一场。中途在场玩家少于 3 人时本场提前结束。
+> 一场多局：`rounds > 1` 时，每局结束后房间进入 `between_rounds`，服务端先广播结束态 `GameState`（phase=finished，含所有人手牌）再广播本局结算（`GAME_RESULT`），随后将所有玩家准备状态置为 `false`；所有玩家重新准备后自动开启下一局（重新洗牌发牌，庄家按上一局结算的 `next_dealer_seat` 顺延/连庄），`GameResult.match_total_deltas` 给出本场累计得分；打满 `rounds` 局后广播 `final_round=true`，本场结束，随后清空本场局数与累计分并回到 `waiting` 准备阶段，玩家重新准备即可在同一房间开始下一场。局间在场玩家少于 3 人时本场暂停：保留场次序号与累计分，房间回到 `waiting`，缺员补回后继续本场；30 分钟无行动则自动解散。
 
 ---
 
@@ -470,7 +471,7 @@ message DissolveRoomResponse {
 | `room_id` | string | 房间号 |
 | `game_mode` | string | 玩法标识 |
 | `round` / `rounds` | int32 | 本场第几局 / 本场设定的局数 |
-| `reason` | string | `hu` / `draw` |
+| `reason` | string | `hu` / `draw` / `aborted`（全员掉线或房间解散导致的未完成局） |
 | `winner_seat` | int32 | 胡牌座位，黄庄为 -1 |
 | `my_seat` | int32 | 查看者在本局的座位 |
 | `my_delta` | int32 | 查看者本局净得分 |
@@ -494,7 +495,7 @@ message GameHistoryListResponse {
 }
 ```
 
-> 游标无效返回 `INVALID_ARGUMENT`。未结束的局不进入历史；场提前结束时，已结束的局仍保留在历史中。
+> 游标无效返回 `INVALID_ARGUMENT`。正常结束的局进入历史；房间解散或全员掉线超时时，行牌中的局会以 `reason=aborted` 落库（不计得失分），已结束的局照常保留。
 >
 > 时间窗口：服务端只允许查询最近 30 天，`start_ms` 早于 30 天会被钳制、`end_ms` 晚于当前时间会被钳制；起止无效返回 `INVALID_ARGUMENT`。仅限制查询窗口，不清理历史数据。
 >
@@ -752,6 +753,10 @@ message CompetitionLeaderboardResponse {
 
 只能查询当前用户自己的订单。
 
+查单补偿：当订单仍为 `created` / `failed` 且微信支付已配置（非 mock）时，本接口会顺带调用微信查单接口
+`GET /v3/pay/transactions/out-trade-no/{order_id}`。若微信侧 `trade_state = SUCCESS` 且金额一致，
+则按支付成功入账并返回最新状态，用于兜底回调丢失；查单失败不影响本次查询结果，仅记录告警日志。
+
 #### 4.11.5 shop_recharge_list
 
 请求 `ListRechargeOrdersRequest`：`limit`（1-50，默认 20）、`cursor`（首页留空）。
@@ -800,6 +805,7 @@ message CompetitionLeaderboardResponse {
 | --- | --- | --- | --- |
 | `product_id` | string | 是 | 道具商品 ID（`kind = item`） |
 | `quantity` | int32 | 否 | 购买数量，1-99；传 0 按 1 处理 |
+| `client_order_id` | string | 否 | 客户端幂等键，≤64 字节；同一用户重复提交相同值只扣款一次并返回首次订单 |
 
 响应 `PurchaseItemResponse`：
 
@@ -818,7 +824,9 @@ message CompetitionLeaderboardResponse {
 2. 在单个 PostgreSQL 事务内锁定钱包行，校验余额充足后扣减钻石；
 3. 写入钻石流水（`reason = purchase`，`ref_id = 订单号`）、道具订单（`daer_item_orders`）并累加背包（`daer_user_items`）；
 4. 余额不足返回 `SHOP_INSUFFICIENT_DIAMONDS`，商品不可用返回 `SHOP_PRODUCT_NOT_FOUND`；
-5. 创建订单与充值共用限流：10 次/分钟。
+5. 创建订单与充值共用限流：10 次/分钟；
+6. `client_order_id` 非空时按 `(user_id, client_order_id)` 去重：并发重复请求由唯一索引兜底，
+   只有首次请求会扣款与写 Storage 镜像，后续请求直接返回首次订单，不重复扣款。
 
 ---
 
@@ -847,7 +855,7 @@ message CompetitionLeaderboardResponse {
   │<── RoomState(playing) ───│──── RoomState(playing) ─────>│
   │<── GameStartEvent(101) ──│──── GameStartEvent(101) ────>│
   │                          │                              │
-  │       一局结束：GAME_RESULT(201) 广播所有人手牌           │
+  │       一局结束：GameState(phase=finished，含所有人手牌) + GAME_RESULT(201) 结算
   │<── RoomState(between_rounds) ─│─ RoomState(between_rounds) ─>│
   │                          │                              │
   │  所有人重新准备（可取消）  │                              │
@@ -1042,7 +1050,7 @@ WebSocket 消息分两类：Nakama 原生传输层帧（负责连接、进房与
 | 玩家离开 | `RoomState`（房主离开时自动转移房主） |
 | 准备状态变化 | `RoomState` |
 | 所有人准备 | `RoomState`（status=playing）+ `GameStartEvent` |
-| 一局结束（本场未打满） | `GAME_RESULT`（含所有人手牌）+ `RoomState`（status=between_rounds，所有人 ready=false） |
+| 一局结束（本场未打满） | 先广播 `GameState`（phase=finished，含所有人手牌），再广播 `GAME_RESULT`（结算），最后 `RoomState`（status=between_rounds，所有人 ready=false） |
 
 处理规则：
 
@@ -1510,8 +1518,8 @@ message ClaimChiRequest {
 - 血战每次胡牌都广播递增 `result_seq` 的 `GAME_RESULT`，房间保持 `playing`；只有整局结束时 `phase=finished` 的 `GameState` 才公示所有人手牌，避免中间胡牌泄露未退出玩家的手牌。
 - 黄庄执行查双赔付，`ting_seats` 给出下叫座位，`next_dealer_seat` 给出换庄结果。
 - 非法动作（未到该玩家、阶段不符、手牌不含该牌、碰/招已自动执行后的迟到请求）服务端静默忽略并记录日志，不下发错误帧。
-- 一场多局时，每局结束后 `GAME_RESULT.final_round=false` 并公示所有人手牌，房间进入 `between_rounds` 且所有人 `ready=false`；所有玩家重新准备后广播下一局 `GameStartEvent`。`match_total_deltas` 为截至本局的本场累计得分。
-- 打满 `rounds` 局、中途人数不足 3 人、房主主动解散或 30 分钟无行动自动解散时，本场结束：已结束的局保留历史，未结束的局不落库；打满或人数不足时最后一局结算 `final_round=true`，随后清空 `current_round`、`match_total_deltas` 与牌局数据，房间回到 `waiting`，保留在场玩家且准备状态重置，可重新准备开始下一场。若在 `between_rounds` 阶段人数不足 3 人，本场直接提前结束并回到 `waiting`。房间可连续进行多场。
+- 一场多局时，每局结束后先广播结束态 `GameState`（phase=finished，含所有人手牌），再广播 `GAME_RESULT.final_round=false`，房间进入 `between_rounds` 且所有人 `ready=false`；所有玩家重新准备后广播下一局 `GameStartEvent`。`match_total_deltas` 为截至本局的本场累计得分。
+- 打满 `rounds` 局、房主主动解散或 30 分钟无行动自动解散时，本场结束：已结束的局保留历史，行牌中的局以 `reason=aborted` 落库（不计得失分）；打满时最后一局结算 `final_round=true`，随后清空 `current_round`、`match_total_deltas` 与牌局数据，房间回到 `waiting`，保留在场玩家且准备状态重置，可重新准备开始下一场。若在 `between_rounds` 阶段人数不足 3 人，本场暂停而非结束：保留场次序号与累计分，回到 `waiting` 等待补位，补位后继续本场。房间可连续进行多场。
 - 普通单局（`rounds=1`）结束时 `phase=finished` 且 `final_round=true`，同样回到 `waiting` 准备阶段。
 
 ---
@@ -1633,7 +1641,7 @@ RPC 失败时，Nakama 返回错误信息，格式为：
 | `WECHAT_API_ERROR` | 微信接口其他业务错误 | 微信侧限频、参数异常等 |
 | `WECHAT_API_UNAVAILABLE` | 无法访问微信接口 | 网络超时、HTTP 非 200 |
 | `ROOM_NOT_FOUND` | 房间不存在 | 房间号错误、房间已结束或已过期 |
-| `ROOM_FULL` | 房间已满 | 加入人数达到 `max_players` |
+| `ROOM_FULL` | 房间已满 | 加入人数达到 `max_players`，或牌局中离场保留的座位尚未回归 |
 | `ROOM_ALREADY_STARTED` | 游戏已开始 | 非重连玩家尝试加入进行中的房间 |
 | `ROOM_UNAVAILABLE` | 房间服务不可用 | Redis 不可用或读写失败 |
 | `COMPETITION_NOT_FOUND` | 比赛不存在或已结束 | 比赛 ID 错误、比赛已结束、已退出/被移除、申请已处理 |
@@ -1663,15 +1671,19 @@ RPC 失败时，Nakama 返回错误信息，格式为：
 | `WECHAT_PAY_PRIVATE_KEY_FILE` | 否 | 商户私钥 PEM 文件路径，建议只读挂载到 `/run/secrets/wechatpay/apiclient_key.pem` |
 | `WECHAT_PAY_PLATFORM_CERT_FILE` | 否 | 微信支付平台证书路径，用于回调验签 |
 | `WECHAT_PAY_NOTIFY_URL` | 否 | 公网 HTTPS 回调地址，如 `https://api.example.com/daer/pay/notify` |
-| `WECHAT_PAY_MOCK` | 否 | 设为 `1` 时充值直接入账，**仅限本地开发**，生产必须关闭 |
+| `WECHAT_PAY_MOCK` | 否 | 设为 `1` 时充值直接入账，**仅限本地开发**；当 `DAER_ENV=production` 时启动直接失败 |
+| `DAER_ENV` | 否 | 部署环境，`production` / `prod` 视为生产；默认按开发环境处理 |
 | `REDIS_ADDRESS` | 是 | Redis 地址，compose 内为 `redis:6379` |
-| `REDIS_PASSWORD` | 否 | Redis 密码 |
+| `REDIS_PASSWORD` | 否 | Redis 密码，默认 `daer_redis_pwd`，生产环境务必修改 |
 | `REDIS_DB` | 否 | Redis 库编号，默认 `0` |
+| `POSTGRES_PASSWORD` | 否 | PostgreSQL 密码，默认 `localdb`，生产环境务必修改 |
+| `NAKAMA_SERVER_KEY` | 否 | 客户端连接使用的服务端密钥，默认 `defaultkey`，生产环境务必修改 |
+| `NAKAMA_RUNTIME_HTTP_KEY` | 否 | 服务端间调用 RPC 的 HTTP Key，默认 `daer-runtime-http-key`，生产环境务必修改 |
 | `NAKAMA_SESSION_TOKEN_EXPIRY_SEC` | 否 | 会话有效期，默认 `7200` |
 | `NAKAMA_CONSOLE_USERNAME` | 否 | 控制台账号，默认 `admin` |
 | `NAKAMA_CONSOLE_PASSWORD` | 否 | 控制台密码，默认 `password`，生产环境务必修改 |
 
-在 `daer_code/.env` 中配置后执行 `docker compose up -d` 即可生效：
+在 `daer_code/.env` 中配置后执行 `docker compose up -d` 即可生效。以下均为示例值，部署前请全部替换：
 
 ```dotenv
 WECHAT_APP_ID=wx1234567890abcdef
@@ -1684,6 +1696,10 @@ WECHAT_PAY_PRIVATE_KEY_FILE=/run/secrets/wechatpay/apiclient_key.pem
 WECHAT_PAY_PLATFORM_CERT_FILE=/run/secrets/wechatpay/platform_cert.pem
 WECHAT_PAY_NOTIFY_URL=https://api.example.com/daer/pay/notify
 ```
+
+商户私钥与平台证书放在 `daer_code/secrets/wechatpay/`，compose 会将其只读挂载到容器的
+`/run/secrets/wechatpay/`，因此 `WECHAT_PAY_*_FILE` 建议填容器内路径（见上）。
+`secrets/` 已加入 `.gitignore`，请勿把真实密钥提交到仓库。
 
 对应微信服务端接口：`GET https://api.weixin.qq.com/sns/jscode2session`。
 
@@ -1706,7 +1722,7 @@ WECHAT_PAY_NOTIFY_URL=https://api.example.com/daer/pay/notify
 | PostgreSQL | `daer_diamond_ledger` | 服务端 | 钻石流水，`(reason, ref_id)` 唯一索引保证回调幂等 |
 | PostgreSQL | `daer_shop_products` | 服务端 | 商城商品；`kind=recharge` 为充值档位，`kind=item` 为钻石道具 |
 | PostgreSQL | `daer_payment_orders` | 服务端 | 微信充值订单，`out_trade_no` 主键、`transaction_id` 唯一 |
-| PostgreSQL | `daer_item_orders` | 服务端 | 钻石购买道具订单，`diamonds` 为单价、`quantity` 为数量 |
+| PostgreSQL | `daer_item_orders` | 服务端 | 钻石购买道具订单，`diamonds` 为单价、`quantity` 为数量；`client_order_id` 与 `user_id` 组成幂等唯一键 |
 | PostgreSQL | `daer_user_items` | 服务端 | 用户道具持有数量 |
 
 玩家资料、微信会话、牌局历史与比赛数据由 PostgreSQL 持久化；房间号映射存放在 Redis，房间内的实时状态由 Nakama 内存中的权威对局维护。

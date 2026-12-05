@@ -533,6 +533,30 @@ func TestSeventhMeldWithoutDiscardNotOffered(t *testing.T) {
 	}
 }
 
+func TestClaimZhaoNotGuardedBySeventhMeld(t *testing.T) {
+	e := controlledEngine(DefaultRuleConfig())
+	d := c(SuitLower, 9)
+	p := e.Player(1)
+	for _, rank := range []Rank{1, 3, 4, 5, 6, 8} {
+		p.Melds = append(p.Melds, Meld{
+			Kind: MeldPeng, Cards: repeat(c(SuitLower, rank), 3), FromSeat: -1,
+		})
+	}
+	// 直接构造 6 组明牌 + 三张手牌 + 一张翻牌来覆盖判定函数。
+	// 正常行牌在 6 组明牌时手牌只剩 2 张，凑不出招；这里验证的是招的判定本身：
+	// 招必补摸一张，不会无牌可打，因此不能套用“第 7 列死局”过滤。
+	p.Hand = repeat(d, 3)
+	p.ExposedDraws = []Card{d}
+	e.claim.lastDiscardSeat = 1
+	e.turn.lastCardIsDraw = true
+	e.turn.lastDrawInHand = false
+
+	opts := e.claimOptionsFor(1, d)
+	if !opts.CanZhao {
+		t.Fatalf("6 组明牌时招必补摸，不应被判死: %+v", opts)
+	}
+}
+
 func TestDrawClaimAutoPeng(t *testing.T) {
 	e := controlledEngine(DefaultRuleConfig())
 	e.Player(1).Hand = repeat(c(SuitLower, 2), 2)
@@ -1509,6 +1533,36 @@ func TestAbandonSeatResolvesClaimImmediately(t *testing.T) {
 	}
 	if got := e.claim.claims[1].Type; got != ClaimPeng {
 		t.Fatalf("离线玩家必碰应自动执行，实际 %v", got)
+	}
+	if e.claim.responded[2] {
+		t.Fatal("其他在场玩家的响应状态不应被改变")
+	}
+	if e.Phase() != PhaseClaiming {
+		t.Fatalf("仍有玩家待响应时应保持响应阶段，实际 %v", e.Phase())
+	}
+}
+
+func TestAbandonSeatDoesNotAutoHu(t *testing.T) {
+	e := controlledEngine(DefaultRuleConfig())
+	e.turn.phase = PhaseClaiming
+	e.turn.awaiting = false
+	e.claim.lastDiscardSeat = 0
+	e.claim.lastDiscard = []Card{c(SuitLower, 5)}
+	e.claim.pending = map[int]ClaimOptions{
+		1: {CanHu: true},
+		2: {CanChi: true},
+	}
+	e.claim.claims = map[int]Claim{}
+	e.claim.responded = map[int]bool{}
+
+	if !e.Abandon(1) {
+		t.Fatal("离线玩家处于响应位时应立即处理")
+	}
+	if got := e.claim.claims[1].Type; got == ClaimHu {
+		t.Fatal("掉线代打不应自动胡")
+	}
+	if !e.claim.responded[1] {
+		t.Fatal("掉线玩家的可选响应应视为放弃")
 	}
 	if e.claim.responded[2] {
 		t.Fatal("其他在场玩家的响应状态不应被改变")

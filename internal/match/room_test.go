@@ -641,3 +641,71 @@ func TestHistorySaveSuccessMarksPersisted(t *testing.T) {
 		t.Fatal("成功后应标记当前局已持久化")
 	}
 }
+
+// 离场保留的座位同样占用名额：满座时应拒绝新玩家，不能生成 seat=-1 的幽灵玩家。
+func TestJoinAttemptRejectsWhenReservedSeatsFillRoom(t *testing.T) {
+	m := &RoomMatch{}
+	room := &roomState{
+		RoomID:     "room",
+		Status:     roompkg.StatusWaiting,
+		MaxPlayers: 3,
+		Players: map[string]*player{
+			"a": {UserID: "a", Seat: 0},
+			"b": {UserID: "b", Seat: 1},
+		},
+		reservedSeats: map[string]int{"c": 2},
+	}
+	ctx := context.Background()
+
+	if _, ok, reason := m.MatchJoinAttempt(ctx, fakeLogger{}, nil, nil, fakeDispatcher{}, 0, room, fakePresence{userID: "d"}, nil); ok {
+		t.Fatal("没有空闲座位时不应允许新玩家加入")
+	} else if !strings.Contains(reason, "ROOM_FULL") {
+		t.Fatalf("拒绝原因 = %q，期望包含 ROOM_FULL", reason)
+	}
+	if _, ok, reason := m.MatchJoinAttempt(ctx, fakeLogger{}, nil, nil, fakeDispatcher{}, 0, room, fakePresence{userID: "c"}, nil); !ok {
+		t.Fatalf("保留座位的玩家应允许重连: %s", reason)
+	}
+}
+
+// 中断局落库时应标记 aborted、不计得失分，但保留场累计与座位信息。
+func TestBuildAbortedRoundTaskKeepsPartialRound(t *testing.T) {
+	engine := game.NewEngine([]string{"u0", "u1", "u2"}, game.DefaultRuleConfig(), 1, 11)
+	started := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	room := &roomState{
+		RoomID:         "room",
+		RoundID:        "round-9",
+		Round:          2,
+		Rounds:         4,
+		Engine:         engine,
+		TotalDeltas:    []int{6, -2, -4},
+		RoundStartedAt: started,
+		Players: map[string]*player{
+			"u1": {UserID: "u1", Seat: 1, Nickname: "张三"},
+		},
+	}
+
+	task := (&RoomMatch{}).buildAbortedRoundTask(room)
+	if task == nil {
+		t.Fatal("应生成中断局落库任务")
+	}
+	if task.record.Reason != roundReasonAborted || task.record.WinnerSeat != -1 || task.record.DiscarderSeat != -1 {
+		t.Fatalf("中断局记录字段异常: %+v", task.record)
+	}
+	if !task.record.StartedAt.Equal(started) || task.record.FinishedAt.IsZero() {
+		t.Fatalf("中断局时间字段异常: started=%v finished=%v", task.record.StartedAt, task.record.FinishedAt)
+	}
+	if len(task.players) != 3 {
+		t.Fatalf("应保留 3 名玩家，实际 %d", len(task.players))
+	}
+	for _, p := range task.players {
+		if p.Delta != 0 || p.IsWinner {
+			t.Fatalf("中断局不应计得失分: %+v", p)
+		}
+		if p.MatchTotal != room.TotalDeltas[p.Seat] {
+			t.Fatalf("座位 %d 场累计 = %d，期望 %d", p.Seat, p.MatchTotal, room.TotalDeltas[p.Seat])
+		}
+		if p.Seat == 1 && p.Nickname != "张三" {
+			t.Fatalf("座位 1 昵称 = %q，期望 张三", p.Nickname)
+		}
+	}
+}

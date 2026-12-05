@@ -159,7 +159,7 @@ type GameHistoryRound struct {
 	GameMode      string                 `protobuf:"bytes,3,opt,name=game_mode,json=gameMode,proto3" json:"game_mode,omitempty"`                 // 玩法标识，通常为 "classic"。
 	Round         int32                  `protobuf:"varint,4,opt,name=round,proto3" json:"round,omitempty"`                                      // 本场第几局，从 1 开始。
 	Rounds        int32                  `protobuf:"varint,5,opt,name=rounds,proto3" json:"rounds,omitempty"`                                    // 本场设定的总局数。
-	Reason        string                 `protobuf:"bytes,6,opt,name=reason,proto3" json:"reason,omitempty"`                                     // "hu"=有人胡牌；"draw"=黄庄/流局（可能含查叫）。
+	Reason        string                 `protobuf:"bytes,6,opt,name=reason,proto3" json:"reason,omitempty"`                                     // "hu"=有人胡牌；"draw"=黄庄/流局（可能含查叫）；"aborted"=中途掉线/解散未完成。
 	WinnerSeat    int32                  `protobuf:"varint,7,opt,name=winner_seat,json=winnerSeat,proto3" json:"winner_seat,omitempty"`          // 胡牌者座位；黄庄为 -1。
 	MySeat        int32                  `protobuf:"varint,8,opt,name=my_seat,json=mySeat,proto3" json:"my_seat,omitempty"`                      // 查看者本局的座位号。
 	MyDelta       int32                  `protobuf:"varint,9,opt,name=my_delta,json=myDelta,proto3" json:"my_delta,omitempty"`                   // 查看者本局净得分。

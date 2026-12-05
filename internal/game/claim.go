@@ -87,16 +87,10 @@ func (e *Engine) autoClaimPengZhao() {
 	}
 }
 
-// zhaoSkipsDiscard 判断下一次招是否不需要出牌：八块或三招胡。
-func (e *Engine) zhaoSkipsDiscard(p *PlayerState) bool {
-	if p.QuadActionCount >= 1 {
-		return true
-	}
-	return e.cfg.Enabled(SpecialThreeZhaoWin) && p.ZhaoCount+1 >= 3
-}
-
-// claimWouldLeaveNoCard 判断完成一次进牌后，玩家是否会变成“手牌为空且已凑齐 7 列”。
+// claimWouldLeaveNoCard 判断完成一次吃/碰后，玩家是否会变成“手牌为空且已凑齐 7 列”。
 // 这种状态若不能胡，就既不能打牌也不能声明招/垅，会形成死局。
+// 按手牌数不变量，6 个明牌时手牌恰好剩 2 张：碰/吃会把手牌降到 0（需要过滤），
+// 招需要 3 张手牌、且必补摸 1 张，不会无牌可打，因此招不调用本函数。
 // skipsDiscard 为 true 时不需要出牌，不算死局。
 func claimWouldLeaveNoCard(p *PlayerState, total, consumed, addedMelds int, skipsDiscard bool) bool {
 	if skipsDiscard || total > consumed {
@@ -150,9 +144,9 @@ func (e *Engine) claimOptionsFor(seat int, d Card) ClaimOptions {
 		total := len(p.Hand) + len(p.ExposedDraws)
 		// 有对必碰、有坎必招：翻牌是自己摸进的牌，碰/招不受此前过张影响；
 		// 吃仍受同牌面过张限制（该牌面一旦过张，本局不能再吃）。
-		// 但若凑成第 7 列后无牌可打，则不再提供该动作，避免进入死局。
-		// 若招被判死，仍保留碰：碰少用一张手牌，可以留下一张打出去。
-		opts.CanZhao = count >= 3 && !claimWouldLeaveNoCard(p, total, 4, 1, e.zhaoSkipsDiscard(p))
+		// 招必补摸一张，即使凑成第 7 列也仍有牌可出，不存在死局，因此招不做过滤；
+		// 碰不补摸，凑成第 7 列会导致手牌归零，此时不提供碰，避免拆坎降级。
+		opts.CanZhao = count >= 3
 		opts.CanPeng = count >= 2 && !claimWouldLeaveNoCard(p, total, 3, 1, false)
 		// 过张只禁吃被放弃的牌面，且不影响吃其他牌。
 		if !p.passedChi(d) {
@@ -169,7 +163,9 @@ func (e *Engine) claimOptionsFor(seat int, d Card) ClaimOptions {
 	}
 	count := countOf(all, d)
 	total := len(all)
-	opts.CanZhao = count >= 3 && !claimWouldLeaveNoCard(p, total, 3, 1, e.zhaoSkipsDiscard(p))
+	// 招必补摸一张，凑成第 7 列后仍有牌可出，不存在死局，因此招不做过滤；
+	// 碰不补摸，凑成第 7 列会导致手牌归零，此时不提供碰，避免拆坎降级。
+	opts.CanZhao = count >= 3
 	opts.CanPeng = count >= 2 && !claimWouldLeaveNoCard(p, total, 2, 1, false)
 	// 吃：翻牌只有翻牌人可先吃；翻牌被打出到出牌区后，才轮到下家吃。
 	// 过张只禁吃被放弃的牌面，不影响碰与胡，也不影响吃其他牌。
@@ -393,8 +389,8 @@ func (e *Engine) ExpireClaims(now time.Time) bool {
 }
 
 // Abandon 在玩家离线/离场时立即处理其待执行操作，避免其他玩家无限等待。
-// 自由出牌阶段复用 ExpireTurn 的代打策略；响应阶段能胡则胡，否则必碰/必招照常执行，
-// 可选响应视为放弃。该玩家当前没有待执行操作时返回 false。
+// 自由出牌阶段复用 ExpireTurn 的代打策略；响应阶段与超时口径一致，
+// 只执行必碰/必招，不自动胡，其余可选响应视为放弃。该玩家当前没有待执行操作时返回 false。
 func (e *Engine) Abandon(seat int) bool {
 	if seat < 0 || seat >= len(e.players) {
 		return false
@@ -415,22 +411,18 @@ func (e *Engine) Abandon(seat int) bool {
 			return false
 		}
 		switch {
-		case opts.CanHu:
-			e.claim.claims[seat] = Claim{Type: ClaimHu}
 		case opts.CanZhao:
 			e.claim.claims[seat] = Claim{Type: ClaimZhao}
 		case opts.CanPeng:
 			e.claim.claims[seat] = Claim{Type: ClaimPeng}
 		}
 		e.claim.responded[seat] = true
-		// 翻牌人离线时同步完成翻牌确认；未胡则清除刚摸牌状态，防止后续直接自摸。
+		// 翻牌人离线时同步完成翻牌确认；掉线不自动胡，清除刚摸牌状态，防止后续直接自摸。
 		if e.turn.lastCardIsDraw && seat == e.claim.lastDiscardSeat {
 			e.turn.drawerAck = true
 			e.turn.drawAckRequired = false
-			if claim, exists := e.claim.claims[seat]; !exists || claim.Type != ClaimHu {
-				e.turn.justDrew = false
-				e.players[seat].lastDraw = Card{}
-			}
+			e.turn.justDrew = false
+			e.players[seat].lastDraw = Card{}
 		}
 		e.maybeResolveClaims()
 		return true

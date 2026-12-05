@@ -120,7 +120,7 @@ func TestPurchaseItemMirrorsStorage(t *testing.T) {
 	nk := &fakeStorageNakama{walletJSON: `{"DIAMOND":900}`}
 	shop := &Shop{store: store, nk: nk, logger: &fakeShopLogger{}, now: testNow}
 
-	if _, err := shop.PurchaseItem(context.Background(), "u1", "item_rename_card", 2); err != nil {
+	if _, err := shop.PurchaseItem(context.Background(), "u1", "item_rename_card", 2, ""); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 

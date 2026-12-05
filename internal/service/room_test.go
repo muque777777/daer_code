@@ -51,10 +51,22 @@ func (s *fakeRoomStore) RoomMatchID(_ context.Context, code string) (string, err
 	return s.codes[code], nil
 }
 
-func (s *fakeRoomStore) ReleaseRoomCode(_ context.Context, code string) error {
+func (s *fakeRoomStore) ReleaseRoomReservation(_ context.Context, code string) (bool, error) {
+	if _, exists := s.codes[code]; !exists {
+		return false, nil
+	}
 	delete(s.codes, code)
 	s.released = append(s.released, code)
-	return nil
+	return true, nil
+}
+
+func (s *fakeRoomStore) ReleaseRoomBinding(_ context.Context, code, matchID string) (bool, error) {
+	if value, exists := s.codes[code]; !exists || value != matchID {
+		return false, nil
+	}
+	delete(s.codes, code)
+	s.released = append(s.released, code)
+	return true, nil
 }
 
 type fakeNakamaModule struct {

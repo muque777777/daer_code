@@ -52,9 +52,35 @@ func (s *RoomStore) RoomMatchID(ctx context.Context, code string) (string, error
 	return matchID, err
 }
 
-// ReleaseRoomCode 释放房间号。
-func (s *RoomStore) ReleaseRoomCode(ctx context.Context, code string) error {
-	return s.rdb.Del(ctx, roomCodeKey(code)).Err()
+// releaseIfValueScript 仅当键值等于期望值时才删除，避免误删同一房号的新绑定。
+var releaseIfValueScript = redis.NewScript(`
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+	return redis.call("DEL", KEYS[1])
+end
+return 0
+`)
+
+// ReleaseRoomReservation 仅在房号仍处于未绑定预留状态时释放。
+// 用于建房流程中 MatchCreate/Bind 失败后的回滚。
+func (s *RoomStore) ReleaseRoomReservation(ctx context.Context, code string) (bool, error) {
+	deleted, err := releaseIfValueScript.Run(ctx, s.rdb, []string{roomCodeKey(code)}, "").Int64()
+	if err != nil {
+		return false, err
+	}
+	return deleted == 1, nil
+}
+
+// ReleaseRoomBinding 仅在房号仍绑定到 matchID 时释放。
+// 房号 TTL 过期后可能被新房间复用，无条件删除会误删新房间的绑定。
+func (s *RoomStore) ReleaseRoomBinding(ctx context.Context, code, matchID string) (bool, error) {
+	if matchID == "" {
+		return false, nil
+	}
+	deleted, err := releaseIfValueScript.Run(ctx, s.rdb, []string{roomCodeKey(code)}, matchID).Int64()
+	if err != nil {
+		return false, err
+	}
+	return deleted == 1, nil
 }
 
 func roomCodeKey(code string) string {
