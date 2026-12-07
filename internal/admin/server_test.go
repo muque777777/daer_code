@@ -1,0 +1,274 @@
+package admin
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/muque777777/daer_code/internal/metrics"
+	"github.com/muque777777/daer_code/internal/room"
+	"github.com/muque777777/daer_code/pkg/database"
+)
+
+const testToken = "test-admin-token"
+
+type fakeStore struct {
+	user   database.User
+	rounds []database.AdminRoundSummary
+	detail *database.AdminRoundDetail
+}
+
+func (f *fakeStore) GetUser(_ context.Context, userID string) (database.User, error) {
+	if f.user.UserID != userID {
+		return database.User{}, database.ErrUserNotFound
+	}
+	return f.user, nil
+}
+
+func (f *fakeStore) SearchUsersPage(_ context.Context, keyword string, _, _ int) ([]database.User, int, error) {
+	if keyword != "" && keyword != f.user.UserID && keyword != f.user.Nickname {
+		return nil, 0, nil
+	}
+	return []database.User{f.user}, 1, nil
+}
+
+func (f *fakeStore) ListAdminRoundsPage(_ context.Context, filter database.AdminRoundFilter) ([]database.AdminRoundSummary, int, error) {
+	if filter.UserID != "" && filter.UserID != f.user.UserID {
+		return nil, 0, nil
+	}
+	return f.rounds, len(f.rounds), nil
+}
+
+func (f *fakeStore) GetAdminRound(_ context.Context, roundID string) (*database.AdminRoundDetail, error) {
+	if f.detail == nil || f.detail.RoundID != roundID {
+		return nil, database.ErrNotFound
+	}
+	return f.detail, nil
+}
+
+type fakeRooms struct {
+	views []room.RoomView
+}
+
+func (f *fakeRooms) SnapshotRooms() []room.RoomView { return f.views }
+
+func (f *fakeRooms) CountRooms() int { return len(f.views) }
+
+func (f *fakeRooms) RoomOf(userID string) string {
+	for _, view := range f.views {
+		if view.OwnerID == userID {
+			return view.RoomID
+		}
+	}
+	return ""
+}
+
+func newTestServer(t *testing.T) (*Server, *metrics.Registry) {
+	t.Helper()
+	registry := metrics.New()
+	store := &fakeStore{
+		user: database.User{
+			UserID:      "u-1",
+			Nickname:    "小明",
+			OpenID:      "openid-1",
+			LastLoginAt: time.Now(),
+		},
+		rounds: []database.AdminRoundSummary{{
+			RoundID:     "r-1",
+			RoomID:      "123456",
+			GameMode:    "classic",
+			RoundNo:     1,
+			RoundsTotal: 8,
+			Reason:      "自摸",
+			PlayerCount: 3,
+			FinishedAt:  time.Now(),
+		}},
+		detail: &database.AdminRoundDetail{
+			RoundRecord: database.RoundRecord{
+				RoundID:     "r-1",
+				RoomID:      "123456",
+				GameMode:    "classic",
+				RoundNo:     1,
+				RoundsTotal: 8,
+				Reason:      "自摸",
+				WinnerSeat:  1,
+				HuShu:       2,
+			},
+			Players: []database.RoundPlayer{{Seat: 1, UserID: "u-1", Nickname: "小明", Delta: 6, IsWinner: true}},
+			Actions: []database.RoundAction{{Seq: 1, Type: "discard", Seat: 1}},
+		},
+	}
+	rooms := &fakeRooms{views: []room.RoomView{{
+		RoomID: "123456", OwnerID: "u-1", Status: "playing", GameMode: "classic",
+		Round: 1, Rounds: 8, Players: 3, Online: 3,
+	}}}
+	server, err := New(Config{
+		Token:   testToken,
+		Store:   store,
+		Rooms:   rooms,
+		Metrics: registry,
+	})
+	if err != nil {
+		t.Fatalf("new admin server: %v", err)
+	}
+	return server, registry
+}
+
+func request(t *testing.T, handler http.Handler, method, path, token string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, nil)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestAdminRequiresToken(t *testing.T) {
+	server, _ := newTestServer(t)
+	handler := server.Handler()
+
+	if rec := request(t, handler, http.MethodGet, "/api/stats", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("no token status = %d, want 401", rec.Code)
+	}
+	if rec := request(t, handler, http.MethodGet, "/api/stats", "wrong"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong token status = %d, want 401", rec.Code)
+	}
+	if rec := request(t, handler, http.MethodGet, "/api/stats", testToken); rec.Code != http.StatusOK {
+		t.Fatalf("valid token status = %d, want 200", rec.Code)
+	}
+}
+
+func TestAdminStats(t *testing.T) {
+	server, registry := newTestServer(t)
+	registry.SessionOpened()
+	registry.FrameReceived()
+	registry.CommandDispatched()
+
+	rec := request(t, server.Handler(), http.MethodGet, "/api/stats", testToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var stats statsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &stats); err != nil {
+		t.Fatalf("decode stats: %v", err)
+	}
+	if stats.OnlineUsers != 1 || stats.Rooms != 1 || stats.RequestsTotal != 1 || stats.CommandsTotal != 1 {
+		t.Fatalf("unexpected stats: %+v", stats)
+	}
+	if stats.Goroutines <= 0 || stats.AdminRequestsTotal != 1 {
+		t.Fatalf("unexpected runtime/admin stats: %+v", stats)
+	}
+}
+
+func TestAdminUsersAndDetail(t *testing.T) {
+	server, _ := newTestServer(t)
+	handler := server.Handler()
+
+	rec := request(t, handler, http.MethodGet, "/api/users?q=u-1", testToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("search status = %d, want 200", rec.Code)
+	}
+	var list struct {
+		Users []database.User `json:"users"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode users: %v", err)
+	}
+	if len(list.Users) != 1 || list.Users[0].UserID != "u-1" {
+		t.Fatalf("unexpected users: %+v", list.Users)
+	}
+
+	rec = request(t, handler, http.MethodGet, "/api/users/u-1", testToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("detail status = %d, want 200", rec.Code)
+	}
+	var detail struct {
+		User   database.User                `json:"user"`
+		RoomID string                       `json:"room_id"`
+		Rounds []database.AdminRoundSummary `json:"rounds"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("decode detail: %v", err)
+	}
+	if detail.User.UserID != "u-1" || detail.RoomID != "123456" || len(detail.Rounds) != 1 {
+		t.Fatalf("unexpected detail: %+v", detail)
+	}
+
+	rec = request(t, handler, http.MethodGet, "/api/users/missing", testToken)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing user status = %d, want 404", rec.Code)
+	}
+}
+
+func TestAdminRoundDetail(t *testing.T) {
+	server, _ := newTestServer(t)
+	handler := server.Handler()
+
+	rec := request(t, handler, http.MethodGet, "/api/rounds?room_id=123456", testToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list status = %d, want 200", rec.Code)
+	}
+	var list struct {
+		Rounds []database.AdminRoundSummary `json:"rounds"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode rounds: %v", err)
+	}
+	if len(list.Rounds) != 1 || list.Rounds[0].RoundID != "r-1" {
+		t.Fatalf("unexpected rounds: %+v", list.Rounds)
+	}
+
+	rec = request(t, handler, http.MethodGet, "/api/rounds/r-1", testToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("detail status = %d, want 200", rec.Code)
+	}
+	var detail database.AdminRoundDetail
+	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
+		t.Fatalf("decode round detail: %v", err)
+	}
+	if len(detail.Players) != 1 || len(detail.Actions) != 1 {
+		t.Fatalf("unexpected round detail: %+v", detail)
+	}
+}
+
+func TestAdminIndex(t *testing.T) {
+	server, _ := newTestServer(t)
+	rec := request(t, server.Handler(), http.MethodGet, "/", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("index status = %d, want 200", rec.Code)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, "泸州大贰") {
+		t.Fatal("index page content missing")
+	}
+}
+
+func TestRangeQuery(t *testing.T) {
+	from := time.Now().Add(-30 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	req := httptest.NewRequest(http.MethodGet, "/?from="+url.QueryEscape(from), nil)
+
+	// 指标类查询保留 7 天回溯上限。
+	gotFrom, gotTo := rangeQuery(req, 6*time.Hour, metricMaxBack)
+	if gotTo.Sub(gotFrom) > 7*24*time.Hour+time.Minute {
+		t.Fatalf("metric window = %v, want capped at 7 days", gotTo.Sub(gotFrom))
+	}
+
+	// 充值类查询允许超出 7 天的自定义区间。
+	gotFrom, gotTo = rangeQuery(req, 6*time.Hour, 0)
+	if span := gotTo.Sub(gotFrom); span < 29*24*time.Hour {
+		t.Fatalf("billing window = %v, want full 30-day interval", span)
+	}
+
+	// 未显式指定时使用默认窗口。
+	req = httptest.NewRequest(http.MethodGet, "/", nil)
+	_, gotTo = rangeQuery(req, 6*time.Hour, 0)
+	if span := time.Since(gotTo); span > time.Minute {
+		t.Fatalf("default to = %v, want now", gotTo)
+	}
+}

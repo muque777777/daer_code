@@ -1,0 +1,216 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/coder/websocket"
+
+	daerapi "github.com/muque777777/daer_code/api"
+	"github.com/muque777777/daer_code/internal/metrics"
+	"github.com/muque777777/daer_code/internal/protocol"
+	"github.com/muque777777/daer_code/internal/room"
+	"github.com/muque777777/daer_code/pkg/cache"
+)
+
+// ticketProtocolPrefix 是票据走 WebSocket 子协议时的前缀，
+// 票据不出现在 URL 查询串中，避免被代理与访问日志记录后重放。
+const ticketProtocolPrefix = "daer-ticket."
+
+// TicketConsumer 消费一次性 WS 票据；由 meta 的 TicketStore 实现。
+type TicketConsumer interface {
+	Consume(ctx context.Context, token string) (cache.Ticket, error)
+}
+
+// Router 把网关收到的房间/行牌指令路由到房间层；由 room.Manager 实现。
+type Router interface {
+	Create(ctx context.Context, conn room.Conn, req *daerapi.CreateRoomRequest) error
+	Join(ctx context.Context, conn room.Conn, roomID string, lat, lng float64) error
+	Leave(ctx context.Context, conn room.Conn, roomID, clientMsgID string) error
+	Ready(ctx context.Context, conn room.Conn, ready bool, clientMsgID string) error
+	Dissolve(ctx context.Context, conn room.Conn, roomID, clientMsgID string) error
+	LocationConfirm(ctx context.Context, conn room.Conn, clientMsgID string) error
+	Resync(ctx context.Context, conn room.Conn, roomID string, epoch, lastSeq uint32) error
+	// Ack 记录客户端已确认的下行 seq；不产生下行。
+	Ack(conn room.Conn, epoch, seq uint32)
+	Game(ctx context.Context, conn room.Conn, cmd *daerapi.GameCmd) error
+	Disconnect(conn room.Conn)
+}
+
+// Server 承载 /ws 升级与连接生命周期。
+type Server struct {
+	cfg     Config
+	tickets TicketConsumer
+	router  Router
+	log     *slog.Logger
+	dir     *sessionDirectory
+	metrics *metrics.Registry
+	leases  *cache.SessionLeaseStore
+}
+
+func NewServer(cfg Config, tickets TicketConsumer, router Router, log *slog.Logger) *Server {
+	if log == nil {
+		log = slog.Default()
+	}
+	s := &Server{
+		cfg:     cfg,
+		tickets: tickets,
+		router:  router,
+		log:     log,
+		dir:     newSessionDirectory(),
+		metrics: metrics.New(),
+	}
+	// ClusterRouter 需要按 sessionID 投递跨节点下行帧。
+	if binder, ok := router.(interface{ BindSessions(*sessionDirectory) }); ok {
+		binder.BindSessions(s.dir)
+	}
+	return s
+}
+
+// Metrics 返回网关指标注册表，供管理后台读取。
+func (s *Server) Metrics() *metrics.Registry { return s.metrics }
+
+// SetSessionLease 启用跨节点单端在线；store 为 nil 时仅依赖进程内会话索引。
+func (s *Server) SetSessionLease(store *cache.SessionLeaseStore) {
+	s.leases = store
+}
+
+// SessionView 是在线会话的管理端展示字段。
+type SessionView struct {
+	UserID      string    `json:"user_id"`
+	Nickname    string    `json:"nickname"`
+	SessionID   string    `json:"session_id"`
+	RoomID      string    `json:"room_id"`
+	ConnectedAt time.Time `json:"connected_at"`
+	LastSeenAt  time.Time `json:"last_seen_at"`
+}
+
+// Sessions 返回本网关当前在线会话快照，供节点管理接口汇总。
+func (s *Server) Sessions() []SessionView {
+	return s.dir.snapshot(s.router)
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ws", s.handleWS)
+	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+	return mux
+}
+
+// Serve 启动 HTTP 服务并在 ctx 结束后优雅关闭。
+func (s *Server) Serve(ctx context.Context) error {
+	if s.leases != nil && s.cfg.SingleSession {
+		go s.leases.SubscribeKicks(ctx, s.cfg.NodeID, s.handleKick)
+	}
+	server := &http.Server{
+		Addr:              s.cfg.Addr,
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		s.log.Info("gateway listening", "addr", s.cfg.Addr)
+		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+
+	select {
+	case <-ctx.Done():
+	case err := <-errCh:
+		return err
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return server.Shutdown(shutdownCtx)
+}
+
+// ticketFromRequest 优先从 Sec-WebSocket-Protocol 子协议头取票据；
+// 查询串回退仅兼容非浏览器旧客户端，新客户端一律走子协议。
+func ticketFromRequest(r *http.Request) string {
+	for _, header := range r.Header.Values("Sec-WebSocket-Protocol") {
+		for _, part := range strings.Split(header, ",") {
+			if trimmed := strings.TrimSpace(part); strings.HasPrefix(trimmed, ticketProtocolPrefix) {
+				return strings.TrimPrefix(trimmed, ticketProtocolPrefix)
+			}
+		}
+	}
+	return r.URL.Query().Get("ticket")
+}
+
+func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	ticketID := ticketFromRequest(r)
+	if ticketID == "" {
+		writeJSONError(w, http.StatusUnauthorized, "missing ticket")
+		return
+	}
+	ticket, err := s.tickets.Consume(r.Context(), ticketID)
+	if err != nil {
+		writeJSONError(w, http.StatusUnauthorized, "invalid or expired ticket")
+		return
+	}
+
+	opts := &websocket.AcceptOptions{
+		InsecureSkipVerify: s.cfg.AllowAllOrigins,
+		CompressionMode:    websocket.CompressionDisabled,
+	}
+	if !s.cfg.AllowAllOrigins {
+		opts.OriginPatterns = s.cfg.Origins
+	}
+	// 客户端用子协议传票据时，回选同名子协议让握手完整通过。
+	if strings.Contains(r.Header.Get("Sec-WebSocket-Protocol"), ticketProtocolPrefix) {
+		opts.Subprotocols = []string{ticketProtocolPrefix + ticketID}
+	}
+	conn, err := websocket.Accept(w, r, opts)
+	if err != nil {
+		s.log.Warn("websocket accept failed", "user_id", ticket.UserID, "error", err)
+		return
+	}
+	conn.SetReadLimit(protocol.MaxFrameSize + 1024)
+
+	sess := newSession(conn, ticket, s.cfg, s.router, s.dir, s.leases, s.log, s.metrics)
+	sess.serve(r.Context())
+}
+
+// handleKick 处理其他节点发来的踢人通知；优先按连接级 ID 定位，只关闭属于同一用户的连接。
+func (s *Server) handleKick(notice cache.KickNotice) {
+	var sess *Session
+	if notice.ConnID != "" {
+		sess = s.dir.getConn(notice.ConnID)
+	}
+	if sess == nil {
+		sess = s.dir.get(notice.SessionID)
+	}
+	if sess == nil || sess.userID != notice.UserID {
+		return
+	}
+	s.log.Info("kick session", "session_id", notice.SessionID, "conn_id", notice.ConnID, "code", notice.Code)
+	code := websocket.StatusCode(notice.Code)
+	if code < 4000 || code > 4999 {
+		code = closeCodeSessionReplaced
+	}
+	reason := notice.Reason
+	if reason == "" {
+		reason = "session replaced"
+	}
+	go sess.kick(code, reason)
+}
+
+func writeJSONError(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+}

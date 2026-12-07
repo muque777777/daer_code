@@ -1,0 +1,395 @@
+package room
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"sync"
+
+	daerapi "github.com/muque777777/daer_code/api"
+	"github.com/muque777777/daer_code/internal/game"
+	"github.com/muque777777/daer_code/internal/protoconv"
+)
+
+// Manager 维护当前进程内的全部房间，并把用户路由到其所在房间。
+type Manager struct {
+	mu       sync.Mutex
+	rooms    map[string]*Room
+	userRoom map[string]string
+	opts     Options
+}
+
+func NewManager(opts Options) *Manager {
+	opts.applyDefaults()
+	return &Manager{
+		rooms:    make(map[string]*Room),
+		userRoom: make(map[string]string),
+		opts:     opts,
+	}
+}
+
+// Recover 加载归属本节点的房间快照并重建 actor。恢复后的房间 epoch+1、seq 归零，
+// 客户端重连时通过全量快照丢弃旧世代状态。配置了 ClaimRoom 时只接管属主已失联的房间。
+func (m *Manager) Recover(ctx context.Context) error {
+	if m.opts.Snapshots == nil {
+		return nil
+	}
+	items, err := m.opts.Snapshots.LoadAll(ctx)
+	if err != nil {
+		return fmt.Errorf("load room snapshots: %w", err)
+	}
+	recovered := 0
+	for key, data := range items {
+		if m.opts.ClaimRoom != nil {
+			ok, claimErr := m.opts.ClaimRoom(ctx, key)
+			if claimErr != nil {
+				// 抢占失败可能只是 Redis 抖动，保留快照等待下次启动重试。
+				m.opts.Log.Warn("claim room failed", "room_id", key, "error", claimErr)
+				continue
+			}
+			if !ok {
+				continue
+			}
+		}
+		var snapshot roomSnapshot
+		if err := json.Unmarshal(data, &snapshot); err != nil {
+			m.opts.Log.Warn("discard corrupt room snapshot", "room_id", key, "error", err)
+			_ = m.opts.Snapshots.Delete(ctx, key)
+			m.notifyRemoved(key)
+			continue
+		}
+		if snapshot.RoomID == "" {
+			snapshot.RoomID = key
+		}
+		// 超过无操作时限的快照直接丢弃：此时座位恢复窗口早已过去，
+		// 继续恢复只会变成后台可见的僵尸房间。
+		if !snapshot.LastActionAt.IsZero() && m.opts.Now().Sub(snapshot.LastActionAt) > inactivityTimeout {
+			m.opts.Log.Info("discard stale room snapshot",
+				"room_id", key, "last_action_at", snapshot.LastActionAt)
+			_ = m.opts.Snapshots.Delete(ctx, key)
+			m.notifyRemoved(key)
+			continue
+		}
+		room, err := restoreRoom(snapshot, m.opts)
+		if err != nil {
+			if !errors.Is(err, errDissolvedSnapshot) {
+				m.opts.Log.Warn("discard invalid room snapshot", "room_id", key, "error", err)
+			}
+			_ = m.opts.Snapshots.Delete(ctx, key)
+			m.notifyRemoved(key)
+			continue
+		}
+		room.onStop = m.removeRoom
+
+		m.mu.Lock()
+		if _, exists := m.rooms[room.id]; exists {
+			m.mu.Unlock()
+			continue
+		}
+		m.rooms[room.id] = room
+		for _, member := range room.members {
+			m.userRoom[member.userID] = room.id
+		}
+		m.mu.Unlock()
+
+		go room.run()
+		recovered++
+		m.opts.Log.Info("room recovered",
+			"room_id", room.id, "status", room.status, "epoch", room.epoch, "round", room.round)
+	}
+	if recovered > 0 {
+		m.opts.Log.Info("rooms recovered", "count", recovered)
+	}
+	return nil
+}
+
+// Create 创建房间并把创建者放入 0 号座位。
+func (m *Manager) Create(_ context.Context, conn Conn, req *daerapi.CreateRoomRequest) error {
+	rules := game.DefaultRuleConfig()
+	if req.GetRules() != nil {
+		rules = protoconv.RuleConfigFromProto(req.GetRules())
+	}
+	rules.MaxPlayers = defaultMaxPlayers
+	if err := rules.Validate(); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidRules, err)
+	}
+
+	userID := conn.UserID()
+	m.mu.Lock()
+	if id, ok := m.userRoom[userID]; ok {
+		if _, alive := m.rooms[id]; alive {
+			m.mu.Unlock()
+			return ErrAlreadyInRoom
+		}
+		delete(m.userRoom, userID)
+	}
+	roomID, err := m.allocateRoomID()
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	r := newRoom(roomID, conn, req, rules, m.opts)
+	r.onStop = m.removeRoom
+	m.rooms[roomID] = r
+	m.userRoom[userID] = roomID
+	m.mu.Unlock()
+
+	go r.run()
+	err = r.do(func() {
+		r.sendSnapshot(r.members[userID])
+		r.persist()
+	})
+	if err != nil {
+		m.removeRoom(roomID)
+		m.notifyRemoved(roomID)
+	}
+	return err
+}
+
+// allocateRoomID 在持有 m.mu 时生成未占用的房号。
+func (m *Manager) allocateRoomID() (string, error) {
+	for attempt := 0; attempt < 20; attempt++ {
+		id, err := m.opts.NewID()
+		if err != nil {
+			return "", fmt.Errorf("allocate room id: %w", err)
+		}
+		if id == "" {
+			continue
+		}
+		if _, exists := m.rooms[id]; exists {
+			continue
+		}
+		if m.opts.ReserveRoom != nil {
+			ok, err := m.opts.ReserveRoom(id)
+			if err != nil {
+				return "", fmt.Errorf("reserve room id: %w", err)
+			}
+			if !ok {
+				continue
+			}
+		}
+		return id, nil
+	}
+	return "", fmt.Errorf("allocate room id: no available id")
+}
+
+// Join 通过房间号加入房间；同一玩家重复加入同一房间按重连处理。
+// lat/lng 为可选坐标，用于服务端位置相近校验。
+func (m *Manager) Join(_ context.Context, conn Conn, roomID string, lat, lng float64) error {
+	userID := conn.UserID()
+
+	m.mu.Lock()
+	if id, ok := m.userRoom[userID]; ok {
+		r := m.rooms[id]
+		if r != nil {
+			m.mu.Unlock()
+			if id != roomID {
+				return ErrAlreadyInRoom
+			}
+			var joinErr error
+			if err := r.do(func() { joinErr = r.joinLocked(conn, lat, lng) }); err != nil {
+				return err
+			}
+			return joinErr
+		}
+		delete(m.userRoom, userID)
+	}
+	r := m.rooms[roomID]
+	if r == nil {
+		m.mu.Unlock()
+		return ErrRoomNotFound
+	}
+	m.userRoom[userID] = roomID
+	m.mu.Unlock()
+
+	var joinErr error
+	if err := r.do(func() { joinErr = r.joinLocked(conn, lat, lng) }); err != nil {
+		m.clearUserRoom(userID, roomID)
+		return err
+	}
+	if joinErr != nil {
+		m.clearUserRoom(userID, roomID)
+	}
+	return joinErr
+}
+
+// Leave 主动离开房间；房主离开等同解散。
+func (m *Manager) Leave(_ context.Context, conn Conn, roomID, clientMsgID string) error {
+	r := m.roomFor(conn.UserID(), roomID)
+	if r == nil {
+		return ErrRoomNotFound
+	}
+	var leaveErr error
+	if err := r.doOnce(clientMsgID, func() { leaveErr = r.leaveLocked(conn.UserID()) }); err != nil {
+		return err
+	}
+	if leaveErr == nil {
+		m.clearUserRoom(conn.UserID(), r.id)
+	}
+	return leaveErr
+}
+
+// Ready 设置准备状态，所有在线玩家准备后自动开局。
+func (m *Manager) Ready(_ context.Context, conn Conn, ready bool, clientMsgID string) error {
+	r := m.roomFor(conn.UserID(), "")
+	if r == nil {
+		return ErrNotInRoom
+	}
+	var readyErr error
+	if err := r.doOnce(clientMsgID, func() { readyErr = r.setReady(conn.UserID(), ready) }); err != nil {
+		return err
+	}
+	return readyErr
+}
+
+// Dissolve 由房主解散房间。
+func (m *Manager) Dissolve(_ context.Context, conn Conn, roomID, clientMsgID string) error {
+	r := m.roomFor(conn.UserID(), roomID)
+	if r == nil {
+		return ErrRoomNotFound
+	}
+	var err error
+	if e := r.doOnce(clientMsgID, func() { err = r.dissolve(conn.UserID()) }); e != nil {
+		return e
+	}
+	return err
+}
+
+// LocationConfirm 完成位置相近确认；M3 只做幂等确认，不做距离校验。
+func (m *Manager) LocationConfirm(_ context.Context, conn Conn, clientMsgID string) error {
+	r := m.roomFor(conn.UserID(), "")
+	if r == nil {
+		return ErrNotInRoom
+	}
+	var err error
+	if e := r.doOnce(clientMsgID, func() { err = r.locationConfirm(conn.UserID()) }); e != nil {
+		return e
+	}
+	return err
+}
+
+// Resync 处理断线重连：epoch 一致且缓冲可覆盖时补发增量，否则下发全量快照。
+func (m *Manager) Resync(_ context.Context, conn Conn, roomID string, epoch, lastSeq uint32) error {
+	r := m.roomFor(conn.UserID(), roomID)
+	if r == nil {
+		return ErrRoomNotFound
+	}
+	var err error
+	if e := r.do(func() { err = r.resumeLocked(conn, epoch, lastSeq) }); e != nil {
+		return e
+	}
+	return err
+}
+
+// Ack 记录客户端已确认的下行 seq，用于裁剪重放缓冲；不产生下行。
+func (m *Manager) Ack(conn Conn, epoch, seq uint32) {
+	r := m.roomFor(conn.UserID(), "")
+	if r == nil {
+		return
+	}
+	_ = r.do(func() { r.ackLocked(conn.UserID(), epoch, seq) })
+}
+
+// Game 处理行牌指令；clientMsgID 用于房间内幂等去重。
+func (m *Manager) Game(_ context.Context, conn Conn, cmd *daerapi.GameCmd) error {
+	r := m.roomFor(conn.UserID(), "")
+	if r == nil {
+		return ErrNotInRoom
+	}
+	var err error
+	if e := r.doOnce(cmd.GetClientMsgId(), func() { err = r.game(conn.UserID(), cmd) }); e != nil {
+		return e
+	}
+	return err
+}
+
+// Disconnect 在连接断开时保留房间座位，等待玩家重连。
+func (m *Manager) Disconnect(conn Conn) {
+	r := m.roomFor(conn.UserID(), "")
+	if r == nil {
+		return
+	}
+	r.disconnect(conn.UserID(), conn.SessionID())
+}
+
+// Shutdown 停止全部房间 actor，但保留 Redis 快照，供下次启动恢复。
+// 与解散不同，Shutdown 不写 tombstone、不删除快照。
+func (m *Manager) Shutdown() {
+	m.mu.Lock()
+	rooms := make([]*Room, 0, len(m.rooms))
+	for _, r := range m.rooms {
+		rooms = append(rooms, r)
+	}
+	m.mu.Unlock()
+	for _, r := range rooms {
+		_ = r.do(func() { r.stopping = true })
+		// 等待 actor 退出并刷完最后一次快照，避免优雅停机时丢失最新状态。
+		r.waitStopped()
+	}
+}
+
+// Owns 报告房间是否由本进程承载。
+func (m *Manager) Owns(roomID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.rooms[roomID]
+	return ok
+}
+
+// RoomOf 返回用户当前所在房间；不在任何房间时返回空字符串。
+func (m *Manager) RoomOf(userID string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.userRoom[userID]
+}
+
+func (m *Manager) roomFor(userID, roomID string) *Room {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id, ok := m.userRoom[userID]
+	if !ok || (roomID != "" && roomID != id) {
+		return nil
+	}
+	return m.rooms[id]
+}
+
+func (m *Manager) clearUserRoom(userID, roomID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.userRoom[userID] == roomID {
+		delete(m.userRoom, userID)
+	}
+}
+
+// removeRoom 是房间解散后的回调，清理房号与用户映射。
+func (m *Manager) removeRoom(roomID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.rooms, roomID)
+	for userID, id := range m.userRoom {
+		if id == roomID {
+			delete(m.userRoom, userID)
+		}
+	}
+}
+
+// notifyRemoved 在房间彻底消失后清理集群元数据。
+func (m *Manager) notifyRemoved(roomID string) {
+	if m.opts.OnRoomRemoved != nil {
+		m.opts.OnRoomRemoved(roomID)
+	}
+}
+
+// newRoomID 生成 6 位数字房号。
+func newRoomID() (string, error) {
+	var buf [4]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	n := binary.BigEndian.Uint32(buf[:])%900000 + 100000
+	return strconv.FormatUint(uint64(n), 10), nil
+}

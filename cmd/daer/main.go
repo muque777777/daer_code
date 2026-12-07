@@ -1,0 +1,711 @@
+// Command daer 是泸州大贰自有后端进程入口。
+//
+// 通过 -mode 选择进程角色：
+//   - meta：仅 HTTP 登录/票据服务；
+//   - gateway：WebSocket 网关，可只做接入与路由，也可同时承载本节点房间 actor；
+//   - room：仅房间 actor，负责建房、行牌与快照恢复；
+//   - admin：聚合管理后台，汇总所有节点的状态、房间与指标；
+//   - all：同一进程同时提供 meta、gateway 与 room，便于本地联调。
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/muque777777/daer_code/internal/admin"
+	"github.com/muque777777/daer_code/internal/cluster"
+	"github.com/muque777777/daer_code/internal/gateway"
+	"github.com/muque777777/daer_code/internal/meta"
+	"github.com/muque777777/daer_code/internal/metrics"
+	"github.com/muque777777/daer_code/internal/room"
+	"github.com/muque777777/daer_code/internal/rpc"
+	"github.com/muque777777/daer_code/internal/wechat"
+	"github.com/muque777777/daer_code/pkg/cache"
+	"github.com/muque777777/daer_code/pkg/database"
+)
+
+func main() {
+	mode := flag.String("mode", "all", "进程角色：meta | gateway | room | admin | all")
+	flag.Parse()
+
+	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(log)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	if err := run(ctx, log, *mode); err != nil {
+		log.Error("daer exited with error", "mode", *mode, "error", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, log *slog.Logger, mode string) error {
+	switch mode {
+	case "meta":
+		return runMeta(ctx, log)
+	case "gateway":
+		return runGateway(ctx, log, nil, nil, nil, nil, false)
+	case "room":
+		return runRoom(ctx, log)
+	case "admin":
+		return runAdmin(ctx, log)
+	case "all":
+		return runAll(ctx, log)
+	default:
+		return fmt.Errorf("unsupported mode %q: use meta, gateway, room, admin or all", mode)
+	}
+}
+
+func runMeta(ctx context.Context, log *slog.Logger) error {
+	cfg, err := meta.LoadConfig()
+	if err != nil {
+		return err
+	}
+
+	db, err := openDatabase(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	if err = ensureSchema(ctx, db); err != nil {
+		return err
+	}
+
+	tickets, err := openTickets(ctx, cfg.Redis)
+	if err != nil {
+		return err
+	}
+	defer tickets.Close()
+
+	// meta 也注册心跳，便于聚合管理后台发现所有实例。
+	backend := cluster.NewRedisBackend(cfg.Redis.Address, cfg.Redis.Password, cfg.Redis.DB)
+	defer backend.Close()
+	node := cluster.NewNode(cluster.Options{
+		ID:        os.Getenv("DAER_NODE_ID"),
+		Role:      "meta",
+		Registry:  backend,
+		Transport: backend,
+		Log:       log,
+	})
+	if err := node.Start(ctx); err != nil {
+		return fmt.Errorf("start cluster node: %w", err)
+	}
+	defer node.Stop()
+
+	handler, err := newMetaHandler(cfg, db, tickets, log)
+	if err != nil {
+		return err
+	}
+	return serveHTTP(ctx, log, cfg.HTTPAddr, handler)
+}
+
+// runAll 在单进程内同时运行 meta 与 gateway，共享数据库和票据存储。
+func runAll(ctx context.Context, log *slog.Logger) error {
+	cfg, err := meta.LoadConfig()
+	if err != nil {
+		return err
+	}
+
+	db, err := openDatabase(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	if err = ensureSchema(ctx, db); err != nil {
+		return err
+	}
+
+	tickets, err := openTickets(ctx, cfg.Redis)
+	if err != nil {
+		return err
+	}
+	defer tickets.Close()
+
+	snapshots, err := openSnapshots(ctx, cfg.Redis)
+	if err != nil {
+		return err
+	}
+	defer snapshots.Close()
+
+	handler, err := newMetaHandler(cfg, db, tickets, log)
+	if err != nil {
+		return err
+	}
+	history := database.New(db)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	errCh := make(chan error, 2)
+	go func() { errCh <- serveHTTP(runCtx, log, cfg.HTTPAddr, handler) }()
+	go func() { errCh <- runGateway(runCtx, log, tickets, snapshots, history, db, true) }()
+
+	received := 0
+	var firstErr error
+	select {
+	case <-ctx.Done():
+	case firstErr = <-errCh:
+		received = 1
+	}
+	cancel()
+	for received < 2 {
+		if err := <-errCh; err != nil && firstErr == nil {
+			firstErr = err
+		}
+		received++
+	}
+	return firstErr
+}
+
+// runGateway 启动 WebSocket 网关。DAER_GATEWAY_LOCAL_ROOMS 为真时同时承载本节点房间 actor；
+// 关闭后网关只做接入与路由，建房与房间指令转发给 DAER_ROOM_NODES 指定的 room 进程。
+// forceLocalRooms 供 -mode all 使用，确保单进程联调始终承载房间。
+// tickets / snapshots / history 为 nil 时按环境变量自行连接 Redis 与 Postgres。
+func runGateway(ctx context.Context, log *slog.Logger, tickets *cache.TicketStore, snapshots *cache.RoomSnapshotStore,
+	history room.HistoryStore, db *sql.DB, forceLocalRooms bool) error {
+	redisCfg := loadRedisConfig()
+	if tickets == nil {
+		var err error
+		tickets, err = openTickets(ctx, redisCfg)
+		if err != nil {
+			return err
+		}
+		defer tickets.Close()
+	}
+	localRooms := forceLocalRooms || boolEnv("DAER_GATEWAY_LOCAL_ROOMS", true)
+	if localRooms && snapshots == nil {
+		var err error
+		snapshots, err = openSnapshots(ctx, redisCfg)
+		if err != nil {
+			return err
+		}
+		defer snapshots.Close()
+	}
+	if db == nil {
+		var err error
+		db, err = openDatabase(ctx, envOr("DAER_DATABASE_URL", "postgres://postgres:localdb@127.0.0.1:5432/daer?sslmode=disable"))
+		if err != nil {
+			return fmt.Errorf("open postgres for gateway: %w", err)
+		}
+		defer db.Close()
+		if err = ensureSchema(ctx, db); err != nil {
+			return err
+		}
+	}
+	store := database.New(db)
+	if localRooms && history == nil {
+		history = store
+	}
+
+	backend := cluster.NewRedisBackend(redisCfg.Address, redisCfg.Password, redisCfg.DB)
+	defer backend.Close()
+	pingCtx, cancelPing := context.WithTimeout(ctx, 3*time.Second)
+	if err := backend.Ping(pingCtx); err != nil {
+		cancelPing()
+		return fmt.Errorf("ping redis for cluster: %w", err)
+	}
+	cancelPing()
+
+	node := cluster.NewNode(cluster.Options{
+		ID:        os.Getenv("DAER_NODE_ID"),
+		Role:      "gateway",
+		AdminAddr: os.Getenv("DAER_ADMIN_ADDR"),
+		Registry:  backend,
+		Transport: backend,
+		Log:       log,
+	})
+	var manager *room.Manager
+	if localRooms {
+		manager = newRoomManager(log, node, backend, snapshots, history)
+	} else {
+		log.Info("gateway runs in routing-only mode")
+	}
+	router := gateway.NewClusterRouter(manager, node, log)
+	router.SetRoomNodes(roomNodesFromEnv())
+	router.SetCompetitionChecker(store.IsCompetitionMember)
+	server := gateway.NewServer(gateway.LoadConfig(), tickets, router, log)
+	// 指标随心跳推送给聚合后台，页面与采样不再轮询本节点。
+	node.SetStatsProvider(func() *cluster.NodeStats {
+		rooms := 0
+		if manager != nil {
+			rooms = manager.CountRooms()
+		}
+		lobby, inRoom := 0, 0
+		for _, view := range server.Sessions() {
+			if view.RoomID == "" {
+				lobby++
+			} else {
+				inRoom++
+			}
+		}
+		return &cluster.NodeStats{
+			Snapshot:   server.Metrics().Snapshot(rooms),
+			LobbyUsers: lobby,
+			RoomUsers:  inRoom,
+		}
+	})
+
+	// 账号级会话租约：跨网关节点保证同一账号只有最新一条连接。
+	leases := cache.NewSessionLeaseStore(redisCfg.Address, redisCfg.Password, redisCfg.DB)
+	leasePingCtx, cancelLeasePing := context.WithTimeout(ctx, 3*time.Second)
+	if err := leases.Ping(leasePingCtx); err != nil {
+		cancelLeasePing()
+		leases.Close()
+		return fmt.Errorf("ping redis for session lease: %w", err)
+	}
+	cancelLeasePing()
+	defer leases.Close()
+	server.SetSessionLease(leases)
+
+	node.SetExecutor(router)
+	if err := node.Start(ctx); err != nil {
+		return fmt.Errorf("start cluster node: %w", err)
+	}
+	defer func() {
+		if manager != nil {
+			manager.Shutdown()
+		}
+		node.Stop()
+	}()
+
+	if manager != nil {
+		if err := manager.Recover(ctx); err != nil {
+			return fmt.Errorf("recover rooms: %w", err)
+		}
+	}
+
+	if adminAddr := os.Getenv("DAER_ADMIN_ADDR"); adminAddr != "" {
+		adminCfg := admin.Config{
+			Token:    os.Getenv("DAER_ADMIN_TOKEN"),
+			Store:    store,
+			Metrics:  server.Metrics(),
+			Sessions: adminSessionView(server),
+			Log:      log,
+		}
+		if manager != nil {
+			adminCfg.Rooms = manager
+		}
+		adminServer, err := admin.New(adminCfg)
+		if err != nil {
+			return fmt.Errorf("start admin server: %w", err)
+		}
+		go func() {
+			if err := serveHTTP(ctx, log, adminAddr, adminServer.Handler()); err != nil {
+				log.Error("admin server stopped", "error", err)
+			}
+		}()
+	}
+	return server.Serve(ctx)
+}
+
+// runRoom 启动纯房间节点：不监听 WebSocket，只消费网关转发的建房与房间指令。
+func runRoom(ctx context.Context, log *slog.Logger) error {
+	nodeID := os.Getenv("DAER_NODE_ID")
+	if nodeID == "" {
+		return errors.New("DAER_NODE_ID is required in room mode")
+	}
+
+	redisCfg := loadRedisConfig()
+	snapshots, err := openSnapshots(ctx, redisCfg)
+	if err != nil {
+		return err
+	}
+	defer snapshots.Close()
+
+	db, err := openDatabase(ctx, envOr("DAER_DATABASE_URL", "postgres://postgres:localdb@127.0.0.1:5432/daer?sslmode=disable"))
+	if err != nil {
+		return fmt.Errorf("open postgres for room: %w", err)
+	}
+	defer db.Close()
+	if err = ensureSchema(ctx, db); err != nil {
+		return err
+	}
+	store := database.New(db)
+
+	backend := cluster.NewRedisBackend(redisCfg.Address, redisCfg.Password, redisCfg.DB)
+	defer backend.Close()
+	pingCtx, cancelPing := context.WithTimeout(ctx, 3*time.Second)
+	if err := backend.Ping(pingCtx); err != nil {
+		cancelPing()
+		return fmt.Errorf("ping redis for cluster: %w", err)
+	}
+	cancelPing()
+
+	node := cluster.NewNode(cluster.Options{
+		ID:        nodeID,
+		Role:      "room",
+		AdminAddr: os.Getenv("DAER_ADMIN_ADDR"),
+		Registry:  backend,
+		Transport: backend,
+		Log:       log,
+	})
+	manager := newRoomManager(log, node, backend, snapshots, store)
+	node.SetStatsProvider(func() *cluster.NodeStats {
+		return &cluster.NodeStats{Snapshot: metrics.Snapshot{
+			Time:       time.Now(),
+			Rooms:      manager.CountRooms(),
+			Goroutines: runtime.NumGoroutine(),
+		}}
+	})
+	router := gateway.NewClusterRouter(manager, node, log)
+	node.SetExecutor(router)
+	if err := node.Start(ctx); err != nil {
+		return fmt.Errorf("start cluster node: %w", err)
+	}
+	defer func() {
+		manager.Shutdown()
+		node.Stop()
+	}()
+
+	if err := manager.Recover(ctx); err != nil {
+		return fmt.Errorf("recover rooms: %w", err)
+	}
+	log.Info("room node listening for cluster commands", "node_id", nodeID)
+
+	if adminAddr := os.Getenv("DAER_ADMIN_ADDR"); adminAddr != "" {
+		adminServer, err := admin.New(admin.Config{
+			Token: os.Getenv("DAER_ADMIN_TOKEN"),
+			Store: store,
+			Rooms: manager,
+			Log:   log,
+		})
+		if err != nil {
+			return fmt.Errorf("start admin server: %w", err)
+		}
+		go func() {
+			if err := serveHTTP(ctx, log, adminAddr, adminServer.Handler()); err != nil {
+				log.Error("admin server stopped", "error", err)
+			}
+		}()
+	}
+
+	<-ctx.Done()
+	return nil
+}
+
+// runAdmin 启动聚合管理后台：从 Redis 发现全部节点，汇总状态、房间与指标。
+func runAdmin(ctx context.Context, log *slog.Logger) error {
+	redisCfg := loadRedisConfig()
+	backend := cluster.NewRedisBackend(redisCfg.Address, redisCfg.Password, redisCfg.DB)
+	defer backend.Close()
+	pingCtx, cancelPing := context.WithTimeout(ctx, 3*time.Second)
+	if err := backend.Ping(pingCtx); err != nil {
+		cancelPing()
+		return fmt.Errorf("ping redis for admin: %w", err)
+	}
+	cancelPing()
+
+	db, err := openDatabase(ctx, envOr("DAER_DATABASE_URL", "postgres://postgres:localdb@127.0.0.1:5432/daer?sslmode=disable"))
+	if err != nil {
+		return fmt.Errorf("open postgres for admin: %w", err)
+	}
+	defer db.Close()
+	if err = ensureSchema(ctx, db); err != nil {
+		return err
+	}
+
+	store := database.New(db)
+	server, err := admin.NewCluster(admin.ClusterConfig{
+		Token:          os.Getenv("DAER_ADMIN_TOKEN"),
+		Store:          store,
+		MetricsStore:   store,
+		BillingStore:   store,
+		Registry:       backend,
+		Log:            log,
+		Timeout:        durationEnv("DAER_ADMIN_NODE_TIMEOUT", 5*time.Second),
+		SampleInterval: durationEnv("DAER_ADMIN_SAMPLE_INTERVAL", 10*time.Second),
+	})
+	if err != nil {
+		return fmt.Errorf("start admin server: %w", err)
+	}
+	server.StartSampler(ctx)
+
+	addr := envOr("DAER_ADMIN_ADDR", "127.0.0.1:18120")
+	log.Info("admin aggregation listening", "addr", addr)
+	return serveHTTP(ctx, log, addr, server.Handler())
+}
+
+// adminSessionView 把网关会话快照适配成管理后台的展示结构，避免 gateway 反向依赖 admin。
+func adminSessionView(server *gateway.Server) func() []admin.SessionView {
+	return func() []admin.SessionView {
+		views := server.Sessions()
+		result := make([]admin.SessionView, 0, len(views))
+		for _, view := range views {
+			result = append(result, admin.SessionView{
+				UserID:      view.UserID,
+				Nickname:    view.Nickname,
+				SessionID:   view.SessionID,
+				RoomID:      view.RoomID,
+				ConnectedAt: view.ConnectedAt,
+				LastSeenAt:  view.LastSeenAt,
+			})
+		}
+		return result
+	}
+}
+
+// newRoomManager 构造绑定到指定集群节点的房间管理器。
+func newRoomManager(log *slog.Logger, node *cluster.Node, backend *cluster.RedisBackend,
+	snapshots *cache.RoomSnapshotStore, history room.HistoryStore) *room.Manager {
+	return room.NewManager(room.Options{
+		Log:            log,
+		Snapshots:      snapshots,
+		OfflineTimeout: durationEnv("DAER_ROOM_OFFLINE_TIMEOUT", 5*time.Minute),
+		ClaimRoom: func(claimCtx context.Context, roomID string) (bool, error) {
+			return backend.ClaimRoom(claimCtx, roomID, node.ID())
+		},
+		ReserveRoom: func(roomID string) (bool, error) {
+			c, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			return backend.ReserveRoom(c, roomID, node.ID())
+		},
+		OnRoomRemoved: func(roomID string) {
+			c, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if err := backend.ClearRoomOwner(c, roomID); err != nil {
+				log.Warn("clear room owner failed", "room_id", roomID, "error", err)
+			}
+		},
+		History: history,
+	})
+}
+
+// roomNodesFromEnv 解析 DAER_ROOM_NODES（逗号分隔）；为空表示由网关本机承载房间。
+func roomNodesFromEnv() []string {
+	raw := strings.TrimSpace(os.Getenv("DAER_ROOM_NODES"))
+	if raw == "" {
+		return nil
+	}
+	var nodes []string
+	for _, part := range strings.Split(raw, ",") {
+		if id := strings.TrimSpace(part); id != "" {
+			nodes = append(nodes, id)
+		}
+	}
+	return nodes
+}
+
+func boolEnv(key string, fallback bool) bool {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	return raw == "1" || strings.EqualFold(raw, "true")
+}
+
+func openDatabase(ctx context.Context, databaseURL string) (*sql.DB, error) {
+	db, err := sql.Open("pgx", databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("open postgres: %w", err)
+	}
+	db.SetMaxOpenConns(intEnv("DAER_DB_MAX_OPEN_CONNS", 20))
+	db.SetMaxIdleConns(intEnv("DAER_DB_MAX_IDLE_CONNS", 10))
+	db.SetConnMaxLifetime(30 * time.Minute)
+	db.SetConnMaxIdleTime(5 * time.Minute)
+
+	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err = db.PingContext(pingCtx); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("ping postgres: %w", err)
+	}
+	return db, nil
+}
+
+func ensureSchema(ctx context.Context, db *sql.DB) error {
+	schemaCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if err := database.EnsureSchema(schemaCtx, db); err != nil {
+		return fmt.Errorf("ensure schema: %w", err)
+	}
+	return nil
+}
+
+func openTickets(ctx context.Context, cfg meta.RedisConfig) (*cache.TicketStore, error) {
+	tickets := cache.NewTicketStore(cfg.Address, cfg.Password, cfg.DB)
+	pingCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if err := tickets.Ping(pingCtx); err != nil {
+		tickets.Close()
+		return nil, fmt.Errorf("ping redis: %w", err)
+	}
+	return tickets, nil
+}
+
+func openSnapshots(ctx context.Context, cfg meta.RedisConfig) (*cache.RoomSnapshotStore, error) {
+	snapshots := cache.NewRoomSnapshotStore(cfg.Address, cfg.Password, cfg.DB)
+	pingCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if err := snapshots.Ping(pingCtx); err != nil {
+		snapshots.Close()
+		return nil, fmt.Errorf("ping redis for snapshots: %w", err)
+	}
+	return snapshots, nil
+}
+
+func loadRedisConfig() meta.RedisConfig {
+	cfg := meta.RedisConfig{
+		Address:  envOr("REDIS_ADDRESS", "127.0.0.1:6379"),
+		Password: os.Getenv("REDIS_PASSWORD"),
+	}
+	if raw := os.Getenv("REDIS_DB"); raw != "" {
+		if db, err := strconv.Atoi(raw); err == nil {
+			cfg.DB = db
+		}
+	}
+	return cfg
+}
+
+func envOr(key, fallback string) string {
+	if value := os.Getenv(key); value != "" {
+		return value
+	}
+	return fallback
+}
+
+func intEnv(key string, fallback int) int {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil || value <= 0 {
+		return fallback
+	}
+	return value
+}
+
+func durationEnv(key string, fallback time.Duration) time.Duration {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil || value <= 0 {
+		return fallback
+	}
+	return value
+}
+
+func newMetaHandler(cfg meta.Config, db *sql.DB, tickets *cache.TicketStore, log *slog.Logger) (http.Handler, error) {
+	payMock := os.Getenv("WECHAT_PAY_MOCK") == "1"
+	// 生产环境禁止开启 mock 支付：误配会导致任意用户无限刷钻。
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("DAER_ENV"))) {
+	case "prod", "production":
+		if payMock {
+			return nil, fmt.Errorf("WECHAT_PAY_MOCK=1 is not allowed when DAER_ENV is production")
+		}
+	}
+	wechatClient := wechat.NewClient(cfg.WechatAppID, cfg.WechatSecret)
+	if !wechatClient.Configured() {
+		log.Warn("WECHAT_APP_ID / WECHAT_APP_SECRET not set, wechat login is unavailable")
+	}
+	store := database.New(db)
+	signer := meta.NewSigner(cfg.JWTSecret, cfg.AccessTTL)
+	svc := meta.NewService(meta.Deps{
+		Users:        store,
+		Refresh:      store,
+		Tickets:      tickets,
+		Wechat:       wechatAdapter{client: wechatClient},
+		Signer:       signer,
+		RefreshTTL:   cfg.RefreshTTL,
+		TicketTTL:    cfg.TicketTTL,
+		DeviceLogin:  cfg.DeviceLogin,
+		SingleDevice: cfg.SingleDevice,
+	})
+	rpcServer := rpc.NewServer(rpc.Config{
+		Signer:  signer,
+		Store:   store,
+		Log:     log,
+		PayMock: payMock,
+	})
+	mux := http.NewServeMux()
+	mux.Handle("/api/v1/rpc/", rpcServer.Handler())
+	mux.Handle("/", meta.NewServer(svc, log).Handler())
+	return withCORS(mux), nil
+}
+
+// withCORS 允许网页客户端跨源访问 Meta 与 RPC 接口；凭据走 Authorization 头，不使用 Cookie。
+func withCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if origin := r.Header.Get("Origin"); origin != "" {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Set("Access-Control-Expose-Headers", "Retry-After")
+			w.Header().Set("Access-Control-Max-Age", "600")
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func serveHTTP(ctx context.Context, log *slog.Logger, addr string, handler http.Handler) error {
+	httpServer := &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		log.Info("http server listening", "addr", addr)
+		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+
+	select {
+	case <-ctx.Done():
+	case err := <-errCh:
+		return err
+	}
+
+	shutdownCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		return fmt.Errorf("shutdown http server: %w", err)
+	}
+	log.Info("http server stopped", "addr", addr)
+	return nil
+}
+
+// wechatAdapter 把 wechat.Client 适配为 meta.WechatExchanger。
+type wechatAdapter struct {
+	client *wechat.Client
+}
+
+func (a wechatAdapter) Configured() bool {
+	return a.client != nil && a.client.Configured()
+}
+
+func (a wechatAdapter) Code2Session(ctx context.Context, code string) (string, string, error) {
+	session, err := a.client.Code2Session(ctx, code)
+	if err != nil {
+		return "", "", err
+	}
+	return session.OpenID, session.UnionID, nil
+}

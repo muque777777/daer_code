@@ -1,0 +1,780 @@
+package gateway
+
+import (
+	"context"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	daerapi "github.com/muque777777/daer_code/api"
+	"github.com/muque777777/daer_code/internal/cluster"
+	"github.com/muque777777/daer_code/internal/protocol"
+	"github.com/muque777777/daer_code/internal/room"
+)
+
+const (
+	remoteLookupTimeout = 2 * time.Second
+	// ownerCacheTTL 缓存房间属主路由，避免每条指令都查一次 Redis。
+	ownerCacheTTL = 3 * time.Second
+	// outboundBuffer 是跨节点下行帧的异步队列长度。
+	outboundBuffer = 1024
+)
+
+// frameSink 是下行帧的最终写入端，由 *Session 实现。
+type frameSink interface {
+	SendFrame(kind protocol.Kind, epoch uint16, seq uint32, payload []byte) error
+}
+
+// sessionDirectory 维护本节点 sessionID 到连接的映射，用于投递跨节点下行帧。
+// conns 按连接级 ID 索引，同一登录会话的多条连接可分别定位。
+type sessionDirectory struct {
+	mu       sync.RWMutex
+	sinks    map[string]frameSink
+	sessions map[string]*Session
+	conns    map[string]*Session
+	users    map[string]string
+}
+
+func newSessionDirectory() *sessionDirectory {
+	return &sessionDirectory{
+		sinks:    make(map[string]frameSink),
+		sessions: make(map[string]*Session),
+		conns:    make(map[string]*Session),
+		users:    make(map[string]string),
+	}
+}
+
+// register 绑定 sessionID 到下行帧写入端，供跨节点路由投递使用。
+func (d *sessionDirectory) register(sessionID string, sink frameSink) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.sinks[sessionID] = sink
+}
+
+// addSession 在 Hello 校验通过后登记会话，并维护 userID 到最新 sessionID 的索引。
+func (d *sessionDirectory) addSession(session *Session) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.sinks[session.sessionID] = session
+	d.sessions[session.sessionID] = session
+	d.conns[session.connID] = session
+	d.users[session.userID] = session.sessionID
+}
+
+// removeSession 注销会话；只有仍指向该连接时才清理，避免误删同账号的新连接。
+func (d *sessionDirectory) removeSession(session *Session) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.sinks[session.sessionID] == session {
+		delete(d.sinks, session.sessionID)
+	}
+	if d.sessions[session.sessionID] == session {
+		delete(d.sessions, session.sessionID)
+	}
+	if d.conns[session.connID] == session {
+		delete(d.conns, session.connID)
+	}
+	if d.users[session.userID] == session.sessionID {
+		delete(d.users, session.userID)
+	}
+}
+
+// get 返回本节点指定 sessionID 的会话；已断开时返回 nil。
+func (d *sessionDirectory) get(sessionID string) *Session {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.sessions[sessionID]
+}
+
+// getConn 返回本节点指定连接级 ID 的会话；已断开时返回 nil。
+func (d *sessionDirectory) getConn(connID string) *Session {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.conns[connID]
+}
+
+// snapshot 返回本节点在线会话；roomLookup 用于补充用户当前房间。
+func (d *sessionDirectory) snapshot(router Router) []SessionView {
+	d.mu.RLock()
+	sessions := make([]*Session, 0, len(d.sessions))
+	for _, session := range d.sessions {
+		sessions = append(sessions, session)
+	}
+	d.mu.RUnlock()
+
+	lookup, _ := router.(interface{ RoomOf(string) string })
+	views := make([]SessionView, 0, len(sessions))
+	for _, session := range sessions {
+		lastSeen := session.LastSeenAt()
+		if lastSeen.IsZero() {
+			lastSeen = session.ConnectedAt()
+		}
+		view := SessionView{
+			UserID:      session.userID,
+			Nickname:    session.nickname,
+			SessionID:   session.sessionID,
+			ConnectedAt: session.ConnectedAt(),
+			LastSeenAt:  lastSeen,
+		}
+		if lookup != nil {
+			view.RoomID = lookup.RoomOf(session.userID)
+		}
+		views = append(views, view)
+	}
+	return views
+}
+
+func (d *sessionDirectory) deliver(sessionID string, kind protocol.Kind, epoch uint16, seq uint32, payload []byte) bool {
+	d.mu.RLock()
+	sink := d.sinks[sessionID]
+	d.mu.RUnlock()
+	if sink == nil {
+		return false
+	}
+	_ = sink.SendFrame(kind, epoch, seq, payload)
+	return true
+}
+
+// ClusterRouter 在本地房间与远端属主节点之间路由指令，并把跨节点下行帧交给本节点连接。
+// local 为空表示纯路由网关：不承载房间 actor，建房与所有房间指令都转发给 room 节点。
+type ClusterRouter struct {
+	local *room.Manager
+	node  *cluster.Node
+	log   *slog.Logger
+
+	mu        sync.Mutex
+	userRooms map[string]string
+	// owners 缓存 roomID -> 属主节点，减少跨节点指令的 Redis 查询。
+	owners map[string]ownerEntry
+	// outbox 把跨节点下行帧从房间 actor 中解耦，避免 Redis 抖动阻塞出牌指令。
+	outbox    chan outboundFrame
+	outboxRun sync.Once
+	dir       *sessionDirectory
+	// competitionCheck 校验建房者是否是比赛的有效成员；nil 表示不校验。
+	competitionCheck func(ctx context.Context, competitionID, userID string) (bool, error)
+	// roomNodes 是可选房间节点列表，建房按轮询选择；为空时使用本节点。
+	roomNodes []string
+	nextNode  atomic.Uint64
+}
+
+func NewClusterRouter(local *room.Manager, node *cluster.Node, log *slog.Logger) *ClusterRouter {
+	if log == nil {
+		log = slog.Default()
+	}
+	return &ClusterRouter{
+		local:     local,
+		node:      node,
+		log:       log,
+		userRooms: make(map[string]string),
+		owners:    make(map[string]ownerEntry),
+		outbox:    make(chan outboundFrame, outboundBuffer),
+	}
+}
+
+type ownerEntry struct {
+	nodeID  string
+	expires time.Time
+}
+
+type outboundFrame struct {
+	target string
+	frame  cluster.Frame
+}
+
+// BindSessions 由 gateway.Server 在构造时调用，完成帧投递回路。
+func (r *ClusterRouter) BindSessions(dir *sessionDirectory) {
+	r.dir = dir
+	r.node.SetFrameHandler(func(frame cluster.Frame) {
+		dir.deliver(frame.SessionID, protocol.Kind(frame.Kind), frame.Epoch, frame.Seq, frame.Payload)
+	})
+}
+
+// SetCompetitionChecker 设置比赛成员校验；未设置时允许创建比赛房。
+func (r *ClusterRouter) SetCompetitionChecker(check func(ctx context.Context, competitionID, userID string) (bool, error)) {
+	r.competitionCheck = check
+}
+
+// SetRoomNodes 设置可承接建房与房间 actor 的节点列表；为空表示由本节点承载。
+func (r *ClusterRouter) SetRoomNodes(nodes []string) {
+	r.roomNodes = append([]string(nil), nodes...)
+}
+
+// localOwns 报告房间是否由本节点承载；纯路由网关 local 为空。
+func (r *ClusterRouter) localOwns(roomID string) bool {
+	return r.local != nil && r.local.Owns(roomID)
+}
+
+// pickRoomNode 为新房选择承载节点：未配置 roomNodes 时使用本节点。
+// 从轮询起点开始跳过已失联节点，避免建房指令投递到停止或重启中的 room 进程后超时。
+func (r *ClusterRouter) pickRoomNode(ctx context.Context) (string, error) {
+	if len(r.roomNodes) == 0 {
+		if r.local != nil {
+			return r.node.ID(), nil
+		}
+		return "", &cluster.CodedError{
+			ErrorCode: int32(daerapi.ErrorCode_ERROR_CODE_INTERNAL),
+			Message:   "no room node available",
+		}
+	}
+	n := r.nextNode.Add(1)
+	start := int((n - 1) % uint64(len(r.roomNodes)))
+	fallback := r.roomNodes[start]
+	unknown := false
+	for i := 0; i < len(r.roomNodes); i++ {
+		candidate := r.roomNodes[(start+i)%len(r.roomNodes)]
+		alive, err := r.node.Registry().NodeAlive(ctx, candidate)
+		if err != nil {
+			// 存活查询失败时保留原候选，交由后续发布报错，避免注册表抖动直接拒绝建房。
+			unknown = true
+			continue
+		}
+		if alive {
+			return candidate, nil
+		}
+	}
+	if unknown {
+		return fallback, nil
+	}
+	return "", &cluster.CodedError{
+		ErrorCode: int32(daerapi.ErrorCode_ERROR_CODE_INTERNAL),
+		Message:   "no room node available",
+	}
+}
+
+func (r *ClusterRouter) Create(ctx context.Context, conn room.Conn, req *daerapi.CreateRoomRequest) error {
+	userID := conn.UserID()
+	if compID := req.GetCompetitionId(); compID != "" && r.competitionCheck != nil {
+		ok, err := r.competitionCheck(ctx, compID, userID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return room.ErrCompetitionRequired
+		}
+	}
+	if roomID := r.roomOf(userID); roomID != "" {
+		if r.localOwns(roomID) {
+			return room.ErrAlreadyInRoom
+		}
+		if owner, err := r.ownerOf(ctx, roomID); err == nil && owner != "" {
+			return room.ErrAlreadyInRoom
+		}
+		r.forget(userID)
+	}
+
+	target, err := r.pickRoomNode(ctx)
+	if err != nil {
+		return err
+	}
+	if r.local != nil && target == r.node.ID() {
+		if err := r.local.Create(ctx, conn, req); err != nil {
+			return err
+		}
+		if roomID := r.local.RoomOf(userID); roomID != "" {
+			r.remember(userID, roomID)
+		}
+		return nil
+	}
+
+	payload, err := proto.Marshal(req)
+	if err != nil {
+		return err
+	}
+	cmd := r.command(cluster.OpCreate, conn, "")
+	cmd.Create = payload
+	roomID, err := r.node.SendCommandRoom(ctx, target, cmd)
+	if err != nil {
+		return err
+	}
+	if roomID != "" {
+		r.remember(userID, roomID)
+	}
+	return nil
+}
+
+func (r *ClusterRouter) Join(ctx context.Context, conn room.Conn, roomID string, lat, lng float64) error {
+	if r.localOwns(roomID) {
+		if err := r.local.Join(ctx, conn, roomID, lat, lng); err != nil {
+			return err
+		}
+		r.remember(conn.UserID(), roomID)
+		return nil
+	}
+	owner, err := r.ownerOf(ctx, roomID)
+	if err != nil {
+		return err
+	}
+	cmd := r.command(cluster.OpJoin, conn, roomID)
+	cmd.Lat = lat
+	cmd.Lng = lng
+	if err := r.node.SendCommand(ctx, owner, cmd); err != nil {
+		return err
+	}
+	r.remember(conn.UserID(), roomID)
+	return nil
+}
+
+func (r *ClusterRouter) Leave(ctx context.Context, conn room.Conn, roomID, clientMsgID string) error {
+	if r.localOwns(roomID) {
+		err := r.local.Leave(ctx, conn, roomID, clientMsgID)
+		if err == nil {
+			r.forget(conn.UserID())
+		}
+		return err
+	}
+	owner, err := r.ownerOf(ctx, roomID)
+	if err != nil {
+		return err
+	}
+	cmd := r.command(cluster.OpLeave, conn, roomID)
+	cmd.ClientMsgID = clientMsgID
+	if err := r.node.SendCommand(ctx, owner, cmd); err != nil {
+		return err
+	}
+	r.forget(conn.UserID())
+	return nil
+}
+
+func (r *ClusterRouter) Ready(ctx context.Context, conn room.Conn, ready bool, clientMsgID string) error {
+	cmd := r.command(cluster.OpReady, conn, "")
+	cmd.Ready = ready
+	cmd.ClientMsgID = clientMsgID
+	return r.dispatch(ctx, conn.UserID(), cmd)
+}
+
+func (r *ClusterRouter) Dissolve(ctx context.Context, conn room.Conn, roomID, clientMsgID string) error {
+	cmd := r.command(cluster.OpDissolve, conn, roomID)
+	cmd.ClientMsgID = clientMsgID
+	if err := r.dispatch(ctx, conn.UserID(), cmd); err != nil {
+		return err
+	}
+	r.forgetRoom(roomID)
+	return nil
+}
+
+func (r *ClusterRouter) LocationConfirm(ctx context.Context, conn room.Conn, clientMsgID string) error {
+	cmd := r.command(cluster.OpLocationConfirm, conn, "")
+	cmd.ClientMsgID = clientMsgID
+	return r.dispatch(ctx, conn.UserID(), cmd)
+}
+
+func (r *ClusterRouter) Resync(ctx context.Context, conn room.Conn, roomID string, epoch, lastSeq uint32) error {
+	cmd := r.command(cluster.OpResync, conn, roomID)
+	cmd.Epoch = epoch
+	cmd.Seq = lastSeq
+	if r.localOwns(roomID) {
+		if err := r.local.Resync(ctx, conn, roomID, epoch, lastSeq); err != nil {
+			return err
+		}
+		r.remember(conn.UserID(), roomID)
+		return nil
+	}
+	owner, err := r.ownerOf(ctx, roomID)
+	if err != nil {
+		return err
+	}
+	if err := r.node.SendCommand(ctx, owner, cmd); err != nil {
+		return err
+	}
+	r.remember(conn.UserID(), roomID)
+	return nil
+}
+
+func (r *ClusterRouter) Ack(conn room.Conn, epoch, seq uint32) {
+	roomID := r.roomOf(conn.UserID())
+	if roomID == "" {
+		return
+	}
+	if r.localOwns(roomID) {
+		r.local.Ack(conn, epoch, seq)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), remoteLookupTimeout)
+	defer cancel()
+	owner, err := r.ownerOf(ctx, roomID)
+	if err != nil {
+		return
+	}
+	cmd := r.command(cluster.OpAck, conn, roomID)
+	cmd.Epoch = epoch
+	cmd.Seq = seq
+	if err := r.node.Send(ctx, owner, cmd); err != nil {
+		r.log.Warn("forward ack failed", "room_id", roomID, "error", err)
+	}
+}
+
+func (r *ClusterRouter) Game(ctx context.Context, conn room.Conn, cmd *daerapi.GameCmd) error {
+	payload, err := proto.Marshal(cmd)
+	if err != nil {
+		return err
+	}
+	forward := r.command(cluster.OpGame, conn, "")
+	forward.Game = payload
+	return r.dispatch(ctx, conn.UserID(), forward)
+}
+
+func (r *ClusterRouter) Disconnect(conn room.Conn) {
+	roomID := r.roomOf(conn.UserID())
+	if roomID == "" {
+		return
+	}
+	if r.localOwns(roomID) {
+		r.local.Disconnect(conn)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), remoteLookupTimeout)
+	defer cancel()
+	owner, err := r.ownerOf(ctx, roomID)
+	if err != nil {
+		return
+	}
+	if err := r.node.Send(ctx, owner, r.command(cluster.OpDisconnect, conn, roomID)); err != nil {
+		r.log.Warn("forward disconnect failed", "room_id", roomID, "error", err)
+	}
+}
+
+// Execute 在房间属主节点上执行远程指令；实现 cluster.Executor。
+// 建房成功时返回新房号，供网关记录用户与房间的绑定。
+func (r *ClusterRouter) Execute(ctx context.Context, cmd cluster.Command) (string, error) {
+	if r.local == nil {
+		return "", &cluster.CodedError{
+			ErrorCode: int32(daerapi.ErrorCode_ERROR_CODE_INTERNAL),
+			Message:   "node has no local room manager",
+		}
+	}
+	conn := &remoteConn{router: r, node: r.node, userID: cmd.UserID, sessionID: cmd.SessionID, nickname: cmd.Nickname, nodeID: cmd.From}
+	var (
+		roomID string
+		err    error
+	)
+	switch cmd.Op {
+	case cluster.OpCreate:
+		create := &daerapi.CreateRoomRequest{}
+		if decodeErr := proto.Unmarshal(cmd.Create, create); decodeErr != nil {
+			return "", &cluster.CodedError{
+				ErrorCode: int32(daerapi.ErrorCode_ERROR_CODE_ILLEGAL_ACTION),
+				Message:   "invalid create room request",
+			}
+		}
+		if err = r.local.Create(ctx, conn, create); err == nil {
+			roomID = r.local.RoomOf(cmd.UserID)
+		}
+	case cluster.OpJoin:
+		err = r.local.Join(ctx, conn, cmd.RoomID, cmd.Lat, cmd.Lng)
+	case cluster.OpLeave:
+		err = r.local.Leave(ctx, conn, cmd.RoomID, cmd.ClientMsgID)
+	case cluster.OpReady:
+		err = r.local.Ready(ctx, conn, cmd.Ready, cmd.ClientMsgID)
+	case cluster.OpDissolve:
+		err = r.local.Dissolve(ctx, conn, cmd.RoomID, cmd.ClientMsgID)
+	case cluster.OpLocationConfirm:
+		err = r.local.LocationConfirm(ctx, conn, cmd.ClientMsgID)
+	case cluster.OpResync:
+		err = r.local.Resync(ctx, conn, cmd.RoomID, cmd.Epoch, cmd.Seq)
+	case cluster.OpGame:
+		game := &daerapi.GameCmd{}
+		if decodeErr := proto.Unmarshal(cmd.Game, game); decodeErr != nil {
+			return "", &cluster.CodedError{
+				ErrorCode: int32(daerapi.ErrorCode_ERROR_CODE_ILLEGAL_ACTION),
+				Message:   "invalid game command",
+			}
+		}
+		err = r.local.Game(ctx, conn, game)
+	case cluster.OpDisconnect:
+		r.local.Disconnect(conn)
+	case cluster.OpAck:
+		r.local.Ack(conn, cmd.Epoch, cmd.Seq)
+	case cluster.OpUserRoom:
+		roomID = r.local.RoomOf(cmd.UserID)
+	default:
+		return "", &cluster.CodedError{
+			ErrorCode: int32(daerapi.ErrorCode_ERROR_CODE_ILLEGAL_ACTION),
+			Message:   "unsupported remote command",
+		}
+	}
+	if err != nil {
+		return "", &cluster.CodedError{ErrorCode: int32(room.Code(err)), Message: err.Error()}
+	}
+	return roomID, nil
+}
+
+// dispatch 对用户所在房间执行指令：本地直接执行，远端转发并等待结果。
+func (r *ClusterRouter) dispatch(ctx context.Context, userID string, cmd cluster.Command) error {
+	roomID := cmd.RoomID
+	if roomID == "" {
+		roomID = r.roomOf(userID)
+		if roomID == "" {
+			return room.ErrNotInRoom
+		}
+		cmd.RoomID = roomID
+	}
+	if r.localOwns(roomID) {
+		return r.localCommand(ctx, cmd)
+	}
+	owner, err := r.ownerOf(ctx, roomID)
+	if err != nil {
+		return err
+	}
+	return r.node.SendCommand(ctx, owner, cmd)
+}
+
+// localCommand 在本地房间执行无 Conn 契约变化的指令；Ack 不返回错误。
+func (r *ClusterRouter) localCommand(ctx context.Context, cmd cluster.Command) error {
+	conn := identityConn{userID: cmd.UserID, sessionID: cmd.SessionID, nickname: cmd.Nickname}
+	switch cmd.Op {
+	case cluster.OpReady:
+		return r.local.Ready(ctx, conn, cmd.Ready, cmd.ClientMsgID)
+	case cluster.OpLocationConfirm:
+		return r.local.LocationConfirm(ctx, conn, cmd.ClientMsgID)
+	case cluster.OpDissolve:
+		return r.local.Dissolve(ctx, conn, cmd.RoomID, cmd.ClientMsgID)
+	case cluster.OpGame:
+		game := &daerapi.GameCmd{}
+		if err := proto.Unmarshal(cmd.Game, game); err != nil {
+			return &cluster.CodedError{
+				ErrorCode: int32(daerapi.ErrorCode_ERROR_CODE_ILLEGAL_ACTION),
+				Message:   "invalid game command",
+			}
+		}
+		return r.local.Game(ctx, conn, game)
+	case cluster.OpAck:
+		r.local.Ack(conn, cmd.Epoch, cmd.Seq)
+		return nil
+	default:
+		return &cluster.CodedError{
+			ErrorCode: int32(daerapi.ErrorCode_ERROR_CODE_ILLEGAL_ACTION),
+			Message:   "unsupported local command",
+		}
+	}
+}
+
+// ownerOf 查询并校验房间属主节点；属主失联时视为房间不存在。
+// 查询结果按 ownerCacheTTL 缓存，避免高频指令每次都访问 Redis。
+func (r *ClusterRouter) ownerOf(ctx context.Context, roomID string) (string, error) {
+	if owner, ok := r.cachedOwner(roomID); ok {
+		return owner, nil
+	}
+	owner, err := r.node.Registry().RoomOwner(ctx, roomID)
+	if err != nil {
+		return "", &cluster.CodedError{
+			ErrorCode: int32(daerapi.ErrorCode_ERROR_CODE_INTERNAL),
+			Message:   "room routing lookup failed",
+		}
+	}
+	if owner == "" || owner == r.node.ID() {
+		return "", room.ErrRoomNotFound
+	}
+	alive, err := r.node.Registry().NodeAlive(ctx, owner)
+	if err != nil {
+		return "", &cluster.CodedError{
+			ErrorCode: int32(daerapi.ErrorCode_ERROR_CODE_INTERNAL),
+			Message:   "room owner lookup failed",
+		}
+	}
+	if !alive {
+		return "", room.ErrRoomNotFound
+	}
+	r.cacheOwner(roomID, owner)
+	return owner, nil
+}
+
+func (r *ClusterRouter) cachedOwner(roomID string) (string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	entry, ok := r.owners[roomID]
+	if !ok || time.Now().After(entry.expires) {
+		if ok {
+			delete(r.owners, roomID)
+		}
+		return "", false
+	}
+	return entry.nodeID, true
+}
+
+func (r *ClusterRouter) cacheOwner(roomID, owner string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.owners[roomID] = ownerEntry{nodeID: owner, expires: time.Now().Add(ownerCacheTTL)}
+}
+
+// enqueueFrame 把下行帧放入异步队列；队列长期拥塞时丢弃该帧，
+// 客户端会因 seq 缺口触发 resync，从而避免阻塞房间 actor。
+func (r *ClusterRouter) enqueueFrame(target string, frame cluster.Frame) {
+	r.outboxRun.Do(func() { go r.outboxLoop() })
+	select {
+	case r.outbox <- outboundFrame{target: target, frame: frame}:
+	case <-time.After(remoteLookupTimeout):
+		r.log.Warn("outbound queue congested, dropping frame",
+			"target", target, "session_id", frame.SessionID, "seq", frame.Seq)
+	}
+}
+
+func (r *ClusterRouter) outboxLoop() {
+	for item := range r.outbox {
+		ctx, cancel := context.WithTimeout(context.Background(), remoteLookupTimeout)
+		if err := r.node.PublishFrame(ctx, item.target, item.frame); err != nil {
+			r.log.Warn("publish frame failed",
+				"target", item.target, "session_id", item.frame.SessionID, "error", err)
+		}
+		cancel()
+	}
+}
+
+func (r *ClusterRouter) command(op string, conn room.Conn, roomID string) cluster.Command {
+	return cluster.Command{
+		Op:        op,
+		UserID:    conn.UserID(),
+		SessionID: conn.SessionID(),
+		Nickname:  nicknameOf(conn),
+		RoomID:    roomID,
+	}
+}
+
+// nicknamer 由携带展示昵称的连接实现，如 gateway.Session。
+type nicknamer interface{ Nickname() string }
+
+func nicknameOf(conn room.Conn) string {
+	if n, ok := conn.(nicknamer); ok {
+		return n.Nickname()
+	}
+	return ""
+}
+
+func (r *ClusterRouter) remember(userID, roomID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.userRooms[userID] = roomID
+}
+
+func (r *ClusterRouter) forget(userID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.userRooms, userID)
+}
+
+func (r *ClusterRouter) forgetRoom(roomID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.owners, roomID)
+	for userID, id := range r.userRooms {
+		if id == roomID {
+			delete(r.userRooms, userID)
+		}
+	}
+}
+
+func (r *ClusterRouter) roomOf(userID string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.userRooms[userID]
+}
+
+// RoomOf 返回用户当前绑定的房间，供管理后台展示在线状态。
+func (r *ClusterRouter) RoomOf(userID string) string {
+	return r.roomOf(userID)
+}
+
+// RecoverRoom 返回用户当前所在的房间：先校验本地绑定，再向房间节点查询。
+// 用于换端登录时在 Welcome 中带上房间号，触发客户端断线恢复。
+func (r *ClusterRouter) RecoverRoom(userID string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), remoteLookupTimeout)
+	defer cancel()
+	if roomID := r.roomOf(userID); roomID != "" {
+		// 缓存绑定可能指向已解散或随房间节点重启丢失的房间，必须先确认再下发，
+		// 否则客户端会收到无效房间号并弹出恢复失败的错误。
+		if r.confirmRoom(ctx, userID, roomID) {
+			return roomID
+		}
+		r.forget(userID)
+	}
+	if r.local != nil {
+		if roomID := r.local.RoomOf(userID); roomID != "" {
+			r.remember(userID, roomID)
+			return roomID
+		}
+	}
+	for _, target := range r.roomNodes {
+		if alive, err := r.node.Registry().NodeAlive(ctx, target); err != nil || !alive {
+			continue
+		}
+		roomID, err := r.node.SendCommandRoom(ctx, target, cluster.Command{
+			Op:     cluster.OpUserRoom,
+			UserID: userID,
+		})
+		if err == nil && roomID != "" {
+			r.remember(userID, roomID)
+			return roomID
+		}
+	}
+	return ""
+}
+
+// confirmRoom 向房间属主确认缓存绑定仍然有效。
+func (r *ClusterRouter) confirmRoom(ctx context.Context, userID, roomID string) bool {
+	if r.localOwns(roomID) {
+		return r.local.RoomOf(userID) == roomID
+	}
+	owner, err := r.ownerOf(ctx, roomID)
+	if err != nil || owner == "" {
+		return false
+	}
+	if alive, err := r.node.Registry().NodeAlive(ctx, owner); err != nil || !alive {
+		return false
+	}
+	got, err := r.node.SendCommandRoom(ctx, owner, cluster.Command{
+		Op:     cluster.OpUserRoom,
+		UserID: userID,
+	})
+	return err == nil && got == roomID
+}
+
+// identityConn 只携带身份信息，用于本地无下行需求的指令。
+type identityConn struct {
+	userID    string
+	sessionID string
+	nickname  string
+}
+
+func (c identityConn) UserID() string { return c.userID }
+
+func (c identityConn) SessionID() string { return c.sessionID }
+
+func (c identityConn) Nickname() string { return c.nickname }
+
+func (c identityConn) SendFrame(protocol.Kind, uint16, uint32, []byte) error { return nil }
+
+// remoteConn 代表位于其他网关节点上的成员；下行帧通过集群通道投递。
+type remoteConn struct {
+	router    *ClusterRouter
+	node      *cluster.Node
+	userID    string
+	sessionID string
+	nickname  string
+	nodeID    string
+}
+
+func (c *remoteConn) UserID() string { return c.userID }
+
+func (c *remoteConn) SessionID() string { return c.sessionID }
+
+func (c *remoteConn) Nickname() string { return c.nickname }
+
+func (c *remoteConn) SendFrame(kind protocol.Kind, epoch uint16, seq uint32, payload []byte) error {
+	frame := cluster.Frame{
+		SessionID: c.sessionID,
+		Kind:      uint8(kind),
+		Epoch:     epoch,
+		Seq:       seq,
+		Payload:   payload,
+	}
+	if c.router != nil {
+		c.router.enqueueFrame(c.nodeID, frame)
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), remoteLookupTimeout)
+	defer cancel()
+	return c.node.PublishFrame(ctx, c.nodeID, frame)
+}

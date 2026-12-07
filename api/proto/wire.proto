@@ -1,0 +1,214 @@
+syntax = "proto3";
+
+package daer.api;
+
+import "api/proto/game.proto";
+import "api/proto/room.proto";
+
+option go_package = "github.com/muque777777/daer_code/api;api";
+
+// ============================================================================
+// 实时传输层协议 v1
+//
+// 本文件只定义「帧内的 payload」。帧头（长度、版本、类型、epoch、seq）是
+// 8 字节定长二进制，由 internal/protocol 编解码，不在这里描述。
+//
+// 帧类型与 payload 的对应关系：
+//   kind=1 Control -> Control
+//   kind=2 Room    -> RoomCmd（上行）/ RoomEvent（下行）
+//   kind=3 Game    -> GameCmd（上行）/ RoomEvent（下行）
+//
+// 与 Nakama 版本的差异：
+//   1. 不再使用 Nakama Envelope / op_code / Base64，payload 直接是 protobuf 二进制；
+//   2. 不再使用 match_id，房间以 room_id 标识，节点与世代由服务端内部维护；
+//   3. 错误统一走 WireError，用数字错误码，不靠字符串匹配。
+// ============================================================================
+
+// ---------------------------------------------------------------------------
+// 控制帧
+// ---------------------------------------------------------------------------
+
+// Control 是 kind=1 的唯一 payload。
+message Control {
+  oneof body {
+    Hello hello = 1;
+    Welcome welcome = 2;
+    Heartbeat heartbeat = 3;
+    Ack ack = 5;
+    Resume resume = 6;
+    GoAway go_away = 7;
+    WireError error = 8;
+  }
+  reserved 4; // 原 Pong，已合并进 Heartbeat。
+}
+
+// Hello 是客户端连接后的第一条消息。
+message Hello {
+  uint32 protocol_version = 1; // 客户端支持的最大协议版本；服务端不支持时回 WireError。
+  string client_version = 2;   // 客户端版本号，仅用于统计与告警。
+  string device_id = 3;        // 可选，排障用；不作为身份凭据。
+}
+
+// Welcome 是服务端对 Hello 的应答；收到后才允许发 RoomCmd / GameCmd。
+message Welcome {
+  uint32 protocol_version = 1;      // 协商后的版本，当前固定为 1。
+  string session_id = 2;            // 本次连接的会话 ID；断线重连后不变。
+  int64 server_ms = 3;              // 服务端时间戳，客户端据此校正时钟偏差。
+  uint32 heartbeat_interval_ms = 4; // 建议心跳间隔，默认 10000。
+  uint32 resume_window_ms = 5;      // 断线后座位与房间的保留时长，默认 300000。
+  string room_id = 6;               // 当前账号仍绑定的房间号；空字符串表示不在任何房间。
+}
+
+// Heartbeat 双向心跳：客户端上行只填 client_ms，服务端下行同时回填 server_ms。
+message Heartbeat {
+  int64 client_ms = 1; // 客户端本地时间，服务端原样回传用于计算 RTT。
+  int64 server_ms = 2; // 服务端时间戳；上行时为 0。
+}
+
+// Ack 是客户端对下行事件的确认，服务端据此裁剪重放缓冲。
+message Ack {
+  uint32 epoch = 1; // 已确认事件所属的房间世代，取值 0~65535。
+  uint32 seq = 2;   // 已确认的最大 seq；私发事件会造成跳号，不要求连续。
+}
+
+// Resume 用于断线重连后恢复房间订阅。
+// 客户端优先携带上次收到的 epoch/seq；服务端按需补发增量或下发 RoomSnapshot。
+message Resume {
+  string room_id = 1;    // 要恢复的房间号；空字符串表示只恢复会话，不恢复房间。
+  uint32 epoch = 2;      // 客户端最后看到的房间世代。
+  uint32 last_seq = 3;   // 客户端最后收到的 seq。
+  string resume_token = 4; // 进房时随 RoomSnapshot 下发，绑定 user_id 与座位。
+}
+
+// GoAway 表示服务端即将主动断开连接，客户端应按 retry_after_ms 重连。
+message GoAway {
+  GoAwayReason reason = 1;
+  uint32 retry_after_ms = 2; // 建议重连延迟，默认 1000。
+}
+
+enum GoAwayReason {
+  GO_AWAY_UNSPECIFIED = 0;
+  GO_AWAY_SHUTDOWN = 1;         // 网关优雅下线（发布/缩容）。
+  GO_AWAY_SAME_USER_LOGIN = 2;  // 同一账号在别处登录。
+  GO_AWAY_KICKED_BY_ADMIN = 3;  // 管理后台踢下线。
+  GO_AWAY_TOO_MANY_CONNECTIONS = 4; // 单账号连接数超限。
+}
+
+// WireError 是协议层与业务层统一的错误下行。
+// 服务端在关闭连接前会尽量先发送一条 WireError。
+message WireError {
+  ErrorCode code = 1;
+  string message = 2;   // 面向开发者的描述，客户端不应据此做逻辑分支。
+  uint32 req_id = 3;    // 出错请求的头部 seq（上行帧复用为 req_id）；0 表示与具体请求无关。
+  bool retryable = 4;   // true 表示客户端可以原样重试（配合 client_msg_id 幂等）。
+}
+
+// ErrorCode 是稳定的数字错误码；新增只追加，不复用、不改语义。
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+
+  // 1xxx：连接与会话
+  ERROR_CODE_UNAUTHENTICATED = 1001;    // 未登录、ticket 无效或已使用。
+  ERROR_CODE_UNSUPPORTED_VERSION = 1002; // 协议版本不支持。
+  ERROR_CODE_SESSION_EXPIRED = 1003;    // access token 过期，需要刷新后重连。
+  ERROR_CODE_SESSION_KICKED = 1004;     // 会话已被新连接顶替。
+  ERROR_CODE_MALFORMED_FRAME = 1005;    // 帧格式非法（长度、版本、类型、payload 解码失败）。
+
+  // 2xxx：房间
+  ERROR_CODE_ROOM_NOT_FOUND = 2001;     // 房间号不存在或已解散。
+  ERROR_CODE_ROOM_FULL = 2002;          // 房间已满 3 人。
+  ERROR_CODE_ALREADY_IN_ROOM = 2003;    // 已在其他房间，需要先离开。
+  ERROR_CODE_SEAT_TAKEN = 2004;         // 座位被占用（断线保留期内）。
+  ERROR_CODE_LOCATION_TOO_FAR = 2005;   // 距牌桌超过 500 米。
+  ERROR_CODE_ROOM_DISSOLVED = 2006;     // 房间已解散。
+  ERROR_CODE_ROOM_NOT_READY = 2007;     // 当前状态不允许该操作（如未满 3 人开局）。
+
+  // 3xxx：行牌
+  ERROR_CODE_ILLEGAL_ACTION = 3001;     // 当前状态不允许该操作。
+  ERROR_CODE_NOT_YOUR_TURN = 3002;      // 不是你的回合。
+  ERROR_CODE_ACTION_EXPIRED = 3003;     // 响应窗口已关闭。
+  ERROR_CODE_DUPLICATE_REQUEST = 3004;  // client_msg_id 重复，可读上一次结果。
+  ERROR_CODE_INVALID_CARD = 3005;       // 手牌不存在该牌，或牌面不满足规则。
+
+  // 5xxx：服务
+  ERROR_CODE_SERVER_BUSY = 5001;        // 有界队列已满，可退避重试。
+  ERROR_CODE_RATE_LIMITED = 5002;       // 触发限流。
+  ERROR_CODE_INTERNAL = 5003;           // 未预期的内部错误。
+}
+
+// ---------------------------------------------------------------------------
+// 房间帧
+// ---------------------------------------------------------------------------
+
+// RoomCmd 是客户端上行（kind=2）的房间指令。
+message RoomCmd {
+  // 幂等键，建议 UUID；同一房间内 10 分钟内去重，重复请求返回 DUPLICATE_REQUEST。
+  string client_msg_id = 1;
+
+  oneof body {
+    CreateRoomRequest create = 2;
+    JoinRoomRequest join = 3;
+    LeaveRoomRequest leave = 4;
+    ReadyRequest ready = 5;
+    DissolveRoomRequest dissolve = 6;
+    LocationConfirmRequest location_confirm = 7;
+    ResyncRequest resync = 8;
+  }
+}
+
+// LeaveRoomRequest 主动离开房间；房主离开等同解散。
+message LeaveRoomRequest {
+  string room_id = 1; // 必填。
+}
+
+// ResyncRequest 请求补发或全量快照。
+message ResyncRequest {
+  string room_id = 1;  // 必填。
+  uint32 epoch = 2;    // 客户端当前的房间世代。
+  uint32 last_seq = 3; // 客户端最后收到的 seq；服务端优先补发 (last_seq, now] 的增量。
+}
+
+// RoomEvent 是服务端下行（kind=2 / kind=3）的房间与牌局事件。
+// 同一房间内 seq 严格递增；epoch 变化表示房间被迁移或恢复，客户端必须丢弃本地状态。
+message RoomEvent {
+  oneof body {
+    RoomState room = 1;                        // 房间状态全量广播。
+    GameStartEvent start = 2;                  // 开局广播。
+    GameState state = 3;                       // 牌局状态，按座位裁剪后私发。
+    GameResult result = 4;                     // 结算或血战中间胡，按座位裁剪后私发。
+    VoiceEvent voice = 5;                      // 预设语音广播。
+    LocationConflictEvent location_conflict = 6; // 位置相近提示广播。
+    RoomSnapshot snapshot = 7;                 // 全量快照，进房、重连、resync 失败时下发。
+    RoomClosed closed = 8;                     // 房间结束或解散。
+  }
+}
+
+// RoomClosed 是房间的终态通知，收到后客户端不再重连该房间。
+message RoomClosed {
+  string room_id = 1;
+  // dissolved=房主解散；finished=本场打完；timeout=30 分钟无行动自动解散。
+  string reason = 2;
+}
+
+// ---------------------------------------------------------------------------
+// 牌局帧
+// ---------------------------------------------------------------------------
+
+// GameCmd 是客户端上行（kind=3）的行牌指令。
+message GameCmd {
+  // 幂等键，建议 UUID；重复发送同一 client_msg_id 不会重复执行。
+  string client_msg_id = 1;
+
+  oneof body {
+    DiscardRequest discard = 2;
+    SelfDrawWinRequest self_draw_win = 3;
+    DeclareQuadRequest declare_quad = 4;
+    ClaimHuRequest claim_hu = 5;
+    ClaimPengRequest claim_peng = 6;
+    ClaimChiRequest claim_chi = 7;
+    ClaimZhaoRequest claim_zhao = 8;
+    PassRequest pass = 9;
+    DeclareBaoRequest declare_bao = 10;
+    VoiceRequest voice = 11;
+  }
+}

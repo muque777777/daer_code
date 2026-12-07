@@ -1,0 +1,105 @@
+package cluster
+
+import (
+	"errors"
+
+	daerapi "github.com/muque777777/daer_code/api"
+)
+
+// 跨节点指令类型。
+const (
+	OpCreate          = "create"
+	OpJoin            = "join"
+	OpLeave           = "leave"
+	OpReady           = "ready"
+	OpDissolve        = "dissolve"
+	OpLocationConfirm = "location_confirm"
+	OpResync          = "resync"
+	OpGame            = "game"
+	OpDisconnect      = "disconnect"
+	OpAck             = "ack"
+	OpUserRoom        = "user_room"
+)
+
+// Command 是网关节点转发给房间属主节点的指令。
+type Command struct {
+	ID        string
+	From      string
+	UserID    string
+	SessionID string
+	// Nickname 是票据携带的展示昵称；房间属主节点据此渲染成员，避免再查库。
+	Nickname string
+	// ClientMsgID 是客户端幂等键，房间层按房间去重。
+	ClientMsgID string
+	RoomID      string
+	// Lat/Lng 是加入房间时的可选坐标，用于服务端位置相近校验。
+	Lat   float64
+	Lng   float64
+	Op    string
+	Ready bool
+	Epoch uint32
+	Seq   uint32
+	Game  []byte
+	// Create 是 proto 编码的 CreateRoomRequest，仅 OpCreate 使用。
+	Create []byte
+}
+
+// Frame 是房间属主节点发回成员所在网关节点的下行帧。
+type Frame struct {
+	SessionID string
+	Kind      uint8
+	Epoch     uint16
+	Seq       uint32
+	Payload   []byte
+}
+
+// CodedError 携带稳定的协议错误码，可跨节点传输。
+type CodedError struct {
+	ErrorCode int32
+	Message   string
+}
+
+func (e *CodedError) Error() string { return e.Message }
+
+func (e *CodedError) Code() int32 { return e.ErrorCode }
+
+// codeOf 提取跨节点错误码；未知错误统一视为内部错误。
+func codeOf(err error) int32 {
+	var coded *CodedError
+	if errors.As(err, &coded) {
+		return coded.ErrorCode
+	}
+	return int32(daerapi.ErrorCode_ERROR_CODE_INTERNAL)
+}
+
+const (
+	msgCommand = "cmd"
+	msgReply   = "reply"
+	msgFrame   = "frame"
+)
+
+// envelope 是节点间 JSON 消息的线格式；payload 走 []byte 的 base64 编码。
+type envelope struct {
+	Type       string  `json:"type"`
+	ID         string  `json:"id,omitempty"`
+	From       string  `json:"from,omitempty"`
+	UserID     string  `json:"user_id,omitempty"`
+	SessionID  string  `json:"session_id,omitempty"`
+	Nickname   string  `json:"nickname,omitempty"`
+	ClientMsg  string  `json:"client_msg_id,omitempty"`
+	RoomID     string  `json:"room_id,omitempty"`
+	Lat        float64 `json:"lat,omitempty"`
+	Lng        float64 `json:"lng,omitempty"`
+	Op         string  `json:"op,omitempty"`
+	Ready      bool    `json:"ready,omitempty"`
+	Epoch      uint32  `json:"epoch,omitempty"`
+	Seq        uint32  `json:"seq,omitempty"`
+	Game       []byte  `json:"game,omitempty"`
+	Create     []byte  `json:"create,omitempty"`
+	Kind       uint8   `json:"kind,omitempty"`
+	FrameEpoch uint16  `json:"frame_epoch,omitempty"`
+	FrameSeq   uint32  `json:"frame_seq,omitempty"`
+	Payload    []byte  `json:"payload,omitempty"`
+	Code       int32   `json:"code,omitempty"`
+	Error      string  `json:"error,omitempty"`
+}

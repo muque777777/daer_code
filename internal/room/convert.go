@@ -1,0 +1,231 @@
+package room
+
+import (
+	"sort"
+
+	daerapi "github.com/muque777777/daer_code/api"
+	"github.com/muque777777/daer_code/internal/game"
+	"github.com/muque777777/daer_code/internal/protoconv"
+)
+
+// roomStateProto 构建房间全量状态。
+func (r *Room) roomStateProto() *daerapi.RoomState {
+	members := make([]*member, 0, len(r.members))
+	for _, m := range r.members {
+		members = append(members, m)
+	}
+	sort.Slice(members, func(i, j int) bool { return members[i].seat < members[j].seat })
+
+	players := make([]*daerapi.RoomPlayer, 0, len(members))
+	for _, m := range members {
+		players = append(players, &daerapi.RoomPlayer{
+			UserId:   m.userID,
+			Nickname: m.nickname,
+			// 未上报坐标或未处于冲突中时视为已完成确认。
+			LocationConfirmed: !m.located || !r.locationInvolvedLocked(m.userID) || m.confirmed,
+			Ready:             m.ready,
+			Seat:              int32(m.seat),
+		})
+	}
+
+	conflicts := make([]*daerapi.LocationConflict, 0, len(r.locationPairs))
+	involved := make(map[string]bool, len(r.locationPairs)*2)
+	for _, p := range r.locationPairs {
+		conflicts = append(conflicts, &daerapi.LocationConflict{UserIdA: p.a, UserIdB: p.b})
+		involved[p.a] = true
+		involved[p.b] = true
+	}
+	conflictLocations := make([]*daerapi.PlayerLocation, 0, len(involved))
+	for _, m := range members {
+		if involved[m.userID] && m.located {
+			conflictLocations = append(conflictLocations, &daerapi.PlayerLocation{UserId: m.userID, Lat: m.lat, Lng: m.lng})
+		}
+	}
+
+	state := &daerapi.RoomState{
+		RoomId:                 r.id,
+		OwnerId:                r.ownerID,
+		GameMode:               r.gameMode,
+		CompetitionId:          r.competitionID,
+		MaxPlayers:             int32(r.maxPlayers),
+		BaseScore:              int32(r.rules.BaseScore),
+		Rounds:                 int32(r.rounds),
+		Status:                 r.status,
+		Players:                players,
+		Rules:                  protoconv.RuleConfigToProto(r.rules),
+		CurrentRound:           int32(r.round),
+		TotalDeltas:            intsToInt32(r.totalDeltas),
+		ActionDeadlineAt:       r.lastActionAt.Add(inactivityTimeout).Unix(),
+		LocationConflicts:      conflicts,
+		LocationConfirmPending: int32(r.locationPendingLocked()),
+		ConflictLocations:      conflictLocations,
+		ProtocolVersion:        daerapi.ProtocolVersion,
+	}
+	return state
+}
+
+// gameStartProto 构建开局广播。
+func (r *Room) gameStartProto() *daerapi.GameStartEvent {
+	return &daerapi.GameStartEvent{
+		RoomId:          r.id,
+		GameMode:        r.gameMode,
+		BaseScore:       int32(r.rules.BaseScore),
+		Rounds:          int32(r.rounds),
+		Players:         r.roomStateProto().Players,
+		StartedAt:       r.opts.Now().Unix(),
+		Rules:           protoconv.RuleConfigToProto(r.rules),
+		CurrentRound:    int32(r.round),
+		TotalDeltas:     intsToInt32(r.totalDeltas),
+		RoundId:         r.roundID,
+		ProtocolVersion: daerapi.ProtocolVersion,
+	}
+}
+
+// gameStateProto 把某个座位的牌局快照转换为下发协议。
+func (r *Room) gameStateProto(snap game.Snapshot) *daerapi.GameState {
+	gs := &daerapi.GameState{
+		RoomId: r.id, Phase: snap.Phase, CurrentSeat: int32(snap.CurrentSeat),
+		DealerSeat: int32(snap.DealerSeat), WallRemain: int32(snap.WallRemain),
+		LastDiscardSeat: int32(snap.LastDiscardSeat), SelfSeat: int32(snap.SelfSeat),
+		LastCardIsDraw: snap.LastCardIsDraw, DrawAckRequired: snap.DrawAckRequired,
+		ClaimOptions:      protoconv.ClaimOptionsToProto(snap.ClaimOptions),
+		ResultSeq:         int32(snap.ResultSeq),
+		SelfCanSpecialWin: snap.SelfCanSpecialWin,
+		SelfCanDeclareBao: snap.SelfCanDeclareBao,
+		Recommendation:    protoconv.RecommendationToProto(snap.Recommendation),
+		ProtocolVersion:   daerapi.ProtocolVersion,
+	}
+	if snap.ExposedWallCard.Valid() {
+		gs.ExposedWallCard = protoconv.CardToProto(snap.ExposedWallCard)
+	}
+	if snap.CircleCard.Valid() {
+		gs.CircleCard = protoconv.CardToProto(snap.CircleCard)
+	}
+	for _, c := range snap.LastDiscard {
+		gs.LastDiscard = append(gs.LastDiscard, protoconv.CardToProto(c))
+	}
+	for _, c := range snap.SelfHand {
+		gs.SelfHand = append(gs.SelfHand, protoconv.CardToProto(c))
+	}
+	for _, c := range snap.SelfQuadCards {
+		gs.SelfQuadCards = append(gs.SelfQuadCards, protoconv.CardToProto(c))
+	}
+	for _, p := range snap.Players {
+		gp := &daerapi.GamePlayerState{
+			Seat: int32(p.Seat), UserId: p.UserID, HandCount: int32(p.HandCount),
+			IsDealer: p.IsDealer, HasEntered: p.HasEntered, NoChi: p.NoChi,
+			NoPeng: p.NoPeng, ZhaoCount: int32(p.ZhaoCount),
+			QuadActionCount: int32(p.QuadActionCount), Out: p.Out,
+			Bao: p.Bao, DeclareResponded: p.DeclareResponded,
+		}
+		gp.Hand = protoconv.CardsToProto(p.Hand)
+		gs.Players = append(gs.Players, gp)
+	}
+	gs.Table = &daerapi.GameTable{Seats: buildGameTableProto(snap.Players)}
+	if snap.Phase == game.PhaseDeclaring.String() && !snap.DeclareExpiry.IsZero() {
+		gs.DeclareDeadlineMs = snap.DeclareExpiry.UnixMilli()
+	}
+	if snap.Phase == game.PhaseClaiming.String() && !snap.ClaimExpiry.IsZero() {
+		gs.ClaimDeadlineMs = snap.ClaimExpiry.UnixMilli()
+	} else if snap.Phase == game.PhasePlaying.String() && !snap.ActionExpiry.IsZero() {
+		gs.ClaimDeadlineMs = snap.ActionExpiry.UnixMilli()
+	}
+	gs.ActionDeadlineAt = r.lastActionAt.Add(inactivityTimeout).Unix()
+	return gs
+}
+
+// buildGameTableProto 构建全桌公共牌河、副露与翻牌。
+func buildGameTableProto(players []game.PlayerSnapshot) []*daerapi.GameSeatTable {
+	seats := make([]*daerapi.GameSeatTable, 0, len(players))
+	for _, p := range players {
+		seat := &daerapi.GameSeatTable{
+			Seat:         int32(p.Seat),
+			Discards:     protoconv.CardsToProto(p.Discards),
+			DiscardTags:  append([]string(nil), p.DiscardTags...),
+			ExposedDraws: protoconv.CardsToProto(p.ExposedDraws),
+		}
+		for _, meld := range p.Melds {
+			seat.Melds = append(seat.Melds, protoconv.MeldToProto(meld))
+		}
+		seats = append(seats, seat)
+	}
+	return seats
+}
+
+// gameResultProto 构建结算广播。
+func (r *Room) gameResultProto(res *game.RoundResult) *daerapi.GameResult {
+	matchTotals := r.totalDeltas
+	if !r.roundSettled {
+		matchTotals = append([]int(nil), r.totalDeltas...)
+		accumulateDeltas(matchTotals, res.TotalDeltas)
+	}
+	gr := &daerapi.GameResult{
+		RoomId: r.id, Reason: res.Reason, WinnerSeat: int32(res.WinnerSeat),
+		DiscarderSeat: int32(res.DiscarderSeat), HuShu: int32(res.HuShu),
+		Fan: int32(res.Score.Fan), Points: int32(res.Score.Points),
+		QiaHu: res.Score.QiaHu, LuanHu: res.Score.LuanHu, ResultSeq: int32(res.Seq),
+		NextDealerSeat: int32(res.NextDealerSeat), Patterns: append([]string(nil), res.Score.Patterns...),
+		RedCount: int32(res.Score.RedCount), Tier: res.Score.Tier,
+		Special: res.Score.Special, BaoType: res.Score.BaoType,
+		Round: int32(r.round), FinalRound: r.finalRound,
+		MatchTotalDeltas: intsToInt32(matchTotals), RoundId: r.roundID,
+		ProtocolVersion: daerapi.ProtocolVersion,
+	}
+	switch res.WinType {
+	case game.WinSelfDraw:
+		gr.WinType = "self_draw"
+	case game.WinDiscard:
+		gr.WinType = "discard"
+	}
+	for _, d := range res.Score.Deltas {
+		gr.Deltas = append(gr.Deltas, int32(d))
+	}
+	for _, d := range res.TotalDeltas {
+		gr.TotalDeltas = append(gr.TotalDeltas, int32(d))
+	}
+	for _, seat := range res.TingSeats {
+		gr.TingSeats = append(gr.TingSeats, int32(seat))
+	}
+	for _, seat := range res.BaoSeats {
+		gr.BaoSeats = append(gr.BaoSeats, int32(seat))
+	}
+	if res.Score.BottomCard.Valid() {
+		gr.BottomCard = protoconv.CardToProto(res.Score.BottomCard)
+	}
+	return gr
+}
+
+// snapshotProto 构建进房/重连的一次性全量快照。
+func (r *Room) snapshotProto(m *member) *daerapi.RoomSnapshot {
+	snapshot := &daerapi.RoomSnapshot{
+		Room:            r.roomStateProto(),
+		ProtocolVersion: daerapi.ProtocolVersion,
+	}
+	if r.engine != nil {
+		snapshot.HasGame = true
+		snapshot.Game = r.gameStateProto(r.engine.SnapshotFor(m.seat))
+		if r.engine.Phase() == game.PhaseFinished {
+			if res := r.engine.Result(); res != nil {
+				snapshot.HasResult = true
+				snapshot.Result = r.gameResultProto(res)
+			}
+		}
+	}
+	return snapshot
+}
+
+func intsToInt32(values []int) []int32 {
+	result := make([]int32, len(values))
+	for i, value := range values {
+		result[i] = int32(value)
+	}
+	return result
+}
+
+func accumulateDeltas(total, deltas []int) {
+	for seat, delta := range deltas {
+		if seat < len(total) {
+			total[seat] += delta
+		}
+	}
+}
