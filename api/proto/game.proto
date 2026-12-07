@@ -185,7 +185,7 @@ message GamePlayerState {
   string user_id = 2;    // 玩家唯一 ID。
   int32 hand_count = 3;  // 手牌张数；只给数量，不泄露牌面（不含 exposed_draws）。
   bool is_dealer = 5;    // 是否庄家。
-  bool has_entered = 6;  // 闲家是否已真正进牌；决定能否示众垅。
+  bool has_entered = 6;  // 是否已真正进牌；仅用于展示，垅的示众不受此限制。
   bool no_chi = 7;       // 本局是否发生过主动过张（放弃可吃）；仅表示状态，具体禁吃哪张由服务端判定。
   bool no_peng = 8;      // 已废弃：过张不再禁止碰，恒为 false。
   int32 zhao_count = 9;  // 招（明杠）次数，用于三招胡判定。
@@ -242,7 +242,8 @@ message ActionRecommendation {
 message GameState {
   string room_id = 1;    // 房间号。
   // 当前阶段：
-  //   declaring 发牌后的爆牌声明阶段（三家同时决定是否叫牌；无人可爆牌时跳过，直接 playing）
+  //   declaring 发牌后的开局声明阶段：三家同时决定是否爆牌，并在庄家首牌前示众所有起手垅；
+  //             无人可爆牌且无人持有起手垅时跳过，直接 playing
   //   playing   自由出牌阶段
   //   claiming  等待其他玩家响应（胡/碰/招/吃/过）
   //   finished  本局结束，等待结算/准备
@@ -266,14 +267,14 @@ message GameState {
   //   false -> 翻牌人已无响应或已过牌。
   bool draw_ack_required = 13;
   ClaimOptions claim_options = 14; // 仅当本座位有可选响应时存在。
-  repeated Card self_quad_cards = 15; // 当前可声明的招/垅牌面；不在自己回合时为空。
+  repeated Card self_quad_cards = 15; // 当前可声明的招/垅牌面；declaring 阶段为待示众的起手垅，playing 阶段仅本人回合有值。
   Card exposed_wall_card = 16; // 发牌后示众的底牌最后一张，用于红底/堂底归等结算。
   Card circle_card = 17;       // 本局圈牌，用于圈相关番型；无则为空。
   int32 result_seq = 18;       // 结算序号；每次结算/中间胡递增，可用于去重与排序。
   bool self_can_special_win = 19; // 自己当前是否可起手特殊胡（如黑开）。
   int64 action_deadline_at = 20;  // 房间无有效行动自动解散时间（Unix 秒）；0 表示暂无。
   ActionRecommendation recommendation = 21; // 当前接收者自己的行牌推荐；无建议时为空。
-  // 协议版本号，见 api.ProtocolVersion（当前为 3）。
+  // 协议版本号，见 api.ProtocolVersion（当前为 4）。
   // 客户端据此判断服务端协议能力，新增字段/语义变更时递增。
   int32 protocol_version = 22;
   // 全桌公共牌河/副露/翻牌；v3 起与 players 分离，只下发一次。
@@ -321,7 +322,7 @@ message GameResult {
   bool final_round = 23;  // 是否为本场最后一局（打满局数或提前结束）。
   repeated int32 match_total_deltas = 24; // 本场累计净得分（含本局），下标为座位号。
   string round_id = 25;   // 本局唯一 ID；可用于 game_history_get 查询详情。
-  // 协议版本号，见 api.ProtocolVersion（当前为 3）。
+  // 协议版本号，见 api.ProtocolVersion（当前为 4）。
   int32 protocol_version = 27;
   repeated int32 bao_seats = 28; // 本局爆牌（叫牌）的座位列表。
 }

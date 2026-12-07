@@ -58,11 +58,20 @@ func (e *Engine) SelfDrawWin(seat int) error {
 func (e *Engine) openingSpecial(seat int) (string, bool) {
 	p := e.players[seat]
 	if e.cfg.Enabled(SpecialBlackOpening) {
-		allBlack := len(p.Hand) > 0
+		// 手牌与已示众的起手垅都计入黑摆判定。
+		allBlack := len(p.Hand)+len(p.Melds) > 0
 		for _, card := range p.Hand {
 			if card.IsRed() {
 				allBlack = false
 				break
+			}
+		}
+		for _, meld := range p.Melds {
+			for _, card := range meld.Cards {
+				if card.IsRed() {
+					allBlack = false
+					break
+				}
 			}
 		}
 		if allBlack {
@@ -77,6 +86,12 @@ func (e *Engine) openingSpecial(seat int) (string, bool) {
 				quads++
 			case 3:
 				kans++
+			}
+		}
+		// 声明阶段已示众的垅同样计入三垅。
+		for _, meld := range p.Melds {
+			if meld.Kind == MeldLong {
+				quads++
 			}
 		}
 		if quads >= 3 || kans >= 4 {

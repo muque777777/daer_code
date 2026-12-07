@@ -19,12 +19,24 @@ func controlledEngine(cfg RuleConfig) *Engine {
 	return e
 }
 
-// closeDeclaring 让三家在发牌声明阶段全部放弃爆牌，推进到庄家行牌。
-// 若开局时无人可爆牌，引擎已自动跳过声明阶段，此时直接返回。
+// closeDeclaring 让三家示众全部起手垅并放弃爆牌，推进到庄家行牌。
+// 若开局既无人可爆牌也无人持垅，引擎已自动跳过声明阶段，此时直接返回。
 func closeDeclaring(t *testing.T, e *Engine) {
 	t.Helper()
 	if e.Phase() != PhaseDeclaring {
 		return
+	}
+	for _, p := range e.players {
+		cards := make([]Card, 0, len(p.dealtQuads))
+		for card := range p.dealtQuads {
+			cards = append(cards, card)
+		}
+		sortHand(cards)
+		for _, card := range cards {
+			if err := e.DeclareQuad(p.Seat, card); err != nil {
+				t.Fatalf("座位 %d 示众垅失败: %v", p.Seat, err)
+			}
+		}
 	}
 	for seat := 0; seat < 3; seat++ {
 		if err := e.Pass(seat); err != nil {
@@ -684,6 +696,53 @@ func TestSameRankChiExemptFromCompare(t *testing.T) {
 	}
 }
 
+func TestChiBlockedWhenSameFaceCannotCompare(t *testing.T) {
+	cases := []struct {
+		name  string
+		hand  []Card
+		allow bool
+	}{
+		{
+			name:  "同面牌无法成列时不能吃",
+			hand:  []Card{c(SuitLower, 1), c(SuitLower, 2), c(SuitLower, 3), c(SuitUpper, 9)},
+			allow: false,
+		},
+		{
+			name:  "同面牌能成列时仍可吃并必须比牌",
+			hand:  []Card{c(SuitLower, 1), c(SuitLower, 2), c(SuitLower, 3), c(SuitLower, 4), c(SuitLower, 5)},
+			allow: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := controlledEngine(DefaultRuleConfig())
+			d := c(SuitLower, 3)
+			e.Player(0).Hand = []Card{d}
+			e.Player(1).Hand = append([]Card(nil), tc.hand...)
+			e.Player(2).Hand = []Card{c(SuitUpper, 8)}
+			e.turn.wall = []Card{c(SuitUpper, 4)}
+			if err := e.Discard(0, d); err != nil {
+				t.Fatal(err)
+			}
+			pair := []Card{c(SuitLower, 1), c(SuitLower, 2)}
+			opts, ok := e.claim.pending[1]
+			idx := -1
+			if ok {
+				idx = matchChiOptionIndex(opts.ChiOptions, pair)
+			}
+			if got := idx >= 0; got != tc.allow {
+				t.Fatalf("吃法是否可用 = %v，期望 %v: %+v", got, tc.allow, opts)
+			}
+			if !tc.allow {
+				return
+			}
+			if len(opts.ChiCompareOptions[idx]) == 0 {
+				t.Fatal("可吃时必须提供比牌整列")
+			}
+		})
+	}
+}
+
 func TestPassChiOnlyLocksSameCard(t *testing.T) {
 	e := controlledEngine(DefaultRuleConfig())
 	d := c(SuitLower, 3)
@@ -734,22 +793,28 @@ func TestPassChiOnlyLocksSameCard(t *testing.T) {
 	}
 }
 
-func TestNonDealerMustEnterBeforeQuad(t *testing.T) {
-	e := controlledEngine(DefaultRuleConfig())
-	e.turn.current = 1
+func TestDeclaringQuadAllowedBeforeEntering(t *testing.T) {
+	// 开局声明阶段：闲家即使尚未进牌，也能在庄家首牌前示众起手垅，且不补牌。
+	e := NewEngine([]string{"u0", "u1", "u2"}, DefaultRuleConfig(), 0, 1)
+	e.turn.phase = PhaseDeclaring
+	e.turn.current = 0
+	e.turn.opening = true
+	e.declare.expiry = time.Now().Add(time.Hour)
+	e.turn.wall = []Card{c(SuitUpper, 4)}
 	e.Player(1).HasEntered = false
 	e.Player(1).Hand = repeat(c(SuitLower, 1), 4)
 	e.Player(1).dealtQuads = map[Card]bool{c(SuitLower, 1): true}
-	if err := e.DeclareQuad(1, c(SuitLower, 1)); err != ErrCannotClaim {
-		t.Fatalf("闲家未进牌 declare 错误 = %v", err)
-	}
-	e.Player(1).HasEntered = true
-	e.turn.wall = []Card{c(SuitUpper, 4)}
 	if err := e.DeclareQuad(1, c(SuitLower, 1)); err != nil {
-		t.Fatal(err)
+		t.Fatalf("声明阶段示众垅失败: %v", err)
 	}
 	if len(e.Player(1).Melds) != 1 || e.Player(1).Melds[0].Kind != MeldLong {
-		t.Fatal("进牌后应能示众垅")
+		t.Fatalf("应示众为垅: %+v", e.Player(1).Melds)
+	}
+	if len(e.turn.wall) != 1 {
+		t.Fatalf("声明阶段示众垅不应补牌，底牌 = %d", len(e.turn.wall))
+	}
+	if e.Phase() != PhaseDeclaring {
+		t.Fatalf("其他玩家尚未表态时不应结束声明阶段: %v", e.Phase())
 	}
 }
 
@@ -805,7 +870,7 @@ func TestPengAllowsDealtQuadDeclaration(t *testing.T) {
 func TestEightBlockSkipsDiscard(t *testing.T) {
 	e := controlledEngine(DefaultRuleConfig())
 	e.Player(0).Hand = repeat(c(SuitLower, 1), 4)
-	e.Player(0).dealtQuads = map[Card]bool{c(SuitLower, 1): true}
+	e.Player(0).dealtQuads = nil // 行牌中凑齐的四张按招处理
 	e.Player(0).QuadActionCount = 1
 	e.turn.wall = []Card{c(SuitUpper, 4), c(SuitUpper, 5)}
 	if err := e.DeclareQuad(0, c(SuitLower, 1)); err != nil {
@@ -816,6 +881,114 @@ func TestEightBlockSkipsDiscard(t *testing.T) {
 	}
 	if e.WallRemain() != 0 {
 		t.Fatalf("补牌与下家摸牌后底牌应为 0, 实际 %d", e.WallRemain())
+	}
+}
+
+// plainHand20 返回 20 张不含四张相同的普通手牌，用于声明阶段测试。
+func plainHand20() []Card {
+	var hand []Card
+	for _, rank := range []Rank{1, 3, 5, 7, 9} {
+		hand = append(hand, repeat(c(SuitLower, rank), 3)...)
+	}
+	hand = append(hand, repeat(c(SuitUpper, 1), 3)...)
+	return append(hand, c(SuitUpper, 3), c(SuitUpper, 3))
+}
+
+// declaringEngine 构造一个停在开局声明阶段的引擎，底牌足够庄家补摸。
+func declaringEngine() *Engine {
+	e := NewEngine([]string{"u0", "u1", "u2"}, DefaultRuleConfig(), 0, 1)
+	e.turn.phase = PhaseDeclaring
+	e.turn.current = 0
+	e.turn.opening = true
+	e.declare.expiry = time.Now().Add(time.Hour)
+	e.turn.wall = []Card{c(SuitUpper, 4), c(SuitUpper, 5)}
+	for _, p := range e.players {
+		p.Hand = plainHand20()
+		p.dealtQuads = map[Card]bool{}
+	}
+	return e
+}
+
+func TestStartDeclaringWhenOnlyDealtQuads(t *testing.T) {
+	// 无人可爆牌但有人持起手垅时，仍须进入声明阶段等待示众。
+	for seed := int64(1); seed <= 5000; seed++ {
+		e := NewEngine([]string{"u0", "u1", "u2"}, DefaultRuleConfig(), 0, seed)
+		if err := e.Start(); err != nil {
+			t.Fatalf("seed %d 开局失败: %v", seed, err)
+		}
+		if e.Phase() != PhaseDeclaring || e.anyCanDeclareBao() || !e.anyDealtQuads() {
+			continue
+		}
+		if e.DeclareExpiry().IsZero() {
+			t.Fatalf("seed %d 进入声明阶段后应有截止时间", seed)
+		}
+		closeDeclaring(t, e)
+		if e.Phase() != PhasePlaying || e.CurrentSeat() != e.dealer {
+			t.Fatalf("seed %d 声明结束后应轮到庄家: phase=%v current=%d", seed, e.Phase(), e.CurrentSeat())
+		}
+		return
+	}
+	t.Fatal("5000 个种子内未找到“仅起手垅”的开局")
+}
+
+func TestFinishDeclaringTwoLongsDrawBonus(t *testing.T) {
+	e := declaringEngine()
+	e.Player(1).Hand = append(repeat(c(SuitLower, 2), 4), repeat(c(SuitLower, 4), 4)...)
+	e.Player(1).Hand = append(e.Player(1).Hand, repeat(c(SuitLower, 6), 3)...)
+	e.Player(1).Hand = append(e.Player(1).Hand, repeat(c(SuitLower, 8), 3)...)
+	e.Player(1).Hand = append(e.Player(1).Hand, repeat(c(SuitUpper, 2), 3)...)
+	e.Player(1).Hand = append(e.Player(1).Hand, repeat(c(SuitUpper, 4), 3)...)
+	e.Player(1).dealtQuads = map[Card]bool{c(SuitLower, 2): true, c(SuitLower, 4): true}
+	bonus, dealerExtra := c(SuitUpper, 6), c(SuitUpper, 8)
+	e.turn.wall = []Card{bonus, dealerExtra}
+
+	e.finishDeclaring()
+
+	p1 := e.Player(1)
+	if len(p1.Melds) != 2 || p1.Melds[0].Kind != MeldLong || p1.Melds[1].Kind != MeldLong {
+		t.Fatalf("应示众两个垅: %+v", p1.Melds)
+	}
+	if len(p1.Hand) != 13 || countOf(p1.Hand, bonus) != 1 {
+		t.Fatalf("双垅应补摸 1 张进手牌: hand=%d bonus=%d", len(p1.Hand), countOf(p1.Hand, bonus))
+	}
+	if len(e.Player(0).Hand) != 21 || countOf(e.Player(0).Hand, dealerExtra) != 1 {
+		t.Fatalf("庄家未爆牌应补摸第 21 张: hand=%d", len(e.Player(0).Hand))
+	}
+	if e.WallRemain() != 0 {
+		t.Fatalf("双垅补牌与庄家补牌后底牌应为 0, 实际 %d", e.WallRemain())
+	}
+	found := false
+	for _, log := range e.ActionLogs() {
+		if log.Detail == "双拢补牌" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("缺少双拢补牌行牌记录")
+	}
+}
+
+func TestExpireDeclareRevealsRemainingLongs(t *testing.T) {
+	e := declaringEngine()
+	e.Player(2).Hand = append(repeat(c(SuitUpper, 9), 4), plainHand20()...)
+	e.Player(2).Hand = e.Player(2).Hand[:20]
+	e.Player(2).dealtQuads = map[Card]bool{c(SuitUpper, 9): true}
+	e.declare.expiry = time.Now().Add(-time.Second)
+
+	if !e.ExpireDeclare(time.Now()) {
+		t.Fatal("超时应触发声明阶段结束")
+	}
+	if e.Phase() != PhasePlaying {
+		t.Fatalf("声明超时后应进入行牌阶段: %v", e.Phase())
+	}
+	p2 := e.Player(2)
+	if len(p2.Melds) != 1 || p2.Melds[0].Kind != MeldLong || len(p2.dealtQuads) != 0 {
+		t.Fatalf("超时未示众的垅应自动亮出: melds=%+v dealt=%v", p2.Melds, p2.dealtQuads)
+	}
+	for _, p := range e.players {
+		if !p.DeclareResponded {
+			t.Fatalf("超时后座位 %d 应视为已表态", p.Seat)
+		}
 	}
 }
 

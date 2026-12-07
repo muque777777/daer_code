@@ -66,7 +66,7 @@ type HealthResponse struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	Status  string                 `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`   // 固定为 "ok"；不是 "ok" 时前端应提示服务异常。
 	Service string                 `protobuf:"bytes,2,opt,name=service,proto3" json:"service,omitempty"` // 服务标识，固定为 "daer_code"。
-	// 协议版本号，见 api.ProtocolVersion（当前为 3）。
+	// 协议版本号，见 api.ProtocolVersion（当前为 4）。
 	// 客户端可据此判断后端能力，与前端支持的协议版本不一致时应提示升级。
 	ProtocolVersion int32 `protobuf:"varint,3,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
 	unknownFields   protoimpl.UnknownFields

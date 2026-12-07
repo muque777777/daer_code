@@ -102,7 +102,25 @@ var migrations = []migration{
 			ON daer_group_codes (group_id) WHERE group_id <> ''`,
 	}},
 	shopItemIdempotencyMigration,
+	userSchemaMigration,
+	paymentOrderIdempotencyMigration,
+	roundActionsBlobMigration,
+	roundActionsDropLegacyMigration,
+	adminMetricsMigration,
+	adminQueryIndexMigration,
 }
+
+// roundActionsBlobMigration 把整局动作从 daer_round_actions 的多行合并为 daer_rounds 上的一条压缩 blob。
+var roundActionsBlobMigration = migration{version: 8, statements: []string{
+	`ALTER TABLE daer_rounds ADD COLUMN IF NOT EXISTS actions_blob BYTEA NOT NULL DEFAULT ''`,
+	`ALTER TABLE daer_rounds ADD COLUMN IF NOT EXISTS actions_codec TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE daer_rounds ADD COLUMN IF NOT EXISTS actions_count INTEGER NOT NULL DEFAULT 0`,
+}}
+
+// roundActionsDropLegacyMigration 直接删除旧的逐行动作表，历史动作数据不再保留。
+var roundActionsDropLegacyMigration = migration{version: 9, statements: []string{
+	`DROP TABLE IF EXISTS daer_round_actions`,
+}}
 
 // schemaMigrationLockKey 是执行迁移时使用的 PostgreSQL advisory lock key。
 const schemaMigrationLockKey int64 = 77700101
@@ -169,42 +187,42 @@ func appliedMigrationVersions(ctx context.Context, tx *sql.Tx) (map[int]bool, er
 // RoundRecord 是一局牌的整体结算。局：从发牌到胡牌或黄牌结束的一次完整行牌。
 // RoundNo 为本场内的局序号，RoundsTotal 为本场设定的局数。
 type RoundRecord struct {
-	RoundID       string
-	RoomID        string
-	CompetitionID string
-	GameMode      string
-	RoundNo       int
-	RoundsTotal   int
-	DealerSeat    int
-	Reason        string
-	WinnerSeat    int
-	DiscarderSeat int
-	HuShu         int
-	Special       string
-	BaoType       string
-	FinalRound    bool
-	StartedAt     time.Time
-	FinishedAt    time.Time
+	RoundID       string    `json:"round_id"`
+	RoomID        string    `json:"room_id"`
+	CompetitionID string    `json:"competition_id"`
+	GameMode      string    `json:"game_mode"`
+	RoundNo       int       `json:"round_no"`
+	RoundsTotal   int       `json:"rounds_total"`
+	DealerSeat    int       `json:"dealer_seat"`
+	Reason        string    `json:"reason"`
+	WinnerSeat    int       `json:"winner_seat"`
+	DiscarderSeat int       `json:"discarder_seat"`
+	HuShu         int       `json:"hu_shu"`
+	Special       string    `json:"special"`
+	BaoType       string    `json:"bao_type"`
+	FinalRound    bool      `json:"final_round"`
+	StartedAt     time.Time `json:"started_at"`
+	FinishedAt    time.Time `json:"finished_at"`
 }
 
 // RoundPlayer 是一局牌中单个玩家的得分；MatchTotal 为截至本局的场累计净得分。
 type RoundPlayer struct {
-	Seat       int
-	UserID     string
-	Nickname   string
-	Delta      int
-	MatchTotal int
-	IsWinner   bool
+	Seat       int    `json:"seat"`
+	UserID     string `json:"user_id"`
+	Nickname   string `json:"nickname"`
+	Delta      int    `json:"delta"`
+	MatchTotal int    `json:"match_total"`
+	IsWinner   bool   `json:"is_winner"`
 }
 
 // RoundAction 是一条行牌记录，CardsJSON 为 [{"suit":1,"rank":2}] 形式的 JSON 文本。
 type RoundAction struct {
-	Seq        int
-	Type       string
-	Seat       int
-	SourceSeat int
-	CardsJSON  string
-	Detail     string
+	Seq        int    `json:"seq"`
+	Type       string `json:"type"`
+	Seat       int    `json:"seat"`
+	SourceSeat int    `json:"source_seat"`
+	CardsJSON  string `json:"cards"`
+	Detail     string `json:"detail"`
 }
 
 // RoundSummary 是历史列表中的一局摘要；RoundNo/RoundsTotal 描述该局在所属场内的进度。
@@ -253,6 +271,10 @@ func (s *Store) SaveRound(ctx context.Context, rec RoundRecord, players []RoundP
 	if rec.RoundID == "" {
 		return errors.New("empty round id")
 	}
+	blob, actionCount, err := EncodeActions(actions)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -261,12 +283,13 @@ func (s *Store) SaveRound(ctx context.Context, rec RoundRecord, players []RoundP
 
 	result, err := tx.ExecContext(ctx, `INSERT INTO daer_rounds (
 		round_id, room_id, competition_id, game_mode, round_no, rounds_total, dealer_seat, reason,
-		winner_seat, discarder_seat, hu_shu, special, bao_type, final_round, started_at, finished_at
-	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+		winner_seat, discarder_seat, hu_shu, special, bao_type, final_round, started_at, finished_at,
+		actions_blob, actions_codec, actions_count
+	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
 	ON CONFLICT (round_id) DO NOTHING`,
 		rec.RoundID, rec.RoomID, rec.CompetitionID, rec.GameMode, rec.RoundNo, rec.RoundsTotal, rec.DealerSeat, rec.Reason,
 		rec.WinnerSeat, rec.DiscarderSeat, rec.HuShu, rec.Special, rec.BaoType, rec.FinalRound,
-		rec.StartedAt, rec.FinishedAt)
+		rec.StartedAt, rec.FinishedAt, blob, roundActionCodecName, actionCount)
 	if err != nil {
 		return err
 	}
@@ -277,9 +300,6 @@ func (s *Store) SaveRound(ctx context.Context, rec RoundRecord, players []RoundP
 	}
 
 	if err = insertRoundPlayers(ctx, tx, rec.RoundID, players); err != nil {
-		return err
-	}
-	if err = insertRoundActions(ctx, tx, rec.RoundID, actions); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -304,36 +324,6 @@ func insertRoundPlayers(ctx context.Context, tx *sql.Tx, roundID string, players
 		query := `INSERT INTO daer_round_players (
 			round_id, seat, user_id, nickname, delta, match_total, is_winner
 		) VALUES ` + strings.Join(values, ",") + ` ON CONFLICT (round_id, seat) DO NOTHING`
-		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// insertRoundActions 按批次写入行牌记录。
-func insertRoundActions(ctx context.Context, tx *sql.Tx, roundID string, actions []RoundAction) error {
-	for start := 0; start < len(actions); start += historyInsertBatchSize {
-		end := start + historyInsertBatchSize
-		if end > len(actions) {
-			end = len(actions)
-		}
-		batch := actions[start:end]
-		values := make([]string, 0, len(batch))
-		args := make([]interface{}, 0, len(batch)*7)
-		for i, a := range batch {
-			base := i * 7
-			values = append(values, fmt.Sprintf("($%d,$%d,$%d,$%d,$%d,$%d,$%d)",
-				base+1, base+2, base+3, base+4, base+5, base+6, base+7))
-			cards := a.CardsJSON
-			if strings.TrimSpace(cards) == "" {
-				cards = "[]"
-			}
-			args = append(args, roundID, a.Seq, a.Type, a.Seat, a.SourceSeat, cards, a.Detail)
-		}
-		query := `INSERT INTO daer_round_actions (
-			round_id, seq, action_type, seat, source_seat, cards, detail
-		) VALUES ` + strings.Join(values, ",") + ` ON CONFLICT (round_id, seq) DO NOTHING`
 		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 			return err
 		}
@@ -468,23 +458,17 @@ func (s *Store) roundPlayers(ctx context.Context, roundID string) ([]RoundPlayer
 	return players, rows.Err()
 }
 
+// roundActions 读取整局压缩 blob。
 func (s *Store) roundActions(ctx context.Context, roundID string) ([]RoundAction, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT seq, action_type, seat, source_seat, cards, detail
-		FROM daer_round_actions WHERE round_id = $1 ORDER BY seq`, roundID)
+	var blob []byte
+	err := s.db.QueryRowContext(ctx, `SELECT actions_blob FROM daer_rounds WHERE round_id = $1`, roundID).Scan(&blob)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	var actions []RoundAction
-	for rows.Next() {
-		var a RoundAction
-		if err = rows.Scan(&a.Seq, &a.Type, &a.Seat, &a.SourceSeat, &a.CardsJSON, &a.Detail); err != nil {
-			return nil, err
-		}
-		actions = append(actions, a)
-	}
-	return actions, rows.Err()
+	return DecodeActions(blob)
 }
 
 func encodeCursor(finishedAt time.Time, roundID string) string {

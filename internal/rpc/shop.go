@@ -2,233 +2,234 @@ package rpc
 
 import (
 	"context"
-	"database/sql"
-
-	"github.com/heroiclabs/nakama-common/runtime"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"time"
 
 	daerapi "github.com/muque777777/daer_code/api"
 	"github.com/muque777777/daer_code/internal/apperr"
-	"github.com/muque777777/daer_code/internal/codec"
 	"github.com/muque777777/daer_code/pkg/database"
 )
 
-// getWallet 查询当前用户钻石余额与最近流水。
-func (h *Handlers) getWallet(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
-	userID, err := callerID(ctx)
+func (s *Server) handleWallet(ctx context.Context, userID string, body []byte) (protoMessage, error) {
+	var req daerapi.GetWalletRequest
+	if err := decode(body, &req); err != nil {
+		return nil, err
+	}
+	wallet, err := s.store.GetWallet(ctx, userID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	req := &daerapi.GetWalletRequest{}
-	if err = codec.Decode(payload, req); err != nil {
-		return "", apperr.Errorf(apperr.CodeInvalidArgument, "%v", err)
-	}
-
-	wallet, ledger, err := h.shop.Wallet(ctx, userID)
+	ledger, err := s.store.RecentLedger(ctx, userID, 20)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-
-	resp := &daerapi.GetWalletResponse{
-		Wallet: &daerapi.DiamondWallet{
-			Diamonds:       wallet.Diamonds,
-			TotalRecharged: wallet.TotalRecharged,
-		},
-	}
+	resp := &daerapi.GetWalletResponse{Wallet: &daerapi.DiamondWallet{
+		Diamonds: wallet.Diamonds, TotalRecharged: wallet.TotalRecharged,
+	}}
 	for _, entry := range ledger {
 		resp.RecentLedger = append(resp.RecentLedger, &daerapi.DiamondLedgerEntry{
-			LedgerId:     entry.LedgerID,
-			Delta:        entry.Delta,
-			BalanceAfter: entry.BalanceAfter,
-			Reason:       entry.Reason,
-			RefId:        entry.RefID,
-			CreatedAt:    entry.CreatedAt.Unix(),
+			LedgerId: entry.LedgerID, Delta: entry.Delta, BalanceAfter: entry.BalanceAfter,
+			Reason: entry.Reason, RefId: entry.RefID, CreatedAt: entry.CreatedAt.Unix(),
 		})
 	}
-	return codec.Encode(resp)
+	return resp, nil
 }
 
-// listProducts 查询上架商品。
-func (h *Handlers) listProducts(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
-	if _, err := callerID(ctx); err != nil {
-		return "", err
+func (s *Server) handleShopProducts(ctx context.Context, userID string, body []byte) (protoMessage, error) {
+	var req daerapi.ListShopProductsRequest
+	if err := decode(body, &req); err != nil {
+		return nil, err
 	}
-	req := &daerapi.ListShopProductsRequest{}
-	if err := codec.Decode(payload, req); err != nil {
-		return "", apperr.Errorf(apperr.CodeInvalidArgument, "%v", err)
-	}
-
-	products, err := h.shop.ListProducts(ctx, req.GetKind())
+	items, err := s.store.ListShopProducts(ctx, req.GetKind())
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-
 	resp := &daerapi.ListShopProductsResponse{}
-	for _, p := range products {
+	for _, item := range items {
 		resp.Products = append(resp.Products, &daerapi.ShopProduct{
-			ProductId:     p.ProductID,
-			Kind:          p.Kind,
-			Name:          p.Name,
-			Description:   p.Description,
-			Diamonds:      p.Diamonds,
-			BonusDiamonds: p.BonusDiamonds,
-			PriceFen:      p.PriceFen,
-			IconUrl:       p.IconURL,
-			SortOrder:     p.SortOrder,
+			ProductId: item.ProductID, Kind: item.Kind, Name: item.Name,
+			Description: item.Description, Diamonds: item.Diamonds,
+			BonusDiamonds: item.BonusDiamonds, PriceFen: item.PriceFen,
+			IconUrl: item.IconURL, SortOrder: item.SortOrder,
 		})
 	}
-	return codec.Encode(resp)
+	return resp, nil
 }
 
-// createRecharge 创建充值订单并返回小程序支付参数。
-func (h *Handlers) createRecharge(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
-	userID, err := callerID(ctx)
+func (s *Server) handleInventory(ctx context.Context, userID string, body []byte) (protoMessage, error) {
+	var req daerapi.ListInventoryRequest
+	if err := decode(body, &req); err != nil {
+		return nil, err
+	}
+	items, err := s.store.ListInventory(ctx, userID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	req := &daerapi.CreateRechargeOrderRequest{}
-	if err = codec.Decode(payload, req); err != nil {
-		return "", apperr.Errorf(apperr.CodeInvalidArgument, "%v", err)
-	}
-
-	result, err := h.shop.CreateRecharge(ctx, userID, req.GetProductId())
-	if err != nil {
-		return "", err
-	}
-
-	resp := &daerapi.CreateRechargeOrderResponse{
-		OrderId:       result.OrderID,
-		Status:        result.Status,
-		Diamonds:      result.Diamonds,
-		BonusDiamonds: result.BonusDiamonds,
-		AmountFen:     result.AmountFen,
-		Mock:          result.Mock,
-	}
-	if result.PayParams != nil {
-		resp.PayParams = &daerapi.PayParams{
-			TimeStamp: result.PayParams.TimeStamp,
-			NonceStr:  result.PayParams.NonceStr,
-			Package:   result.PayParams.Package,
-			SignType:  result.PayParams.SignType,
-			PaySign:   result.PayParams.PaySign,
-		}
-	}
-	return codec.Encode(resp)
-}
-
-// getRecharge 查询单笔充值订单。
-func (h *Handlers) getRecharge(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
-	userID, err := callerID(ctx)
-	if err != nil {
-		return "", err
-	}
-	req := &daerapi.GetRechargeOrderRequest{}
-	if err = codec.Decode(payload, req); err != nil {
-		return "", apperr.Errorf(apperr.CodeInvalidArgument, "%v", err)
-	}
-
-	order, err := h.shop.GetRecharge(ctx, userID, req.GetOrderId())
-	if err != nil {
-		return "", err
-	}
-	return codec.Encode(&daerapi.GetRechargeOrderResponse{Order: rechargeOrderProto(order)})
-}
-
-// listRecharges 分页查询充值订单。
-func (h *Handlers) listRecharges(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
-	userID, err := callerID(ctx)
-	if err != nil {
-		return "", err
-	}
-	req := &daerapi.ListRechargeOrdersRequest{}
-	if err = codec.Decode(payload, req); err != nil {
-		return "", apperr.Errorf(apperr.CodeInvalidArgument, "%v", err)
-	}
-
-	orders, next, err := h.shop.ListRecharges(ctx, userID, int(req.GetLimit()), req.GetCursor())
-	if err != nil {
-		return "", err
-	}
-
-	resp := &daerapi.ListRechargeOrdersResponse{NextCursor: next}
-	for i := range orders {
-		resp.Orders = append(resp.Orders, rechargeOrderProto(&orders[i]))
-	}
-	return codec.Encode(resp)
-}
-
-func rechargeOrderProto(o *database.PaymentOrder) *daerapi.RechargeOrder {
-	if o == nil {
-		return nil
-	}
-	var paidAt int64
-	if !o.PaidAt.IsZero() {
-		paidAt = o.PaidAt.Unix()
-	}
-	return &daerapi.RechargeOrder{
-		OrderId:       o.OutTradeNo,
-		ProductId:     o.ProductID,
-		ProductName:   o.ProductName,
-		Status:        o.Status,
-		Diamonds:      o.Diamonds,
-		BonusDiamonds: o.BonusDiamonds,
-		AmountFen:     o.AmountFen,
-		CreatedAt:     o.CreatedAt.Unix(),
-		PaidAt:        paidAt,
-	}
-}
-
-// listInventory 查询当前用户的道具背包。
-func (h *Handlers) listInventory(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
-	userID, err := callerID(ctx)
-	if err != nil {
-		return "", err
-	}
-	req := &daerapi.ListInventoryRequest{}
-	if err = codec.Decode(payload, req); err != nil {
-		return "", apperr.Errorf(apperr.CodeInvalidArgument, "%v", err)
-	}
-
-	items, err := h.shop.ListInventory(ctx, userID)
-	if err != nil {
-		return "", err
-	}
-
 	resp := &daerapi.ListInventoryResponse{}
 	for _, item := range items {
 		resp.Items = append(resp.Items, &daerapi.InventoryItem{
-			ProductId:   item.ProductID,
-			Name:        item.Name,
-			Description: item.Description,
-			IconUrl:     item.IconURL,
-			Quantity:    item.Quantity,
+			ProductId: item.ProductID, Name: item.Name, Description: item.Description,
+			IconUrl: item.IconURL, Quantity: item.Quantity,
 		})
 	}
-	return codec.Encode(resp)
+	return resp, nil
 }
 
-// purchaseItem 使用钻石购买道具。
-func (h *Handlers) purchaseItem(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
-	userID, err := callerID(ctx)
-	if err != nil {
-		return "", err
+func (s *Server) handlePurchaseItem(ctx context.Context, userID string, body []byte) (protoMessage, error) {
+	var req daerapi.PurchaseItemRequest
+	if err := decode(body, &req); err != nil {
+		return nil, err
 	}
-	req := &daerapi.PurchaseItemRequest{}
-	if err = codec.Decode(payload, req); err != nil {
-		return "", apperr.Errorf(apperr.CodeInvalidArgument, "%v", err)
+	if req.GetProductId() == "" {
+		return nil, apperr.New(apperr.CodeInvalidArgument, "product_id is required")
+	}
+	quantity := req.GetQuantity()
+	if quantity <= 0 {
+		quantity = 1
+	}
+	if quantity > 99 {
+		return nil, apperr.New(apperr.CodeInvalidArgument, "quantity must be 1-99")
+	}
+	clientOrderID := req.GetClientOrderId()
+	if clientOrderID == "" {
+		clientOrderID = newOrderID("P")
+	}
+	purchase, _, err := s.store.PurchaseItem(ctx, userID, newOrderID("P"), clientOrderID, req.GetProductId(), quantity)
+	if err != nil {
+		return nil, shopError(err)
+	}
+	return &daerapi.PurchaseItemResponse{
+		OrderId: purchase.OrderID, ProductId: purchase.ProductID, ProductName: purchase.ProductName,
+		Quantity: purchase.Quantity, UnitDiamonds: purchase.UnitDiamonds,
+		TotalDiamonds: purchase.TotalDiamonds, BalanceAfter: purchase.BalanceAfter,
+	}, nil
+}
+
+func (s *Server) handleRechargeCreate(ctx context.Context, userID string, body []byte) (protoMessage, error) {
+	var req daerapi.CreateRechargeOrderRequest
+	if err := decode(body, &req); err != nil {
+		return nil, err
+	}
+	if req.GetProductId() == "" {
+		return nil, apperr.New(apperr.CodeInvalidArgument, "product_id is required")
+	}
+	clientOrderID := req.GetClientOrderId()
+	if len(clientOrderID) > 64 {
+		return nil, apperr.New(apperr.CodeInvalidArgument, "client_order_id must be at most 64 bytes")
+	}
+	// 幂等：相同客户端键的重复提交直接返回首次订单，不会重复入账。
+	if clientOrderID != "" {
+		if existing, err := s.store.PaymentOrderByClientID(ctx, userID, clientOrderID); err == nil {
+			return &daerapi.CreateRechargeOrderResponse{
+				OrderId: existing.OutTradeNo, Status: existing.Status, Diamonds: existing.Diamonds,
+				BonusDiamonds: existing.BonusDiamonds, AmountFen: existing.AmountFen, Mock: true,
+			}, nil
+		} else if !errors.Is(err, database.ErrOrderNotFound) {
+			return nil, err
+		}
+	}
+	product, err := s.store.GetShopProduct(ctx, req.GetProductId())
+	if err != nil {
+		return nil, shopError(err)
+	}
+	if product.Kind != "recharge" || product.PriceFen <= 0 {
+		return nil, apperr.New(apperr.CodeInvalidArgument, "product is not a recharge product")
+	}
+	if !s.payMock {
+		return nil, apperr.New(apperr.CodePaymentConfigMissing,
+			"wechat pay is not configured; set WECHAT_PAY_MOCK=1 for local testing")
 	}
 
-	result, err := h.shop.PurchaseItem(ctx, userID, req.GetProductId(), req.GetQuantity(), req.GetClientOrderId())
-	if err != nil {
-		return "", err
+	orderID := newOrderID("D")
+	order := database.PaymentOrder{
+		OutTradeNo: orderID, UserID: userID, ProductID: product.ProductID,
+		ProductName: product.Name, Diamonds: product.Diamonds,
+		BonusDiamonds: product.BonusDiamonds, AmountFen: product.PriceFen,
+		ClientOrderID: clientOrderID,
 	}
+	if err = s.store.CreatePaymentOrder(ctx, order); err != nil {
+		return nil, err
+	}
+	status, _, err := s.store.SettlePaymentOrder(ctx, orderID, "mock-"+orderID, product.PriceFen)
+	if err != nil {
+		return nil, shopError(err)
+	}
+	return &daerapi.CreateRechargeOrderResponse{
+		OrderId: orderID, Status: status, Diamonds: product.Diamonds,
+		BonusDiamonds: product.BonusDiamonds, AmountFen: product.PriceFen, Mock: true,
+	}, nil
+}
 
-	return codec.Encode(&daerapi.PurchaseItemResponse{
-		OrderId:       result.OrderID,
-		ProductId:     result.ProductID,
-		ProductName:   result.ProductName,
-		Quantity:      result.Quantity,
-		UnitDiamonds:  result.UnitDiamonds,
-		TotalDiamonds: result.TotalDiamonds,
-		BalanceAfter:  result.BalanceAfter,
-	})
+func (s *Server) handleRechargeGet(ctx context.Context, userID string, body []byte) (protoMessage, error) {
+	var req daerapi.GetRechargeOrderRequest
+	if err := decode(body, &req); err != nil {
+		return nil, err
+	}
+	if req.GetOrderId() == "" {
+		return nil, apperr.New(apperr.CodeInvalidArgument, "order_id is required")
+	}
+	order, err := s.store.GetPaymentOrder(ctx, req.GetOrderId(), userID)
+	if err != nil {
+		return nil, shopError(err)
+	}
+	return &daerapi.GetRechargeOrderResponse{Order: rechargeOrderProto(*order)}, nil
+}
+
+func (s *Server) handleRechargeList(ctx context.Context, userID string, body []byte) (protoMessage, error) {
+	var req daerapi.ListRechargeOrdersRequest
+	if err := decode(body, &req); err != nil {
+		return nil, err
+	}
+	orders, next, err := s.store.ListPaymentOrders(ctx, userID, int(req.GetLimit()), req.GetCursor())
+	if err != nil {
+		if errors.Is(err, database.ErrInvalidCursor) {
+			return nil, apperr.New(apperr.CodeInvalidArgument, "invalid cursor")
+		}
+		return nil, err
+	}
+	resp := &daerapi.ListRechargeOrdersResponse{NextCursor: next}
+	for _, order := range orders {
+		resp.Orders = append(resp.Orders, rechargeOrderProto(order))
+	}
+	return resp, nil
+}
+
+func rechargeOrderProto(order database.PaymentOrder) *daerapi.RechargeOrder {
+	out := &daerapi.RechargeOrder{
+		OrderId: order.OutTradeNo, ProductId: order.ProductID, ProductName: order.ProductName,
+		Status: order.Status, Diamonds: order.Diamonds, BonusDiamonds: order.BonusDiamonds,
+		AmountFen: order.AmountFen, CreatedAt: order.CreatedAt.Unix(),
+	}
+	if !order.PaidAt.IsZero() {
+		out.PaidAt = order.PaidAt.Unix()
+	}
+	return out
+}
+
+func shopError(err error) error {
+	switch {
+	case errors.Is(err, database.ErrShopNotFound):
+		return apperr.New(apperr.CodeShopProductNotFound, "shop product not found")
+	case errors.Is(err, database.ErrOrderNotFound):
+		return apperr.New(apperr.CodeShopOrderNotFound, "recharge order not found")
+	case errors.Is(err, database.ErrOrderState):
+		return apperr.New(apperr.CodePaymentOrderState, "order state does not allow this action")
+	case errors.Is(err, database.ErrAmountMismatch):
+		return apperr.New(apperr.CodePaymentUnavailable, "payment amount mismatch")
+	case errors.Is(err, database.ErrInsufficientDiamonds):
+		return apperr.New(apperr.CodeShopInsufficientDiamonds, "insufficient diamonds")
+	default:
+		return err
+	}
+}
+
+func newOrderID(prefix string) string {
+	var suffix [6]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return fmt.Sprintf("%s%d", prefix, time.Now().UnixNano())
+	}
+	return prefix + time.Now().Format("20060102150405") + hex.EncodeToString(suffix[:])
 }

@@ -529,8 +529,10 @@ func (x *PayParams) GetPaySign() string {
 
 // CreateRechargeOrderRequest 创建充值订单。
 type CreateRechargeOrderRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ProductId     string                 `protobuf:"bytes,1,opt,name=product_id,json=productId,proto3" json:"product_id,omitempty"` // 必填，充值档位 ID。
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	ProductId string                 `protobuf:"bytes,1,opt,name=product_id,json=productId,proto3" json:"product_id,omitempty"` // 必填，充值档位 ID。
+	// 可选。客户端幂等键，最长 64 字节；相同键重复提交返回首次订单，不会重复入账。
+	ClientOrderId string `protobuf:"bytes,2,opt,name=client_order_id,json=clientOrderId,proto3" json:"client_order_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -568,6 +570,13 @@ func (*CreateRechargeOrderRequest) Descriptor() ([]byte, []int) {
 func (x *CreateRechargeOrderRequest) GetProductId() string {
 	if x != nil {
 		return x.ProductId
+	}
+	return ""
+}
+
+func (x *CreateRechargeOrderRequest) GetClientOrderId() string {
+	if x != nil {
+		return x.ClientOrderId
 	}
 	return ""
 }
@@ -1326,10 +1335,11 @@ const file_api_proto_shop_proto_rawDesc = "" +
 	"\tnonce_str\x18\x02 \x01(\tR\bnonceStr\x12\x18\n" +
 	"\apackage\x18\x03 \x01(\tR\apackage\x12\x1b\n" +
 	"\tsign_type\x18\x04 \x01(\tR\bsignType\x12\x19\n" +
-	"\bpay_sign\x18\x05 \x01(\tR\apaySign\";\n" +
+	"\bpay_sign\x18\x05 \x01(\tR\apaySign\"c\n" +
 	"\x1aCreateRechargeOrderRequest\x12\x1d\n" +
 	"\n" +
-	"product_id\x18\x01 \x01(\tR\tproductId\"\xfa\x01\n" +
+	"product_id\x18\x01 \x01(\tR\tproductId\x12&\n" +
+	"\x0fclient_order_id\x18\x02 \x01(\tR\rclientOrderId\"\xfa\x01\n" +
 	"\x1bCreateRechargeOrderResponse\x12\x19\n" +
 	"\border_id\x18\x01 \x01(\tR\aorderId\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12\x1a\n" +

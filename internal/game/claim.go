@@ -105,6 +105,11 @@ func chiOptionsForClaim(p *PlayerState, hand []Card, d Card, total, baseConsumed
 	keptPairs := make([][2]Card, 0, len(pairs))
 	keptCompares := make([][][3]Card, 0, len(pairs))
 	for i, pair := range pairs {
+		// 合江严格口径：相连列吃进后，若手中仍留有与舍牌同面的牌却无法成列比出，
+		// 则该吃法不成立。同点吃（大大小/小小大）免比，不受此限制。
+		if len(compares[i]) == 0 && isRun([]Card{pair[0], pair[1], d}) && sameFaceRemains(hand, pair, d) {
+			continue
+		}
 		consumed := baseConsumed
 		addedMelds := 1
 		if len(compares[i]) > 0 {
@@ -397,6 +402,8 @@ func (e *Engine) Abandon(seat int) bool {
 	}
 	switch e.turn.phase {
 	case PhaseDeclaring:
+		// 掉线玩家未示众的起手垅由系统自动亮出，避免其他玩家等到超时。
+		e.revealRemainingLongs(e.players[seat])
 		return e.DeclineBao(seat) == nil
 	case PhasePlaying:
 		if !e.turn.awaiting || e.turn.current != seat {

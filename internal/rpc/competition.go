@@ -2,203 +2,244 @@ package rpc
 
 import (
 	"context"
-	"database/sql"
+	"crypto/rand"
+	"errors"
+	"math/big"
+	"strconv"
 	"time"
-
-	"github.com/heroiclabs/nakama-common/runtime"
 
 	daerapi "github.com/muque777777/daer_code/api"
 	"github.com/muque777777/daer_code/internal/apperr"
-	"github.com/muque777777/daer_code/internal/codec"
-	"github.com/muque777777/daer_code/internal/protoconv"
-	"github.com/muque777777/daer_code/internal/service"
+	"github.com/muque777777/daer_code/pkg/database"
 )
 
-// createCompetition 创建比赛，拥有者自动成为成员。
-func (h *Handlers) createCompetition(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
-	userID, err := callerID(ctx)
+const competitionWindow = 30 * 24 * time.Hour
+
+func (s *Server) handleCompetitionList(ctx context.Context, userID string, body []byte) (protoMessage, error) {
+	var req daerapi.ListCompetitionsRequest
+	if err := decode(body, &req); err != nil {
+		return nil, err
+	}
+	items, err := s.store.ListCompetitions(ctx, userID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	req := &daerapi.CreateCompetitionRequest{}
-	if err = codec.Decode(payload, req); err != nil {
-		return "", apperr.Errorf(apperr.CodeInvalidArgument, "%v", err)
+	resp := &daerapi.ListCompetitionsResponse{}
+	for _, item := range items {
+		resp.Competitions = append(resp.Competitions, competitionSummaryProto(item))
 	}
-	comp, err := h.competitions.Create(ctx, userID)
-	if err != nil {
-		return "", err
-	}
-	return codec.Encode(&daerapi.CreateCompetitionResponse{
-		Competition: &daerapi.CompetitionSummary{
-			CompetitionId: comp.CompetitionID,
-			OwnerId:       comp.OwnerID,
-			CreatedAt:     comp.CreatedAt.Unix(),
-			MyRole:        "owner",
-			MemberCount:   1,
-		},
-	})
+	return resp, nil
 }
 
-// endCompetition 由拥有者结束比赛。
-func (h *Handlers) endCompetition(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
-	userID, err := callerID(ctx)
+func (s *Server) handleCompetitionCreate(ctx context.Context, userID string, body []byte) (protoMessage, error) {
+	var req daerapi.CreateCompetitionRequest
+	if err := decode(body, &req); err != nil {
+		return nil, err
+	}
+	nickname, err := s.nicknameOf(ctx, userID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	req := &daerapi.EndCompetitionRequest{}
-	if err = codec.Decode(payload, req); err != nil {
-		return "", apperr.Errorf(apperr.CodeInvalidArgument, "%v", err)
+	var summary database.CompetitionSummary
+	created := false
+	for attempt := 0; attempt < 12; attempt++ {
+		id, err := newCompetitionID()
+		if err != nil {
+			return nil, err
+		}
+		summary, err = s.store.CreateCompetition(ctx, id, userID, nickname)
+		if errors.Is(err, database.ErrCompetitionState) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		created = true
+		break
 	}
-	if err = h.competitions.End(ctx, userID, req.GetCompetitionId()); err != nil {
-		return "", err
+	if !created {
+		return nil, apperr.New(apperr.CodeInternal, "failed to allocate competition id")
 	}
-	return codec.Encode(&daerapi.EndCompetitionResponse{
-		Ended:         true,
-		CompetitionId: req.GetCompetitionId(),
-	})
+	return &daerapi.CreateCompetitionResponse{Competition: competitionSummaryProto(summary)}, nil
 }
 
-// applyCompetition 提交加入比赛申请。
-func (h *Handlers) applyCompetition(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
-	userID, err := callerID(ctx)
+func (s *Server) handleCompetitionApply(ctx context.Context, userID string, body []byte) (protoMessage, error) {
+	var req daerapi.ApplyCompetitionRequest
+	if err := decode(body, &req); err != nil {
+		return nil, err
+	}
+	status, err := s.store.ApplyCompetition(ctx, req.GetCompetitionId(), userID)
 	if err != nil {
-		return "", err
+		return nil, competitionError(err)
 	}
-	req := &daerapi.ApplyCompetitionRequest{}
-	if err = codec.Decode(payload, req); err != nil {
-		return "", apperr.Errorf(apperr.CodeInvalidArgument, "%v", err)
-	}
-	status, err := h.competitions.Apply(ctx, userID, req.GetCompetitionId())
-	if err != nil {
-		return "", err
-	}
-	return codec.Encode(&daerapi.ApplyCompetitionResponse{Status: status})
+	return &daerapi.ApplyCompetitionResponse{Status: status}, nil
 }
 
-// reviewCompetition 拥有者同意或拒绝申请。
-func (h *Handlers) reviewCompetition(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
-	userID, err := callerID(ctx)
+func (s *Server) handleCompetitionReview(ctx context.Context, userID string, body []byte) (protoMessage, error) {
+	var req daerapi.ReviewCompetitionRequest
+	if err := decode(body, &req); err != nil {
+		return nil, err
+	}
+	status, err := s.store.ReviewCompetition(ctx, req.GetCompetitionId(), userID, req.GetUserId(), req.GetApprove())
 	if err != nil {
-		return "", err
+		return nil, competitionError(err)
 	}
-	req := &daerapi.ReviewCompetitionRequest{}
-	if err = codec.Decode(payload, req); err != nil {
-		return "", apperr.Errorf(apperr.CodeInvalidArgument, "%v", err)
-	}
-	if req.GetUserId() == "" {
-		return "", apperr.New(apperr.CodeInvalidArgument, "user_id is required")
-	}
-	status, err := h.competitions.Review(ctx, userID, req.GetCompetitionId(), req.GetUserId(), req.GetApprove())
-	if err != nil {
-		return "", err
-	}
-	return codec.Encode(&daerapi.ReviewCompetitionResponse{Status: status})
+	return &daerapi.ReviewCompetitionResponse{Status: status}, nil
 }
 
-// leaveCompetition 成员主动退出比赛。
-func (h *Handlers) leaveCompetition(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
-	userID, err := callerID(ctx)
-	if err != nil {
-		return "", err
+func (s *Server) handleCompetitionLeave(ctx context.Context, userID string, body []byte) (protoMessage, error) {
+	var req daerapi.LeaveCompetitionRequest
+	if err := decode(body, &req); err != nil {
+		return nil, err
 	}
-	req := &daerapi.LeaveCompetitionRequest{}
-	if err = codec.Decode(payload, req); err != nil {
-		return "", apperr.Errorf(apperr.CodeInvalidArgument, "%v", err)
+	if err := s.store.LeaveCompetition(ctx, req.GetCompetitionId(), userID); err != nil {
+		return nil, competitionError(err)
 	}
-	if err = h.competitions.Leave(ctx, userID, req.GetCompetitionId()); err != nil {
-		return "", err
-	}
-	return codec.Encode(&daerapi.LeaveCompetitionResponse{Left: true})
+	return &daerapi.LeaveCompetitionResponse{Left: true}, nil
 }
 
-// removeCompetitionMember 拥有者移除成员。
-func (h *Handlers) removeCompetitionMember(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
-	userID, err := callerID(ctx)
-	if err != nil {
-		return "", err
+func (s *Server) handleCompetitionRemoveMember(ctx context.Context, userID string, body []byte) (protoMessage, error) {
+	var req daerapi.RemoveCompetitionMemberRequest
+	if err := decode(body, &req); err != nil {
+		return nil, err
 	}
-	req := &daerapi.RemoveCompetitionMemberRequest{}
-	if err = codec.Decode(payload, req); err != nil {
-		return "", apperr.Errorf(apperr.CodeInvalidArgument, "%v", err)
+	if err := s.store.RemoveCompetitionMember(ctx, req.GetCompetitionId(), userID, req.GetUserId()); err != nil {
+		return nil, competitionError(err)
 	}
-	if err = h.competitions.RemoveMember(ctx, userID, req.GetCompetitionId(), req.GetUserId()); err != nil {
-		return "", err
-	}
-	return codec.Encode(&daerapi.RemoveCompetitionMemberResponse{Removed: true})
+	return &daerapi.RemoveCompetitionMemberResponse{Removed: true}, nil
 }
 
-// listCompetitions 查询当前用户可见的比赛。
-func (h *Handlers) listCompetitions(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
-	userID, err := callerID(ctx)
-	if err != nil {
-		return "", err
+func (s *Server) handleCompetitionEnd(ctx context.Context, userID string, body []byte) (protoMessage, error) {
+	var req daerapi.EndCompetitionRequest
+	if err := decode(body, &req); err != nil {
+		return nil, err
 	}
-	list, err := h.competitions.List(ctx, userID)
-	if err != nil {
-		return "", err
+	if err := s.store.EndCompetition(ctx, req.GetCompetitionId(), userID); err != nil {
+		return nil, competitionError(err)
 	}
-	out := make([]*daerapi.CompetitionSummary, 0, len(list))
-	for _, item := range list {
-		out = append(out, protoconv.CompetitionSummaryToProto(item))
-	}
-	return codec.Encode(&daerapi.ListCompetitionsResponse{Competitions: out})
+	return &daerapi.EndCompetitionResponse{Ended: true, CompetitionId: req.GetCompetitionId()}, nil
 }
 
-// getCompetition 查询比赛详情。
-func (h *Handlers) getCompetition(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
-	userID, err := callerID(ctx)
+func (s *Server) handleCompetitionDetail(ctx context.Context, userID string, body []byte) (protoMessage, error) {
+	var req daerapi.GetCompetitionRequest
+	if err := decode(body, &req); err != nil {
+		return nil, err
+	}
+	detail, err := s.store.GetCompetitionDetail(ctx, req.GetCompetitionId(), userID)
 	if err != nil {
-		return "", err
+		return nil, competitionError(err)
 	}
-	req := &daerapi.GetCompetitionRequest{}
-	if err = codec.Decode(payload, req); err != nil {
-		return "", apperr.Errorf(apperr.CodeInvalidArgument, "%v", err)
+	resp := &daerapi.CompetitionDetail{Summary: competitionSummaryProto(detail.Summary)}
+	for _, m := range detail.Members {
+		resp.Members = append(resp.Members, competitionMemberProto(m))
 	}
-	summary, members, pending, err := h.competitions.Detail(ctx, userID, req.GetCompetitionId())
-	if err != nil {
-		return "", err
+	for _, m := range detail.Pending {
+		resp.Pending = append(resp.Pending, competitionMemberProto(m))
 	}
-	return codec.Encode(&daerapi.GetCompetitionResponse{
-		Detail: &daerapi.CompetitionDetail{
-			Summary: protoconv.CompetitionSummaryToProto(*summary),
-			Members: protoconv.CompetitionMembersToProto(members),
-			Pending: protoconv.CompetitionMembersToProto(pending),
-		},
-	})
+	return &daerapi.GetCompetitionResponse{Detail: resp}, nil
 }
 
-// competitionLeaderboard 查询比赛排行榜，仅拥有者可调用。
-func (h *Handlers) competitionLeaderboard(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
-	userID, err := callerID(ctx)
+func (s *Server) handleCompetitionLeaderboard(ctx context.Context, userID string, body []byte) (protoMessage, error) {
+	var req daerapi.CompetitionLeaderboardRequest
+	if err := decode(body, &req); err != nil {
+		return nil, err
+	}
+	owner, err := s.store.IsCompetitionOwner(ctx, req.GetCompetitionId(), userID)
 	if err != nil {
-		return "", err
+		return nil, competitionError(err)
 	}
-	req := &daerapi.CompetitionLeaderboardRequest{}
-	if err = codec.Decode(payload, req); err != nil {
-		return "", apperr.Errorf(apperr.CodeInvalidArgument, "%v", err)
+	if !owner {
+		return nil, apperr.New(apperr.CodeCompetitionForbidden, "only the owner can view the leaderboard")
 	}
-	start, end, err := service.ClampQueryWindow(req.GetStartMs(), req.GetEndMs(), time.Now())
+
+	now := time.Now()
+	end := now
+	if req.GetEndMs() > 0 {
+		end = time.UnixMilli(req.GetEndMs())
+		if end.After(now) {
+			end = now
+		}
+	}
+	start := end.Add(-competitionWindow)
+	if req.GetStartMs() > 0 {
+		candidate := time.UnixMilli(req.GetStartMs())
+		if candidate.After(start) {
+			start = candidate
+		}
+	}
+	if !start.Before(end) {
+		start = end.Add(-competitionWindow)
+	}
+	limit := 50
+
+	entries, err := s.store.CompetitionLeaderboard(ctx, req.GetCompetitionId(), start, end)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	entries, err := h.competitions.Leaderboard(ctx, userID, req.GetCompetitionId(), start, end)
-	if err != nil {
-		return "", err
+	if len(entries) > limit {
+		entries = entries[:limit]
 	}
-	out := make([]*daerapi.CompetitionLeaderboardEntry, 0, len(entries))
+	resp := &daerapi.CompetitionLeaderboardResponse{StartMs: start.UnixMilli(), EndMs: end.UnixMilli()}
 	for i, entry := range entries {
-		out = append(out, &daerapi.CompetitionLeaderboardEntry{
-			Rank:     int32(i + 1),
-			UserId:   entry.UserID,
-			Nickname: entry.Nickname,
-			Rounds:   int32(entry.Rounds),
-			Wins:     int32(entry.Wins),
-			NetScore: int32(entry.NetScore),
+		resp.Entries = append(resp.Entries, &daerapi.CompetitionLeaderboardEntry{
+			Rank: int32(i + 1), UserId: entry.UserID, Nickname: entry.Nickname,
+			Rounds: int32(entry.Rounds), Wins: int32(entry.Wins), NetScore: int32(entry.NetScore),
 		})
 	}
-	return codec.Encode(&daerapi.CompetitionLeaderboardResponse{
-		Entries: out,
-		StartMs: start.UnixMilli(),
-		EndMs:   end.UnixMilli(),
-	})
+	return resp, nil
+}
+
+func (s *Server) nicknameOf(ctx context.Context, userID string) (string, error) {
+	user, err := s.store.GetUser(ctx, userID)
+	if errors.Is(err, database.ErrUserNotFound) {
+		return "", apperr.New(apperr.CodeUnauthenticated, "user not found")
+	}
+	if err != nil {
+		return "", err
+	}
+	return user.Nickname, nil
+}
+
+func competitionSummaryProto(item database.CompetitionSummary) *daerapi.CompetitionSummary {
+	return &daerapi.CompetitionSummary{
+		CompetitionId: item.CompetitionID,
+		OwnerId:       item.OwnerID,
+		CreatedAt:     item.CreatedAt.Unix(),
+		MyRole:        item.MyRole,
+		MemberCount:   int32(item.MemberCount),
+		PendingCount:  int32(item.PendingCount),
+	}
+}
+
+func competitionMemberProto(m database.CompetitionMember) *daerapi.CompetitionMember {
+	out := &daerapi.CompetitionMember{
+		UserId: m.UserID, Nickname: m.Nickname, Status: m.Status,
+	}
+	if m.JoinedAt != nil {
+		out.JoinedAt = m.JoinedAt.Unix()
+	}
+	return out
+}
+
+func competitionError(err error) error {
+	switch {
+	case errors.Is(err, database.ErrCompetitionNotFound):
+		return apperr.New(apperr.CodeCompetitionNotFound, "competition not found")
+	case errors.Is(err, database.ErrCompetitionForbidden):
+		return apperr.New(apperr.CodeCompetitionForbidden, "competition permission denied")
+	case errors.Is(err, database.ErrCompetitionMembership):
+		return apperr.New(apperr.CodeCompetitionMemberRequired, "not a competition member")
+	case errors.Is(err, database.ErrCompetitionState):
+		return apperr.New(apperr.CodeInvalidArgument, "competition state does not allow this action")
+	default:
+		return err
+	}
+}
+
+func newCompetitionID() (string, error) {
+	n, err := rand.Int(rand.Reader, big.NewInt(900000))
+	if err != nil {
+		return "", err
+	}
+	return strconv.FormatInt(n.Int64()+100000, 10), nil
 }

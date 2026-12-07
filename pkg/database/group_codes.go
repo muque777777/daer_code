@@ -23,7 +23,7 @@ func (s *Store) ReserveGroupCode(ctx context.Context, code string) (bool, error)
 	return affected > 0, nil
 }
 
-// SetGroupCodeGroupID 把预占的比赛码绑定到 Nakama 群组。
+// SetGroupCodeGroupID 把预占的比赛码绑定到比赛群组。
 func (s *Store) SetGroupCodeGroupID(ctx context.Context, code, groupID string) error {
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE daer_group_codes SET group_id = $2 WHERE code = $1`, code, groupID)

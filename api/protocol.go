@@ -10,4 +10,6 @@ package api
 //	3  公共牌河/副露/翻牌移入 GameState.table 统一下发；
 //	   GamePlayerState 的 melds/discards/exposed_draws/discard_tags 与
 //	   GameResult.hands 停止填充（字段编号保留，兼容旧客户端）。
-const ProtocolVersion int32 = 3
+//	4  开局声明阶段同时处理爆牌与起手垅示众：declaring 阶段下发 self_quad_cards，
+//	   庄家首牌前所有垅必须示众；双垅在声明结束时补摸 1 张。
+const ProtocolVersion int32 = 4

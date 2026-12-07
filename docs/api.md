@@ -1,8 +1,11 @@
-# 泸州大贰 后端接口文档
+# 泸州大贰 后端接口文档（已废弃）
 
+> **本文件描述的是旧 Nakama 插件版本接口，代码与依赖均已移除，仅作历史参考。**
+> 当前后端协议请见 [protocol.md](protocol.md)。
+>
 > 版本：v2.10
 > 更新日期：2026-12-05
-> 协议：Protobuf（运行在 Nakama Runtime RPC 之上）
+> 协议：Protobuf（旧版运行在 Nakama Runtime RPC 之上）
 > 适用端：微信小程序
 
 ---
@@ -1051,6 +1054,7 @@ WebSocket 消息分两类：Nakama 原生传输层帧（负责连接、进房与
 | 准备状态变化 | `RoomState` |
 | 所有人准备 | `RoomState`（status=playing）+ `GameStartEvent` |
 | 一局结束（本场未打满） | 先广播 `GameState`（phase=finished，含所有人手牌），再广播 `GAME_RESULT`（结算），最后 `RoomState`（status=between_rounds，所有人 ready=false） |
+| 一局结束且本场已打满 | 先广播 `GameState`（phase=finished，含所有人手牌），再广播 `GAME_RESULT`（`final_round=true`），最后 `RoomState`（status=waiting，`current_round=0`，所有人 ready=false，座位与房间保留）；全员重新准备后直接在同一房间开始下一场，无需退出大厅 |
 
 处理规则：
 
@@ -1514,7 +1518,7 @@ message ClaimChiRequest {
 - 动作优先级：自摸 > 胡 > 垅 > 招 > 碰 > 吃；同类冲突取距离来源最近（上家优先）。翻牌窗口的吃仅限翻牌人先吃；翻牌打出到牌河后，舍牌窗口的吃仅限来源玩家的下家。
 - 对舍牌或翻牌的碰/招由服务端直接执行，不等待玩家选择，也不下发对应 `claim_options`；可同时招时必招。可胡的座位仍保留选择权，胡优先于招/碰。
 - `must_claim=true` 仅可能出现在可胡且可招/碰的座位上；不胡而超时则自动招/碰。主动 `PASS` 放弃可吃牌后，本局只是不能再吃该牌面，仍可碰、可胡；因更高优先级自动招/碰失去吃牌机会不算过张。
-- 吃后比牌：同大小写相连列吃牌后，若手牌中仍有与舍牌同牌面的牌且能与另外两张手牌组成一列，则整列 3 张移入明牌，成为独立 `MeldChi`；无法组列时留在手牌。同点吃（小大小/大小大等）免比。多个比牌候选时由玩家在 `ClaimChiRequest.compare_cards` 中选择。第二次及以后招/垅触发八块免出。
+- 吃后比牌：同大小写相连列吃牌后，若手牌中仍有与舍牌同牌面的牌且能与另外两张手牌组成一列，则整列 3 张移入明牌，成为独立 `MeldChi`；若手中仍留有同面牌却无法组列，则该吃法不成立，不提供该吃选项（合江严格口径）。同点吃（小大小/大小大等）免比。多个比牌候选时由玩家在 `ClaimChiRequest.compare_cards` 中选择。第二次及以后招/垅触发八块免出。
 - 血战每次胡牌都广播递增 `result_seq` 的 `GAME_RESULT`，房间保持 `playing`；只有整局结束时 `phase=finished` 的 `GameState` 才公示所有人手牌，避免中间胡牌泄露未退出玩家的手牌。
 - 黄庄执行查双赔付，`ting_seats` 给出下叫座位，`next_dealer_seat` 给出换庄结果。
 - 非法动作（未到该玩家、阶段不符、手牌不含该牌、碰/招已自动执行后的迟到请求）服务端静默忽略并记录日志，不下发错误帧。

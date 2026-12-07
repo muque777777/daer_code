@@ -1069,7 +1069,7 @@ type GamePlayerState struct {
 	UserId          string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`                                // 玩家唯一 ID。
 	HandCount       int32                  `protobuf:"varint,3,opt,name=hand_count,json=handCount,proto3" json:"hand_count,omitempty"`                      // 手牌张数；只给数量，不泄露牌面（不含 exposed_draws）。
 	IsDealer        bool                   `protobuf:"varint,5,opt,name=is_dealer,json=isDealer,proto3" json:"is_dealer,omitempty"`                         // 是否庄家。
-	HasEntered      bool                   `protobuf:"varint,6,opt,name=has_entered,json=hasEntered,proto3" json:"has_entered,omitempty"`                   // 闲家是否已真正进牌；决定能否示众垅。
+	HasEntered      bool                   `protobuf:"varint,6,opt,name=has_entered,json=hasEntered,proto3" json:"has_entered,omitempty"`                   // 是否已真正进牌；仅用于展示，垅的示众不受此限制。
 	NoChi           bool                   `protobuf:"varint,7,opt,name=no_chi,json=noChi,proto3" json:"no_chi,omitempty"`                                  // 本局是否发生过主动过张（放弃可吃）；仅表示状态，具体禁吃哪张由服务端判定。
 	NoPeng          bool                   `protobuf:"varint,8,opt,name=no_peng,json=noPeng,proto3" json:"no_peng,omitempty"`                               // 已废弃：过张不再禁止碰，恒为 false。
 	ZhaoCount       int32                  `protobuf:"varint,9,opt,name=zhao_count,json=zhaoCount,proto3" json:"zhao_count,omitempty"`                      // 招（明杠）次数，用于三招胡判定。
@@ -1435,7 +1435,8 @@ type GameState struct {
 	RoomId string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"` // 房间号。
 	// 当前阶段：
 	//
-	//	declaring 发牌后的爆牌声明阶段（三家同时决定是否叫牌；无人可爆牌时跳过，直接 playing）
+	//	declaring 发牌后的开局声明阶段：三家同时决定是否爆牌，并在庄家首牌前示众所有起手垅；
+	//	          无人可爆牌且无人持有起手垅时跳过，直接 playing
 	//	playing   自由出牌阶段
 	//	claiming  等待其他玩家响应（胡/碰/招/吃/过）
 	//	finished  本局结束，等待结算/准备
@@ -1461,14 +1462,14 @@ type GameState struct {
 	//	false -> 翻牌人已无响应或已过牌。
 	DrawAckRequired   bool                  `protobuf:"varint,13,opt,name=draw_ack_required,json=drawAckRequired,proto3" json:"draw_ack_required,omitempty"`
 	ClaimOptions      *ClaimOptions         `protobuf:"bytes,14,opt,name=claim_options,json=claimOptions,proto3" json:"claim_options,omitempty"`                     // 仅当本座位有可选响应时存在。
-	SelfQuadCards     []*Card               `protobuf:"bytes,15,rep,name=self_quad_cards,json=selfQuadCards,proto3" json:"self_quad_cards,omitempty"`                // 当前可声明的招/垅牌面；不在自己回合时为空。
+	SelfQuadCards     []*Card               `protobuf:"bytes,15,rep,name=self_quad_cards,json=selfQuadCards,proto3" json:"self_quad_cards,omitempty"`                // 当前可声明的招/垅牌面；declaring 阶段为待示众的起手垅，playing 阶段仅本人回合有值。
 	ExposedWallCard   *Card                 `protobuf:"bytes,16,opt,name=exposed_wall_card,json=exposedWallCard,proto3" json:"exposed_wall_card,omitempty"`          // 发牌后示众的底牌最后一张，用于红底/堂底归等结算。
 	CircleCard        *Card                 `protobuf:"bytes,17,opt,name=circle_card,json=circleCard,proto3" json:"circle_card,omitempty"`                           // 本局圈牌，用于圈相关番型；无则为空。
 	ResultSeq         int32                 `protobuf:"varint,18,opt,name=result_seq,json=resultSeq,proto3" json:"result_seq,omitempty"`                             // 结算序号；每次结算/中间胡递增，可用于去重与排序。
 	SelfCanSpecialWin bool                  `protobuf:"varint,19,opt,name=self_can_special_win,json=selfCanSpecialWin,proto3" json:"self_can_special_win,omitempty"` // 自己当前是否可起手特殊胡（如黑开）。
 	ActionDeadlineAt  int64                 `protobuf:"varint,20,opt,name=action_deadline_at,json=actionDeadlineAt,proto3" json:"action_deadline_at,omitempty"`      // 房间无有效行动自动解散时间（Unix 秒）；0 表示暂无。
 	Recommendation    *ActionRecommendation `protobuf:"bytes,21,opt,name=recommendation,proto3" json:"recommendation,omitempty"`                                     // 当前接收者自己的行牌推荐；无建议时为空。
-	// 协议版本号，见 api.ProtocolVersion（当前为 3）。
+	// 协议版本号，见 api.ProtocolVersion（当前为 4）。
 	// 客户端据此判断服务端协议能力，新增字段/语义变更时递增。
 	ProtocolVersion int32 `protobuf:"varint,22,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
 	// 全桌公共牌河/副露/翻牌；v3 起与 players 分离，只下发一次。
@@ -1723,7 +1724,7 @@ type GameResult struct {
 	FinalRound       bool    `protobuf:"varint,23,opt,name=final_round,json=finalRound,proto3" json:"final_round,omitempty"`                            // 是否为本场最后一局（打满局数或提前结束）。
 	MatchTotalDeltas []int32 `protobuf:"varint,24,rep,packed,name=match_total_deltas,json=matchTotalDeltas,proto3" json:"match_total_deltas,omitempty"` // 本场累计净得分（含本局），下标为座位号。
 	RoundId          string  `protobuf:"bytes,25,opt,name=round_id,json=roundId,proto3" json:"round_id,omitempty"`                                      // 本局唯一 ID；可用于 game_history_get 查询详情。
-	// 协议版本号，见 api.ProtocolVersion（当前为 3）。
+	// 协议版本号，见 api.ProtocolVersion（当前为 4）。
 	ProtocolVersion int32   `protobuf:"varint,27,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
 	BaoSeats        []int32 `protobuf:"varint,28,rep,packed,name=bao_seats,json=baoSeats,proto3" json:"bao_seats,omitempty"` // 本局爆牌（叫牌）的座位列表。
 	unknownFields   protoimpl.UnknownFields

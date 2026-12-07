@@ -428,6 +428,8 @@ type CreateRoomRequest struct {
 	Rounds        int32                  `protobuf:"varint,4,opt,name=rounds,proto3" json:"rounds,omitempty"`                                   // 本场局数（发牌到胡牌/黄庄为一局）；<=0 时按 1 处理。
 	Rules         *GameRuleConfig        `protobuf:"bytes,5,opt,name=rules,proto3" json:"rules,omitempty"`                                      // 计分与特殊玩法规则；为空时使用服务端默认规则。
 	CompetitionId string                 `protobuf:"bytes,6,opt,name=competition_id,json=competitionId,proto3" json:"competition_id,omitempty"` // 可选，归属的比赛 ID；创建者必须是该比赛的有效成员。
+	Lat           float64                `protobuf:"fixed64,7,opt,name=lat,proto3" json:"lat,omitempty"`                                        // 可选，创建者纬度；服务端用于位置相近校验，0 视为未提供。
+	Lng           float64                `protobuf:"fixed64,8,opt,name=lng,proto3" json:"lng,omitempty"`                                        // 可选，创建者经度；服务端用于位置相近校验，0 视为未提供。
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -488,6 +490,20 @@ func (x *CreateRoomRequest) GetCompetitionId() string {
 		return x.CompetitionId
 	}
 	return ""
+}
+
+func (x *CreateRoomRequest) GetLat() float64 {
+	if x != nil {
+		return x.Lat
+	}
+	return 0
+}
+
+func (x *CreateRoomRequest) GetLng() float64 {
+	if x != nil {
+		return x.Lng
+	}
+	return 0
 }
 
 // CreateRoomResponse 创建房间响应。
@@ -589,6 +605,8 @@ func (x *CreateRoomResponse) GetCompetitionId() string {
 type JoinRoomRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	RoomId        string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"` // 必填，6 位数字房间号。
+	Lat           float64                `protobuf:"fixed64,2,opt,name=lat,proto3" json:"lat,omitempty"`                   // 可选，加入者纬度；服务端用于位置相近校验，0 视为未提供。
+	Lng           float64                `protobuf:"fixed64,3,opt,name=lng,proto3" json:"lng,omitempty"`                   // 可选，加入者经度；服务端用于位置相近校验，0 视为未提供。
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -628,6 +646,20 @@ func (x *JoinRoomRequest) GetRoomId() string {
 		return x.RoomId
 	}
 	return ""
+}
+
+func (x *JoinRoomRequest) GetLat() float64 {
+	if x != nil {
+		return x.Lat
+	}
+	return 0
+}
+
+func (x *JoinRoomRequest) GetLng() float64 {
+	if x != nil {
+		return x.Lng
+	}
+	return 0
 }
 
 // JoinRoomResponse 加入房间响应。
@@ -1085,7 +1117,7 @@ type RoomSnapshot struct {
 	Result    *GameResult            `protobuf:"bytes,3,opt,name=result,proto3" json:"result,omitempty"`                         // 最近一次结算；has_result=false 时无意义。
 	HasGame   bool                   `protobuf:"varint,4,opt,name=has_game,json=hasGame,proto3" json:"has_game,omitempty"`       // 是否存在进行中的牌局快照。
 	HasResult bool                   `protobuf:"varint,5,opt,name=has_result,json=hasResult,proto3" json:"has_result,omitempty"` // 是否包含最近一次结算。
-	// 协议版本号，见 api.ProtocolVersion（当前为 3）。
+	// 协议版本号，见 api.ProtocolVersion（当前为 4）。
 	ProtocolVersion int32 `protobuf:"varint,6,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
@@ -1274,7 +1306,7 @@ type RoomState struct {
 	LocationConflicts      []*LocationConflict `protobuf:"bytes,14,rep,name=location_conflicts,json=locationConflicts,proto3" json:"location_conflicts,omitempty"`                   // 当前在线玩家之间的位置相近关系。
 	LocationConfirmPending int32               `protobuf:"varint,15,opt,name=location_confirm_pending,json=locationConfirmPending,proto3" json:"location_confirm_pending,omitempty"` // 仍需确认的在线玩家数；>0 时所有人确认后才允许开局。
 	ConflictLocations      []*PlayerLocation   `protobuf:"bytes,16,rep,name=conflict_locations,json=conflictLocations,proto3" json:"conflict_locations,omitempty"`                   // 冲突参与者的坐标，供确认弹窗展示大致位置。
-	// 协议版本号，见 api.ProtocolVersion（当前为 3）。
+	// 协议版本号，见 api.ProtocolVersion（当前为 4）。
 	ProtocolVersion int32 `protobuf:"varint,17,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
@@ -1443,7 +1475,7 @@ type GameStartEvent struct {
 	CurrentRound int32                  `protobuf:"varint,8,opt,name=current_round,json=currentRound,proto3" json:"current_round,omitempty"`     // 本场第几局，从 1 开始。
 	TotalDeltas  []int32                `protobuf:"varint,9,rep,packed,name=total_deltas,json=totalDeltas,proto3" json:"total_deltas,omitempty"` // 本局开始前（即此前各局）的累计净得分，下标为座位号。
 	RoundId      string                 `protobuf:"bytes,10,opt,name=round_id,json=roundId,proto3" json:"round_id,omitempty"`                    // 本局唯一 ID；结算后可用它调用 game_history_get 查询详情。
-	// 协议版本号，见 api.ProtocolVersion（当前为 3）。
+	// 协议版本号，见 api.ProtocolVersion（当前为 4）。
 	ProtocolVersion int32 `protobuf:"varint,11,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
@@ -1571,12 +1603,14 @@ const file_api_proto_room_proto_rawDesc = "" +
 	"\x0fdiscard_pay_all\x18\x06 \x01(\bR\rdiscardPayAll\x12:\n" +
 	"\rspecial_plays\x18\a \x03(\x0e2\x15.daer.api.SpecialPlayR\fspecialPlays\x12\x1f\n" +
 	"\vmax_players\x18\b \x01(\x05R\n" +
-	"maxPlayers\"\xc4\x01\n" +
+	"maxPlayers\"\xe8\x01\n" +
 	"\x11CreateRoomRequest\x12\x1b\n" +
 	"\tgame_mode\x18\x02 \x01(\tR\bgameMode\x12\x16\n" +
 	"\x06rounds\x18\x04 \x01(\x05R\x06rounds\x12.\n" +
 	"\x05rules\x18\x05 \x01(\v2\x18.daer.api.GameRuleConfigR\x05rules\x12%\n" +
-	"\x0ecompetition_id\x18\x06 \x01(\tR\rcompetitionIdJ\x04\b\x01\x10\x02J\x04\b\x03\x10\x04R\vmax_playersR\n" +
+	"\x0ecompetition_id\x18\x06 \x01(\tR\rcompetitionId\x12\x10\n" +
+	"\x03lat\x18\a \x01(\x01R\x03lat\x12\x10\n" +
+	"\x03lng\x18\b \x01(\x01R\x03lngJ\x04\b\x01\x10\x02J\x04\b\x03\x10\x04R\vmax_playersR\n" +
 	"base_score\"\xf5\x01\n" +
 	"\x12CreateRoomResponse\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x19\n" +
@@ -1586,9 +1620,11 @@ const file_api_proto_room_proto_rawDesc = "" +
 	"maxPlayers\x12\x16\n" +
 	"\x06status\x18\x05 \x01(\tR\x06status\x12.\n" +
 	"\x05rules\x18\x06 \x01(\v2\x18.daer.api.GameRuleConfigR\x05rules\x12%\n" +
-	"\x0ecompetition_id\x18\a \x01(\tR\rcompetitionId\"*\n" +
+	"\x0ecompetition_id\x18\a \x01(\tR\rcompetitionId\"N\n" +
 	"\x0fJoinRoomRequest\x12\x17\n" +
-	"\aroom_id\x18\x01 \x01(\tR\x06roomId\"\xf3\x01\n" +
+	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x10\n" +
+	"\x03lat\x18\x02 \x01(\x01R\x03lat\x12\x10\n" +
+	"\x03lng\x18\x03 \x01(\x01R\x03lng\"\xf3\x01\n" +
 	"\x10JoinRoomResponse\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x19\n" +
 	"\bmatch_id\x18\x02 \x01(\tR\amatchId\x12\x1b\n" +

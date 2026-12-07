@@ -1,19 +1,18 @@
-# 泸州大贰 棋牌游戏后端一键部署
+# 泸州大贰 后端本地依赖
 #
 # 组成:
-#   - postgres       Nakama 主存储(账号/钱包/匹配/牌局快照等)
-#   - redis          daer_code 插件使用的缓存/房间状态存储(Nakama 内核本身不依赖 Redis)
-#   - plugin-builder 用与 Nakama 3.37.0 完全一致的工具链把 daer_code 编译成 Go 插件 backend.so
-#   - nakama         官方镜像, 启动前自动执行数据库迁移, 并加载 backend.so
+#   - postgres  PostgreSQL 主存储(账号、票据以外的持久化数据、牌局历史)
+#   - redis     Redis 缓存(WS 票据、房间快照、跨节点路由与节点存活)
 #
-# 使用:
-#   docker compose up -d --build
+# 应用进程不在容器内运行, 由 scripts/stack-up.sh 以多进程方式启动:
+#   meta     登录/票据 HTTP 服务
+#   gateway  WebSocket 接入与路由, 不承载房间 actor
+#   room     房间 actor, 消费网关转发的建房/行牌指令
 #
 # 常用地址:
-#   API/WebSocket  http://localhost:7350
-#   gRPC           localhost:7349
-#   Nakama 控制台  http://localhost:7351
-#   Prometheus     http://localhost:9100
+#   Meta HTTP      http://localhost:18080
+#   Gateway WS     ws://localhost:18081/ws
+#   Admin          http://localhost:18082
 #
 # 所有变量均可用 daer_code/.env 覆盖, 未设置时使用下面的默认值.
 
@@ -25,7 +24,7 @@ services:
     container_name: daer-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-nakama}
+      POSTGRES_DB: ${POSTGRES_DB:-daer}
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-localdb}
       TZ: ${TZ:-Asia/Shanghai}
@@ -66,105 +65,9 @@ services:
     networks:
       - daer
 
-  plugin-builder:
-    image: registry.heroiclabs.com/heroiclabs/nakama-pluginbuilder:3.37.0
-    container_name: daer-plugin-builder
-    restart: "no"
-    working_dir: /backend
-    environment:
-      CGO_ENABLED: "1"
-      GOCACHE: /go/cache
-      GOPROXY: ${GOPROXY:-https://goproxy.cn,direct}
-    volumes:
-      - ./:/backend
-      - plugin-out:/out
-      - go-mod-cache:/go/pkg/mod
-      - go-build-cache:/go/cache
-    entrypoint:
-      - go
-    command:
-      - build
-      - --trimpath
-      - --buildmode=plugin
-      - -o
-      - /out/backend.so
-      - ./cmd
-    networks:
-      - daer
-
-  nakama:
-    image: registry.heroiclabs.com/heroiclabs/nakama:3.37.0
-    container_name: daer-nakama
-    restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      plugin-builder:
-        condition: service_completed_successfully
-    environment:
-      DATABASE_ADDRESS: ${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-localdb}@postgres:5432/${POSTGRES_DB:-nakama}
-      NAKAMA_LOG_LEVEL: ${NAKAMA_LOG_LEVEL:-INFO}
-      NAKAMA_CONSOLE_USERNAME: ${NAKAMA_CONSOLE_USERNAME:-admin}
-      NAKAMA_CONSOLE_PASSWORD: ${NAKAMA_CONSOLE_PASSWORD:-password}
-      NAKAMA_SERVER_KEY: ${NAKAMA_SERVER_KEY:-defaultkey}
-      NAKAMA_SESSION_TOKEN_EXPIRY_SEC: ${NAKAMA_SESSION_TOKEN_EXPIRY_SEC:-7200}
-      NAKAMA_RUNTIME_HTTP_KEY: ${NAKAMA_RUNTIME_HTTP_KEY:-daer-runtime-http-key}
-      REDIS_ADDRESS: redis:6379
-      REDIS_PASSWORD: ${REDIS_PASSWORD:-daer_redis_pwd}
-      REDIS_DB: ${REDIS_DB:-0}
-      WECHAT_APP_ID: ${WECHAT_APP_ID:-}
-      WECHAT_APP_SECRET: ${WECHAT_APP_SECRET:-}
-      WECHAT_MCH_ID: ${WECHAT_MCH_ID:-}
-      WECHAT_PAY_SERIAL_NO: ${WECHAT_PAY_SERIAL_NO:-}
-      WECHAT_PAY_API_V3_KEY: ${WECHAT_PAY_API_V3_KEY:-}
-      WECHAT_PAY_PRIVATE_KEY_FILE: ${WECHAT_PAY_PRIVATE_KEY_FILE:-}
-      WECHAT_PAY_PLATFORM_CERT_FILE: ${WECHAT_PAY_PLATFORM_CERT_FILE:-}
-      WECHAT_PAY_NOTIFY_URL: ${WECHAT_PAY_NOTIFY_URL:-}
-      WECHAT_PAY_MOCK: ${WECHAT_PAY_MOCK:-0}
-      DAER_ENV: ${DAER_ENV:-dev}
-      TZ: ${TZ:-Asia/Shanghai}
-    entrypoint:
-      - /bin/sh
-      - -ec
-      - >
-        /nakama/nakama migrate up --database.address "$${DATABASE_ADDRESS}" &&
-        exec /nakama/nakama
-        --name nakama1
-        --database.address "$${DATABASE_ADDRESS}"
-        --runtime.path /nakama/data/modules
-        --logger.level "$${NAKAMA_LOG_LEVEL}"
-        --session.token_expiry_sec "$${NAKAMA_SESSION_TOKEN_EXPIRY_SEC}"
-        --console.username "$${NAKAMA_CONSOLE_USERNAME}"
-        --console.password "$${NAKAMA_CONSOLE_PASSWORD}"
-        --socket.server_key "$${NAKAMA_SERVER_KEY}"
-        --runtime.http_key "$${NAKAMA_RUNTIME_HTTP_KEY}"
-        --metrics.prometheus_port 9100
-    ports:
-      - "${NAKAMA_GRPC_PORT:-7349}:7349"
-      - "${NAKAMA_API_PORT:-7350}:7350"
-      - "${NAKAMA_CONSOLE_PORT:-7351}:7351"
-      - "${NAKAMA_METRICS_PORT:-9100}:9100"
-    volumes:
-      - plugin-out:/nakama/data/modules:ro
-      # 微信支付商户私钥/平台证书只读挂载, 路径由 WECHAT_PAY_*_FILE 指定.
-      - ./secrets/wechatpay:/run/secrets/wechatpay:ro
-    healthcheck:
-      test: ["CMD", "/nakama/nakama", "healthcheck"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 30s
-    networks:
-      - daer
-
 volumes:
   postgres-data:
   redis-data:
-  plugin-out:
-  go-mod-cache:
-  go-build-cache:
 
 networks:
   daer:

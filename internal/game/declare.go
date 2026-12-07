@@ -75,12 +75,13 @@ func (e *Engine) DeclineBao(seat int) error {
 	return nil
 }
 
-// ExpireDeclare 声明阶段超时：未表态的座位视为放弃，并推进到行牌阶段。
+// ExpireDeclare 声明阶段超时：未示众的起手垅自动示众，未表态的座位视为放弃，并推进到行牌阶段。
 func (e *Engine) ExpireDeclare(now time.Time) bool {
 	if e.turn.phase != PhaseDeclaring || e.declare.expiry.IsZero() || now.Before(e.declare.expiry) {
 		return false
 	}
 	for _, p := range e.players {
+		e.revealRemainingLongs(p)
 		if !p.DeclareResponded {
 			p.DeclareResponded = true
 			e.recordAction("pass", p.Seat, nil, -1, "声明超时放弃爆牌")
@@ -100,19 +101,27 @@ func (e *Engine) armDeclareDeadline() {
 
 func (e *Engine) maybeFinishDeclaring() {
 	for _, p := range e.players {
-		if !p.Out && !p.DeclareResponded {
+		if p.Out {
+			continue
+		}
+		// 表态完还不算结束：庄家首牌前所有起手垅必须示众。
+		if !p.DeclareResponded || len(p.dealtQuads) > 0 {
 			return
 		}
 	}
 	e.finishDeclaring()
 }
 
-// finishDeclaring 结束声明阶段：庄家未爆牌则补摸第 21 张，否则直接进入庄家出牌。
+// finishDeclaring 结束声明阶段：先示众所有剩余垅，再给双垅及以上玩家补摸 1 张；
+// 庄家未爆牌则补摸第 21 张，否则直接进入庄家出牌。
 func (e *Engine) finishDeclaring() {
 	if e.turn.phase != PhaseDeclaring {
 		return
 	}
 	e.declare.expiry = time.Time{}
+	for _, p := range e.players {
+		e.revealRemainingLongs(p)
+	}
 	e.turn.phase = PhasePlaying
 	e.turn.current = e.dealer
 	e.turn.awaiting = true
@@ -122,12 +131,68 @@ func (e *Engine) finishDeclaring() {
 	e.turn.lastDrawInHand = false
 	e.claim.lastDiscard = nil
 	e.claim.lastDiscardSeat = -1
+	// 有 2 个及以上垅的玩家在声明结束时从底牌补摸 1 张。
+	for _, p := range e.players {
+		if declaredLongCount(p) >= 2 {
+			e.drawLongBonus(p)
+		}
+	}
 	if e.players[e.dealer].Bao {
 		// 庄家已爆牌：不再补摸，直接进入庄家首舍。
 		e.armTurnDeadline()
 		return
 	}
 	e.dealDealerDraw()
+}
+
+// revealLong 把一组起手垅移入明牌并清掉待示众标记。
+// 起手垅不补牌，也不计入八块免出的招/垅次数。
+func (e *Engine) revealLong(p *PlayerState, card Card) {
+	if !p.dealtQuads[card] || countOf(allCards(p), card) != 4 {
+		delete(p.dealtQuads, card)
+		return
+	}
+	removeNAny(p, card, 4)
+	p.Melds = append(p.Melds, Meld{Kind: MeldLong, Cards: repeatCards(card, 4), FromSeat: -1})
+	delete(p.dealtQuads, card)
+	e.recordAction("quad", p.Seat, repeatCards(card, 4), -1, MeldLong.String())
+}
+
+// revealRemainingLongs 在声明结束时兜底示众玩家尚未亮出的起手垅。
+func (e *Engine) revealRemainingLongs(p *PlayerState) {
+	if len(p.dealtQuads) == 0 {
+		return
+	}
+	cards := make([]Card, 0, len(p.dealtQuads))
+	for card := range p.dealtQuads {
+		cards = append(cards, card)
+	}
+	sortHand(cards)
+	for _, card := range cards {
+		e.revealLong(p, card)
+	}
+}
+
+// declaredLongCount 统计玩家已示众的垅数。
+func declaredLongCount(p *PlayerState) int {
+	count := 0
+	for _, meld := range p.Melds {
+		if meld.Kind == MeldLong {
+			count++
+		}
+	}
+	return count
+}
+
+// drawLongBonus 双垅及以上补摸 1 张，直接进入手牌。
+func (e *Engine) drawLongBonus(p *PlayerState) {
+	if len(e.turn.wall) == 0 {
+		return
+	}
+	card, _ := e.drawFromWall()
+	p.Hand = insertHand(p.Hand, card)
+	p.HasEntered = true
+	e.recordAction("draw", p.Seat, []Card{card}, -1, "双拢补牌")
 }
 
 // dealDealerDraw 庄家补摸第 21 张。该牌属于发牌的一部分，不进入翻牌响应窗口。

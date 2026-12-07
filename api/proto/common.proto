@@ -30,7 +30,7 @@ message HealthRequest {}
 message HealthResponse {
   string status = 1;  // 固定为 "ok"；不是 "ok" 时前端应提示服务异常。
   string service = 2; // 服务标识，固定为 "daer_code"。
-  // 协议版本号，见 api.ProtocolVersion（当前为 3）。
+  // 协议版本号，见 api.ProtocolVersion（当前为 4）。
   // 客户端可据此判断后端能力，与前端支持的协议版本不一致时应提示升级。
   int32 protocol_version = 3;
 }

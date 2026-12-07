@@ -2,62 +2,51 @@ package rpc
 
 import (
 	"context"
-	"database/sql"
-
-	"github.com/heroiclabs/nakama-common/runtime"
+	"errors"
+	"strings"
+	"unicode/utf8"
 
 	daerapi "github.com/muque777777/daer_code/api"
 	"github.com/muque777777/daer_code/internal/apperr"
-	"github.com/muque777777/daer_code/internal/codec"
+	"github.com/muque777777/daer_code/pkg/database"
 )
 
-// updateProfile 更新当前登录用户的昵称与头像。
-func (h *Handlers) updateProfile(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
-	userID, err := callerID(ctx)
+func (s *Server) handleGetProfile(ctx context.Context, userID string, body []byte) (protoMessage, error) {
+	var req daerapi.GetProfileRequest
+	if err := decode(body, &req); err != nil {
+		return nil, err
+	}
+	user, err := s.store.GetUser(ctx, userID)
+	if errors.Is(err, database.ErrUserNotFound) {
+		return nil, apperr.New(apperr.CodeUnauthenticated, "user not found")
+	}
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-
-	req := &daerapi.UpdateProfileRequest{}
-	if err = codec.Decode(payload, req); err != nil {
-		return "", apperr.Errorf(apperr.CodeInvalidArgument, "%v", err)
-	}
-
-	if err = h.profile.Update(ctx, userID, req.GetNickname(), req.GetAvatarUrl()); err != nil {
-		return "", err
-	}
-
-	return codec.Encode(&daerapi.UpdateProfileResponse{NeedProfile: false})
+	return &daerapi.GetProfileResponse{
+		UserId:      user.UserID,
+		Username:    user.UserID,
+		Nickname:    user.Nickname,
+		AvatarUrl:   user.AvatarURL,
+		NeedProfile: user.Nickname == "",
+	}, nil
 }
 
-// getProfile 查询当前登录用户资料。
-func (h *Handlers) getProfile(ctx context.Context, logger runtime.Logger, db *sql.DB, nk runtime.NakamaModule, payload string) (string, error) {
-	userID, err := callerID(ctx)
-	if err != nil {
-		return "", err
+func (s *Server) handleUpdateProfile(ctx context.Context, userID string, body []byte) (protoMessage, error) {
+	var req daerapi.UpdateProfileRequest
+	if err := decode(body, &req); err != nil {
+		return nil, err
 	}
-
-	profile, needProfile, err := h.profile.Get(ctx, userID)
-	if err != nil {
-		return "", err
+	nickname := strings.TrimSpace(req.GetNickname())
+	if nickname == "" || utf8.RuneCountInString(nickname) > 32 {
+		return nil, apperr.New(apperr.CodeInvalidArgument, "nickname must be 1-32 characters")
 	}
-
-	resp := &daerapi.GetProfileResponse{UserId: userID, NeedProfile: needProfile}
-	if username, ok := ctx.Value(runtime.RUNTIME_CTX_USERNAME).(string); ok {
-		resp.Username = username
+	avatar := strings.TrimSpace(req.GetAvatarUrl())
+	if len(avatar) > 512 {
+		return nil, apperr.New(apperr.CodeInvalidArgument, "avatar_url is too long")
 	}
-	if profile != nil {
-		resp.Nickname = profile.Nickname
-		resp.AvatarUrl = profile.AvatarURL
+	if err := s.store.UpdateUserProfile(ctx, userID, nickname, avatar); err != nil {
+		return nil, err
 	}
-
-	return codec.Encode(resp)
-}
-
-func callerID(ctx context.Context) (string, error) {
-	userID, _ := ctx.Value(runtime.RUNTIME_CTX_USER_ID).(string)
-	if userID == "" {
-		return "", apperr.New(apperr.CodeUnauthenticated, "session required")
-	}
-	return userID, nil
+	return &daerapi.UpdateProfileResponse{NeedProfile: false}, nil
 }

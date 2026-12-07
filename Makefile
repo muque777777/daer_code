@@ -1,4 +1,4 @@
-.PHONY: check fmt fmt-check vet test build
+.PHONY: check fmt fmt-check vet test build load
 
 check: fmt-check vet test
 
@@ -21,4 +21,8 @@ test:
 
 build:
 	@mkdir -p build
-	CGO_ENABLED=1 go build --trimpath --buildmode=plugin -o build/backend.so ./cmd
+	go build -trimpath -o build/daer ./cmd/daer
+
+# load 在本地启动进程内网关并执行压测；可用 ROOMS / PARALLEL 覆盖规模。
+load:
+	go run ./cmd/daerload -rooms $${ROOMS:-200} -parallel $${PARALLEL:-50}

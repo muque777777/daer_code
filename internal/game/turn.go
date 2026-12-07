@@ -49,15 +49,28 @@ func (e *Engine) Discard(seat int, card Card) error {
 	return nil
 }
 
-// DeclareQuad 声明手中四张相同的招或垅，补摸一张；第二次及以后触发八块免出。
+// DeclareQuad 声明手中四张相同的招或垅。
+// 开局声明阶段示众垅：任意座位均可亮出，不补牌，也不占用行牌回合。
+// 行牌阶段的招补摸一张；垅不补牌并保留出牌权。第二次及以后招/垅触发八块免出。
 func (e *Engine) DeclareQuad(seat int, card Card) error {
 	if e.turn.phase == PhaseFinished {
 		return ErrGameFinished
 	}
+	if seat < 0 || seat >= len(e.players) {
+		return ErrCannotClaim
+	}
+	p := e.players[seat]
+	if e.turn.phase == PhaseDeclaring {
+		if !p.dealtQuads[card] || countOf(allCards(p), card) != 4 {
+			return ErrCannotClaim
+		}
+		e.revealLong(p, card)
+		e.maybeFinishDeclaring()
+		return nil
+	}
 	if e.turn.phase != PhasePlaying || !e.turn.awaiting || e.turn.current != seat {
 		return ErrNotYourTurn
 	}
-	p := e.players[seat]
 	if !p.HasEntered {
 		return ErrCannotClaim
 	}
@@ -82,6 +95,14 @@ func (e *Engine) DeclareQuad(seat int, card Card) error {
 	e.turn.opening = false
 	if e.cfg.Enabled(SpecialThreeZhaoWin) && p.ZhaoCount >= 3 {
 		e.finishHu(seat, -1, WinSelfDraw, 0, SpecialWinThreeZhao, "顶爆", nil)
+		return nil
+	}
+	if kind == MeldLong {
+		// 垅不补牌，玩家保留出牌权继续打牌。
+		delete(p.dealtQuads, card)
+		p.skipDiscard = false
+		e.turn.awaiting = true
+		e.armTurnDeadline()
 		return nil
 	}
 	e.drawInto(seat, true)

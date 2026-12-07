@@ -28,6 +28,13 @@ func baoJunkHand() []Card {
 	return hand
 }
 
+// resetDealtQuads 在测试改写发牌手牌后重算起手垅，避免残留旧发牌的待示众标记。
+func resetDealtQuads(e *Engine) {
+	for _, p := range e.players {
+		p.dealtQuads = dealtQuads(p.Hand)
+	}
+}
+
 func TestDeclareBaoRequiresTingHand(t *testing.T) {
 	e := NewEngine([]string{"u0", "u1", "u2"}, DefaultRuleConfig(), 0, 930)
 	if err := e.Start(); err != nil {
@@ -61,6 +68,7 @@ func TestDeclareBaoWindowAndDealerExtraDraw(t *testing.T) {
 		e.Player(0).Hand = baoListeningHand()
 		e.Player(1).Hand = baoJunkHand()
 		e.Player(2).Hand = baoJunkHand()
+		resetDealtQuads(e)
 
 		if err := e.DeclareBao(0); err != nil {
 			t.Fatal(err)
@@ -95,6 +103,7 @@ func TestDeclareBaoWindowAndDealerExtraDraw(t *testing.T) {
 		e.Player(0).Hand = baoJunkHand()
 		e.Player(1).Hand = baoListeningHand()
 		e.Player(2).Hand = baoJunkHand()
+		resetDealtQuads(e)
 
 		if err := e.DeclareBao(1); err != nil {
 			t.Fatal(err)

@@ -97,6 +97,15 @@ func (e *Engine) WithSeat(base Snapshot, seat int) Snapshot {
 		if e.turn.current == seat && e.turn.phase == PhasePlaying && e.turn.awaiting {
 			snap.SelfQuadCards = quadCards(allCards(p))
 		}
+		// 开局声明阶段：下发尚未示众的起手垅，三家都可在庄家首牌前亮出。
+		if e.turn.phase == PhaseDeclaring && len(p.dealtQuads) > 0 {
+			cards := make([]Card, 0, len(p.dealtQuads))
+			for card := range p.dealtQuads {
+				cards = append(cards, card)
+			}
+			sortHand(cards)
+			snap.SelfQuadCards = cards
+		}
 		if e.turn.opening {
 			_, snap.SelfCanSpecialWin = e.openingSpecial(seat)
 		}

@@ -303,6 +303,22 @@ func compareColumns(hand []Card, used [2]Card, d Card) [][3]Card {
 	return result
 }
 
+// sameFaceRemains 判断扣除吃牌用掉的两张后，手中是否仍留有与舍牌同面的牌。
+func sameFaceRemains(hand []Card, used [2]Card, d Card) bool {
+	count := 0
+	for _, card := range hand {
+		if card == d {
+			count++
+		}
+	}
+	for _, card := range used {
+		if card == d {
+			count--
+		}
+	}
+	return count > 0
+}
+
 func matchCompareOption(options [][3]Card, chosen []Card) ([3]Card, bool) {
 	if len(chosen) != 3 {
 		return [3]Card{}, false

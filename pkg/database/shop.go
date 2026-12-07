@@ -129,6 +129,13 @@ var shopItemIdempotencyMigration = migration{version: 6, statements: []string{
 		ON daer_item_orders (user_id, client_order_id) WHERE client_order_id <> ''`,
 }}
 
+// paymentOrderIdempotencyMigration 为充值订单增加客户端幂等键，避免重试重复入账。
+var paymentOrderIdempotencyMigration = migration{version: 11, statements: []string{
+	`ALTER TABLE daer_payment_orders ADD COLUMN IF NOT EXISTS client_order_id TEXT NOT NULL DEFAULT ''`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS uq_daer_payment_orders_client
+		ON daer_payment_orders (user_id, client_order_id) WHERE client_order_id <> ''`,
+}}
+
 // 道具订单状态：钻石购买即时完成。
 const ItemStatusCompleted = "completed"
 
@@ -151,7 +158,7 @@ type Wallet struct {
 	TotalRecharged int64
 }
 
-// ShopSummary 是用户充值消费汇总，用于写入 Nakama Storage 供控制台查询。
+// ShopSummary 是用户充值消费汇总，供运营后台查询。
 type ShopSummary struct {
 	Diamonds       int64
 	TotalRecharged int64
@@ -183,6 +190,7 @@ type PaymentOrder struct {
 	Status        string
 	PrepayID      string
 	TransactionID string
+	ClientOrderID string
 	PaidAt        time.Time
 	CreatedAt     time.Time
 }
@@ -220,7 +228,7 @@ const shopProductColumns = `product_id, kind, name, description, diamonds, bonus
 	price_fen, icon_url, sort_order`
 
 const paymentOrderColumns = `out_trade_no, user_id, product_id, product_name, diamonds,
-	bonus_diamonds, amount_fen, status, prepay_id, transaction_id, paid_at, created_at`
+	bonus_diamonds, amount_fen, status, prepay_id, transaction_id, client_order_id, paid_at, created_at`
 
 // ListShopProducts 查询上架商品；kind 为空时返回全部。
 func (s *Store) ListShopProducts(ctx context.Context, kind string) ([]ShopProduct, error) {
@@ -342,11 +350,30 @@ func (s *Store) RecentLedger(ctx context.Context, userID string, limit int) ([]L
 func (s *Store) CreatePaymentOrder(ctx context.Context, o PaymentOrder) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO daer_payment_orders (
 		out_trade_no, user_id, product_id, product_name, diamonds, bonus_diamonds,
-		amount_fen, status, created_at, updated_at
-	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now(),now())`,
+		amount_fen, status, client_order_id, created_at, updated_at
+	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,now(),now())`,
 		o.OutTradeNo, o.UserID, o.ProductID, o.ProductName, o.Diamonds, o.BonusDiamonds,
-		o.AmountFen, PaymentStatusCreated)
+		o.AmountFen, PaymentStatusCreated, o.ClientOrderID)
 	return err
+}
+
+// PaymentOrderByClientID 按客户端幂等键查询该用户最近的充值订单，未命中返回 ErrOrderNotFound。
+func (s *Store) PaymentOrderByClientID(ctx context.Context, userID, clientOrderID string) (*PaymentOrder, error) {
+	if clientOrderID == "" {
+		return nil, ErrOrderNotFound
+	}
+	row := s.db.QueryRowContext(ctx, `SELECT `+paymentOrderColumns+`
+		FROM daer_payment_orders
+		WHERE user_id = $1 AND client_order_id = $2
+		ORDER BY created_at DESC LIMIT 1`, userID, clientOrderID)
+	o, err := scanPaymentOrder(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrOrderNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &o, nil
 }
 
 // SetPaymentOrderPrepayID 记录微信预支付 ID。
@@ -432,7 +459,7 @@ func scanPaymentOrder(row rowScanner) (PaymentOrder, error) {
 	var o PaymentOrder
 	var paidAt sql.NullTime
 	err := row.Scan(&o.OutTradeNo, &o.UserID, &o.ProductID, &o.ProductName, &o.Diamonds,
-		&o.BonusDiamonds, &o.AmountFen, &o.Status, &o.PrepayID, &o.TransactionID,
+		&o.BonusDiamonds, &o.AmountFen, &o.Status, &o.PrepayID, &o.TransactionID, &o.ClientOrderID,
 		&paidAt, &o.CreatedAt)
 	if paidAt.Valid {
 		o.PaidAt = paidAt.Time

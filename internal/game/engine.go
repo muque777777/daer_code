@@ -14,7 +14,8 @@ const (
 	PhasePlaying Phase = iota + 1
 	PhaseClaiming
 	PhaseFinished
-	// PhaseDeclaring 是发牌后的爆牌声明阶段，三家同时决定是否叫牌。
+	// PhaseDeclaring 是发牌后的开局声明阶段：三家同时决定是否爆牌，
+	// 并在庄家打出第一张牌前把起手垅全部示众。
 	PhaseDeclaring
 )
 
@@ -171,7 +172,7 @@ type claimState struct {
 	timeout         time.Duration
 }
 
-// declareState 聚合发牌后的爆牌声明阶段状态。
+// declareState 聚合发牌后的开局声明（爆牌 + 示众垅）阶段状态。
 type declareState struct {
 	expiry  time.Time
 	timeout time.Duration
@@ -238,12 +239,13 @@ func (e *Engine) SetClaimTimeout(d time.Duration) { e.claim.timeout = d }
 // SetTurnTimeout 设置自由行动阶段的出牌时限；超时由 ExpireTurn 自动代打。
 func (e *Engine) SetTurnTimeout(d time.Duration) { e.turn.timeout = d }
 
-// SetDeclareTimeout 设置发牌后爆牌声明阶段的时限；超时未表态视为放弃。
+// SetDeclareTimeout 设置发牌后开局声明阶段的时限；超时未表态视为放弃，未示众的垅自动亮出。
 // 传 0 表示不设超时，一直等待玩家操作。
 func (e *Engine) SetDeclareTimeout(d time.Duration) { e.declare.timeout = d }
 
-// Start 洗牌发牌：三家各 20 张、底牌 20 张，示众底牌最后一张，随后进入爆牌声明阶段。
-// 庄家不爆牌时在声明结束后补摸 1 张底牌，凑成 21 张庄家起手。
+// Start 洗牌发牌：三家各 20 张、底牌 20 张，示众底牌最后一张，随后进入开局声明阶段。
+// 有人可爆牌或持有起手垅时，必须先完成爆牌与垅示众；否则直接由庄家补牌起手。
+// 声明结束时庄家未爆牌补摸 1 张底牌；有 2 个及以上垅的玩家各补摸 1 张。
 func (e *Engine) Start() error {
 	if len(e.players) != 3 {
 		return fmt.Errorf("当前引擎仅支持 3 人，当前 %d 人", len(e.players))
@@ -260,7 +262,7 @@ func (e *Engine) Start() error {
 		idx += count
 		sortHand(e.players[seat].Hand)
 		e.players[seat].dealtQuads = dealtQuads(e.players[seat].Hand)
-		// 庄家视为已进牌，可先声明垅再打牌；闲家须真正进牌后才可示众垅。
+		// 庄家视为已进牌；垅的示众不受进牌限制，声明阶段所有座位均可亮出起手垅。
 		e.players[seat].HasEntered = seat == e.dealer
 	}
 	e.turn.wall = append([]Card(nil), deck[idx:]...)
@@ -275,8 +277,8 @@ func (e *Engine) Start() error {
 	// 声明阶段仍属于“开局未行牌”，允许所有座位先声明起手特殊胡。
 	e.turn.opening = true
 	e.recordAction("start", e.dealer, nil, -1, fmt.Sprintf("底牌 %d 张", len(e.turn.wall)))
-	// 三家都不能爆牌时跳过声明阶段，直接由庄家补牌起手。
-	if !e.anyCanDeclareBao() {
+	// 无人可爆牌且无人持有起手垅时跳过声明阶段，直接由庄家补牌起手。
+	if !e.anyCanDeclareBao() && !e.anyDealtQuads() {
 		e.finishDeclaring()
 		return nil
 	}
@@ -288,6 +290,16 @@ func (e *Engine) Start() error {
 func (e *Engine) anyCanDeclareBao() bool {
 	for seat := range e.players {
 		if e.CanDeclareBao(seat) {
+			return true
+		}
+	}
+	return false
+}
+
+// anyDealtQuads 判断当前是否有任何座位持有尚未示众的起手垅。
+func (e *Engine) anyDealtQuads() bool {
+	for _, p := range e.players {
+		if len(p.dealtQuads) > 0 {
 			return true
 		}
 	}
@@ -308,7 +320,7 @@ func (e *Engine) ResultSeq() int { return e.settle.resultSeq }
 
 func (e *Engine) ExposedWallCard() Card { return e.settle.exposedWall }
 
-// DeclareExpiry 返回爆牌声明阶段的截止时间；未设超时或不在声明阶段时为零值。
+// DeclareExpiry 返回开局声明阶段的截止时间；未设超时或不在声明阶段时为零值。
 func (e *Engine) DeclareExpiry() time.Time {
 	if e.turn.phase != PhaseDeclaring {
 		return time.Time{}

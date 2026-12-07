@@ -1,5 +1,5 @@
 // Package room 定义房间的共享领域常量与 match label 结构，
-// 供 service 与 match 共同依赖，避免 match 反向依赖 service。
+// Package room 定义房间状态、角色与错误码等公共类型。
 package room
 
 const (
@@ -9,7 +9,7 @@ const (
 	StatusDissolved     = "dissolved"
 )
 
-// Label 是写入 Nakama match label 的房间信息。
+// Label 是房间列表展示用的摘要信息。
 type Label struct {
 	RoomID         string `json:"room_id"`
 	OwnerID        string `json:"owner_id"`
