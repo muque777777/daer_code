@@ -123,6 +123,18 @@ func (m *Manager) Create(_ context.Context, conn Conn, req *daerapi.CreateRoomRe
 	}
 
 	userID := conn.UserID()
+	// 每个房间实例分配独立世代号：同一连接解散后立刻新建房间时，客户端可据 epoch
+	// 变化重置 seq 窗口，否则新房间 seq 从 1 开始会被判定为重复帧。
+	// 分配可能访问 Redis，放在锁外避免阻塞其他房间操作。
+	epoch, epochErr := m.opts.NextEpoch()
+	if epochErr != nil {
+		m.opts.Log.Warn("allocate room epoch failed, fallback to local counter", "error", epochErr)
+		epoch, _ = defaultNextEpoch()
+	}
+	if epoch == 0 {
+		epoch = 1
+	}
+
 	m.mu.Lock()
 	if id, ok := m.userRoom[userID]; ok {
 		if _, alive := m.rooms[id]; alive {
@@ -136,7 +148,8 @@ func (m *Manager) Create(_ context.Context, conn Conn, req *daerapi.CreateRoomRe
 		m.mu.Unlock()
 		return err
 	}
-	r := newRoom(roomID, conn, req, rules, m.opts)
+	// 每个房间实例分配独立世代号，见上方 epoch 分配。
+	r := newRoom(roomID, epoch, conn, req, rules, m.opts)
 	r.onStop = m.removeRoom
 	m.rooms[roomID] = r
 	m.userRoom[userID] = roomID

@@ -95,6 +95,7 @@ func TestManagerRecoversRoomSnapshot(t *testing.T) {
 		t.Fatal("game did not progress past declaring")
 	}
 	before := conns[0].latestState()
+	originalEpoch := conns[0].lastEpoch()
 
 	// 模拟进程崩溃：停止 actor 但不删快照。
 	manager.Shutdown()
@@ -116,8 +117,8 @@ func TestManagerRecoversRoomSnapshot(t *testing.T) {
 	if snapshotEvent == nil {
 		t.Fatal("recovered room did not send snapshot")
 	}
-	if got := reconnect.lastEpoch(); got != 1 {
-		t.Fatalf("expected epoch 1 after recovery, got %d", got)
+	if got := reconnect.lastEpoch(); got != originalEpoch+1 {
+		t.Fatalf("expected epoch %d after recovery, got %d", originalEpoch+1, got)
 	}
 	snapshot := snapshotEvent.GetSnapshot()
 	if !snapshot.GetHasGame() {
@@ -231,6 +232,7 @@ func TestRecoverHonorsClaimRoom(t *testing.T) {
 	}
 	snapshot := creator.find(func(ev *daerapi.RoomEvent) bool { return ev.GetSnapshot() != nil })
 	roomID := snapshot.GetSnapshot().GetRoom().GetRoomId()
+	originalEpoch := creator.lastEpoch()
 	first.Shutdown()
 
 	// 属主仍存活时不接管，快照必须保留。
@@ -258,8 +260,8 @@ func TestRecoverHonorsClaimRoom(t *testing.T) {
 	if err := claimed.Join(ctx, reconnect, roomID, 0, 0); err != nil {
 		t.Fatalf("rejoin claimed room: %v", err)
 	}
-	if got := reconnect.lastEpoch(); got != 1 {
-		t.Fatalf("expected epoch 1 after claim, got %d", got)
+	if got := reconnect.lastEpoch(); got != originalEpoch+1 {
+		t.Fatalf("expected epoch %d after claim, got %d", originalEpoch+1, got)
 	}
 	if reconnect.find(func(ev *daerapi.RoomEvent) bool { return ev.GetSnapshot() != nil }) == nil {
 		t.Fatal("claimed room did not send snapshot")

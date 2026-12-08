@@ -32,6 +32,8 @@ type ClusterConfig struct {
 	Store        Store
 	MetricsStore MetricsStore
 	BillingStore BillingStore
+	Moderation   ModerationStore
+	Bans         BanPublisher
 	Registry     cluster.Registry
 	Log          *slog.Logger
 	// Timeout 是拉取单个节点状态的超时时间。
@@ -82,6 +84,8 @@ func NewCluster(cfg ClusterConfig) (*ClusterServer, error) {
 		Rooms:        nopRoomSource{},
 		MetricsStore: cfg.MetricsStore,
 		BillingStore: cfg.BillingStore,
+		Moderation:   cfg.Moderation,
+		Bans:         cfg.Bans,
 		Log:          cfg.Log,
 	})
 	if err != nil {

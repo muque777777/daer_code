@@ -679,3 +679,37 @@ func TestDuplicateClientMsgID(t *testing.T) {
 		t.Fatalf("ready with new msg id: %v", err)
 	}
 }
+
+// TestNewRoomAllocatesDistinctEpoch 回归：同一连接解散房间后立即重建，
+// 新房间必须换新 epoch，否则新房间 seq 从 1 开始会被客户端当作重复帧丢弃。
+func TestNewRoomAllocatesDistinctEpoch(t *testing.T) {
+	manager := NewManager(Options{TickInterval: 10 * time.Millisecond})
+	ctx := context.Background()
+	conn := newFakeConn("u-epoch", "s-epoch")
+
+	if err := manager.Create(ctx, conn, &daerapi.CreateRoomRequest{Rules: testRules()}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	firstID := manager.RoomOf("u-epoch")
+	firstEpoch := conn.lastEpoch()
+	if firstEpoch == 0 {
+		t.Fatal("new room epoch should not be 0")
+	}
+	if err := manager.Dissolve(ctx, conn, firstID, ""); err != nil {
+		t.Fatalf("dissolve: %v", err)
+	}
+	if !waitFor(t, time.Second, func() bool { return !manager.Owns(firstID) }) {
+		t.Fatal("room not removed after dissolve")
+	}
+
+	if err := manager.Create(ctx, conn, &daerapi.CreateRoomRequest{Rules: testRules()}); err != nil {
+		t.Fatalf("recreate: %v", err)
+	}
+	secondEpoch := conn.lastEpoch()
+	if secondEpoch == 0 {
+		t.Fatal("recreated room epoch should not be 0")
+	}
+	if secondEpoch == firstEpoch {
+		t.Fatalf("recreated room reused epoch %d", firstEpoch)
+	}
+}

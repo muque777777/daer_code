@@ -90,6 +90,19 @@ func (d *sessionDirectory) getByUser(userID string) *Session {
 	return d.sessions[d.users[userID]]
 }
 
+// allByUser 返回本节点该账号的全部连接；封禁广播需要关闭所有残留连接。
+func (d *sessionDirectory) allByUser(userID string) []*Session {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	sessions := make([]*Session, 0, 1)
+	for _, session := range d.sessions {
+		if session.userID == userID {
+			sessions = append(sessions, session)
+		}
+	}
+	return sessions
+}
+
 // get 返回本节点指定 sessionID 的会话；已断开时返回 nil。
 func (d *sessionDirectory) get(sessionID string) *Session {
 	d.mu.RLock()

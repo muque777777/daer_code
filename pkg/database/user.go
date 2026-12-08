@@ -15,14 +15,26 @@ var ErrRefreshTokenInvalid = errors.New("refresh token invalid")
 
 // User 是登录用户。
 type User struct {
-	UserID      string    `json:"user_id"`
-	OpenID      string    `json:"openid"`
-	UnionID     string    `json:"union_id"`
-	DeviceID    string    `json:"device_id"`
-	Nickname    string    `json:"nickname"`
-	AvatarURL   string    `json:"avatar_url"`
-	CreatedAt   time.Time `json:"created_at"`
-	LastLoginAt time.Time `json:"last_login_at"`
+	UserID      string     `json:"user_id"`
+	OpenID      string     `json:"openid"`
+	UnionID     string     `json:"union_id"`
+	DeviceID    string     `json:"device_id"`
+	Nickname    string     `json:"nickname"`
+	AvatarURL   string     `json:"avatar_url"`
+	BannedAt    *time.Time `json:"banned_at,omitempty"`
+	BanUntil    *time.Time `json:"ban_until,omitempty"`
+	BanReason   string     `json:"ban_reason,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+	LastLoginAt time.Time  `json:"last_login_at"`
+}
+
+// BanActive 判断用户在 now 时刻是否仍处于封禁状态。
+// banned_at 为空表示从未封禁；ban_until 为空表示永久封禁。
+func (u User) BanActive(now time.Time) bool {
+	if u.BannedAt == nil {
+		return false
+	}
+	return u.BanUntil == nil || u.BanUntil.After(now)
 }
 
 // RefreshToken 是一条待写入的刷新令牌记录；TokenHash 是令牌明文的 SHA-256。
@@ -64,14 +76,27 @@ var userSchemaMigration = migration{version: 7, statements: []string{
 		ON daer_refresh_tokens (user_id) WHERE revoked_at IS NULL`,
 }}
 
-const userColumns = `user_id, openid, unionid, device_id, nickname, avatar_url, created_at, last_login_at`
+const userColumns = `user_id, openid, unionid, device_id, nickname, avatar_url, created_at, last_login_at, banned_at, ban_until, ban_reason`
+
+// nullableTime 把可空时间列转换为指针，供 JSON 序列化区分“未封禁”与“永久封禁”。
+func nullableTime(t sql.NullTime) *time.Time {
+	if !t.Valid {
+		return nil
+	}
+	value := t.Time
+	return &value
+}
 
 func scanUser(row interface{ Scan(...any) error }) (User, error) {
 	var u User
+	var bannedAt, banUntil sql.NullTime
 	if err := row.Scan(&u.UserID, &u.OpenID, &u.UnionID, &u.DeviceID,
-		&u.Nickname, &u.AvatarURL, &u.CreatedAt, &u.LastLoginAt); err != nil {
+		&u.Nickname, &u.AvatarURL, &u.CreatedAt, &u.LastLoginAt,
+		&bannedAt, &banUntil, &u.BanReason); err != nil {
 		return User{}, err
 	}
+	u.BannedAt = nullableTime(bannedAt)
+	u.BanUntil = nullableTime(banUntil)
 	return u, nil
 }
 
@@ -93,10 +118,14 @@ func (s *Store) UpsertUserByOpenID(ctx context.Context, openID, unionID, nicknam
 
 	var u User
 	var created bool
+	var bannedAt, banUntil sql.NullTime
 	if err := row.Scan(&u.UserID, &u.OpenID, &u.UnionID, &u.DeviceID,
-		&u.Nickname, &u.AvatarURL, &u.CreatedAt, &u.LastLoginAt, &created); err != nil {
+		&u.Nickname, &u.AvatarURL, &u.CreatedAt, &u.LastLoginAt,
+		&bannedAt, &banUntil, &u.BanReason, &created); err != nil {
 		return User{}, false, err
 	}
+	u.BannedAt = nullableTime(bannedAt)
+	u.BanUntil = nullableTime(banUntil)
 	return u, created, nil
 }
 
@@ -111,10 +140,14 @@ func (s *Store) UpsertUserByDevice(ctx context.Context, deviceID string) (User, 
 
 	var u User
 	var created bool
+	var bannedAt, banUntil sql.NullTime
 	if err := row.Scan(&u.UserID, &u.OpenID, &u.UnionID, &u.DeviceID,
-		&u.Nickname, &u.AvatarURL, &u.CreatedAt, &u.LastLoginAt, &created); err != nil {
+		&u.Nickname, &u.AvatarURL, &u.CreatedAt, &u.LastLoginAt,
+		&bannedAt, &banUntil, &u.BanReason, &created); err != nil {
 		return User{}, false, err
 	}
+	u.BannedAt = nullableTime(bannedAt)
+	u.BanUntil = nullableTime(banUntil)
 	return u, created, nil
 }
 

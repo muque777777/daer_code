@@ -1231,7 +1231,7 @@ func (x *LocationConflict) GetUserIdB() string {
 	return ""
 }
 
-// PlayerLocation 处于位置相近关系中的玩家坐标，用于确认弹窗展示大致位置。
+// PlayerLocation 玩家上报的坐标，用于位置相近确认弹窗与同房位置展示。
 type PlayerLocation struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	UserId        string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"` // 玩家 user_id。
@@ -1633,8 +1633,10 @@ type RoomState struct {
 	DissolveVote *DissolveVote `protobuf:"bytes,18,opt,name=dissolve_vote,json=dissolveVote,proto3" json:"dissolve_vote,omitempty"`
 	// 下一轮解散投票最早可发起时间（Unix 毫秒）；0 表示可立即发起。
 	VoteCooldownUntilMs int64 `protobuf:"varint,19,opt,name=vote_cooldown_until_ms,json=voteCooldownUntilMs,proto3" json:"vote_cooldown_until_ms,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// 房间内所有已上报位置的玩家坐标，无论是否与其他玩家相近。
+	Locations     []*PlayerLocation `protobuf:"bytes,20,rep,name=locations,proto3" json:"locations,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RoomState) Reset() {
@@ -1798,6 +1800,13 @@ func (x *RoomState) GetVoteCooldownUntilMs() int64 {
 		return x.VoteCooldownUntilMs
 	}
 	return 0
+}
+
+func (x *RoomState) GetLocations() []*PlayerLocation {
+	if x != nil {
+		return x.Locations
+	}
+	return nil
 }
 
 // PlayerScore 本场战绩中的单个玩家得分。
@@ -2136,7 +2145,8 @@ func (x *DissolveVoteResult) GetAgreeSeats() []int32 {
 }
 
 // RoomEvent 是服务端下行（kind=2 / kind=3）的房间与牌局事件。
-// 同一房间内 seq 严格递增；epoch 变化表示房间被迁移或恢复，客户端必须丢弃本地状态。
+// 每个房间实例拥有独立的 epoch；同一房间内 seq 严格递增。
+// 客户端发现 epoch 变化时必须清空 seq 窗口与本地房间状态，再按新房间重新计数。
 type RoomEvent struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Body:
@@ -2502,7 +2512,7 @@ const file_api_proto_room_proto_rawDesc = "" +
 	"\x0einitiator_seat\x18\x01 \x01(\x05R\rinitiatorSeat\x12\x1f\n" +
 	"\vagree_seats\x18\x02 \x03(\x05R\n" +
 	"agreeSeats\x12#\n" +
-	"\rpending_seats\x18\x03 \x03(\x05R\fpendingSeats\"\xb4\x06\n" +
+	"\rpending_seats\x18\x03 \x03(\x05R\fpendingSeats\"\xec\x06\n" +
 	"\tRoomState\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x19\n" +
 	"\bowner_id\x18\x02 \x01(\tR\aownerId\x12\x1b\n" +
@@ -2525,7 +2535,8 @@ const file_api_proto_room_proto_rawDesc = "" +
 	"\x12conflict_locations\x18\x10 \x03(\v2\x18.daer.api.PlayerLocationR\x11conflictLocations\x12)\n" +
 	"\x10protocol_version\x18\x11 \x01(\x05R\x0fprotocolVersion\x12;\n" +
 	"\rdissolve_vote\x18\x12 \x01(\v2\x16.daer.api.DissolveVoteR\fdissolveVote\x123\n" +
-	"\x16vote_cooldown_until_ms\x18\x13 \x01(\x03R\x13voteCooldownUntilMs\"l\n" +
+	"\x16vote_cooldown_until_ms\x18\x13 \x01(\x03R\x13voteCooldownUntilMs\x126\n" +
+	"\tlocations\x18\x14 \x03(\v2\x18.daer.api.PlayerLocationR\tlocations\"l\n" +
 	"\vPlayerScore\x12\x12\n" +
 	"\x04seat\x18\x01 \x01(\x05R\x04seat\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x1a\n" +
@@ -2671,24 +2682,25 @@ var file_api_proto_room_proto_depIdxs = []int32{
 	16, // 20: daer.api.RoomState.location_conflicts:type_name -> daer.api.LocationConflict
 	17, // 21: daer.api.RoomState.conflict_locations:type_name -> daer.api.PlayerLocation
 	21, // 22: daer.api.RoomState.dissolve_vote:type_name -> daer.api.DissolveVote
-	23, // 23: daer.api.SessionSummary.scores:type_name -> daer.api.PlayerScore
-	20, // 24: daer.api.GameStartEvent.players:type_name -> daer.api.RoomPlayer
-	3,  // 25: daer.api.GameStartEvent.rules:type_name -> daer.api.GameRuleConfig
-	22, // 26: daer.api.RoomEvent.room:type_name -> daer.api.RoomState
-	25, // 27: daer.api.RoomEvent.start:type_name -> daer.api.GameStartEvent
-	29, // 28: daer.api.RoomEvent.state:type_name -> daer.api.GameState
-	30, // 29: daer.api.RoomEvent.result:type_name -> daer.api.GameResult
-	31, // 30: daer.api.RoomEvent.voice:type_name -> daer.api.VoiceEvent
-	18, // 31: daer.api.RoomEvent.location_conflict:type_name -> daer.api.LocationConflictEvent
-	19, // 32: daer.api.RoomEvent.snapshot:type_name -> daer.api.RoomSnapshot
-	28, // 33: daer.api.RoomEvent.closed:type_name -> daer.api.RoomClosed
-	26, // 34: daer.api.RoomEvent.vote_result:type_name -> daer.api.DissolveVoteResult
-	24, // 35: daer.api.RoomClosed.summary:type_name -> daer.api.SessionSummary
-	36, // [36:36] is the sub-list for method output_type
-	36, // [36:36] is the sub-list for method input_type
-	36, // [36:36] is the sub-list for extension type_name
-	36, // [36:36] is the sub-list for extension extendee
-	0,  // [0:36] is the sub-list for field type_name
+	17, // 23: daer.api.RoomState.locations:type_name -> daer.api.PlayerLocation
+	23, // 24: daer.api.SessionSummary.scores:type_name -> daer.api.PlayerScore
+	20, // 25: daer.api.GameStartEvent.players:type_name -> daer.api.RoomPlayer
+	3,  // 26: daer.api.GameStartEvent.rules:type_name -> daer.api.GameRuleConfig
+	22, // 27: daer.api.RoomEvent.room:type_name -> daer.api.RoomState
+	25, // 28: daer.api.RoomEvent.start:type_name -> daer.api.GameStartEvent
+	29, // 29: daer.api.RoomEvent.state:type_name -> daer.api.GameState
+	30, // 30: daer.api.RoomEvent.result:type_name -> daer.api.GameResult
+	31, // 31: daer.api.RoomEvent.voice:type_name -> daer.api.VoiceEvent
+	18, // 32: daer.api.RoomEvent.location_conflict:type_name -> daer.api.LocationConflictEvent
+	19, // 33: daer.api.RoomEvent.snapshot:type_name -> daer.api.RoomSnapshot
+	28, // 34: daer.api.RoomEvent.closed:type_name -> daer.api.RoomClosed
+	26, // 35: daer.api.RoomEvent.vote_result:type_name -> daer.api.DissolveVoteResult
+	24, // 36: daer.api.RoomClosed.summary:type_name -> daer.api.SessionSummary
+	37, // [37:37] is the sub-list for method output_type
+	37, // [37:37] is the sub-list for method input_type
+	37, // [37:37] is the sub-list for extension type_name
+	37, // [37:37] is the sub-list for extension extendee
+	0,  // [0:37] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_room_proto_init() }

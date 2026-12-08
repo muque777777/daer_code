@@ -27,6 +27,11 @@ type TicketConsumer interface {
 	Consume(ctx context.Context, token string) (cache.Ticket, error)
 }
 
+// BanChecker 在升级前复核账号封禁状态，阻止封禁前签发的票据继续建连。
+type BanChecker interface {
+	IsUserBanned(ctx context.Context, userID string) (bool, error)
+}
+
 // Router 把网关收到的房间/行牌指令路由到房间层；由 room.Manager 实现。
 type Router interface {
 	Create(ctx context.Context, conn room.Conn, req *daerapi.CreateRoomRequest) error
@@ -54,6 +59,10 @@ type Server struct {
 	leases  *cache.SessionLeaseStore
 	// profiles 订阅资料变更；nil 时不同步昵称，仅依赖重连签票刷新。
 	profiles *cache.ProfileNotifier
+	// bans 订阅全节点封禁广播；nil 时仅依赖登录与签票拦截。
+	bans *cache.BanNotifier
+	// banCheck 在握手前复核封禁，关闭“封禁前签发、封禁后使用”的票据窗口。
+	banCheck BanChecker
 }
 
 func NewServer(cfg Config, tickets TicketConsumer, router Router, log *slog.Logger) *Server {
@@ -88,6 +97,16 @@ func (s *Server) SetProfileNotifier(store *cache.ProfileNotifier) {
 	s.profiles = store
 }
 
+// SetBanNotifier 启用封禁广播；store 为 nil 时仅依赖登录与签票拦截。
+func (s *Server) SetBanNotifier(store *cache.BanNotifier) {
+	s.bans = store
+}
+
+// SetBanChecker 启用握手前封禁复核；checker 为 nil 时跳过该检查。
+func (s *Server) SetBanChecker(checker BanChecker) {
+	s.banCheck = checker
+}
+
 // SessionView 是在线会话的管理端展示字段。
 type SessionView struct {
 	UserID      string    `json:"user_id"`
@@ -120,6 +139,9 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 	if s.profiles != nil {
 		go s.profiles.Subscribe(ctx, s.handleProfileUpdate)
+	}
+	if s.bans != nil {
+		go s.bans.SubscribeBans(ctx, s.handleBan)
 	}
 	server := &http.Server{
 		Addr:              s.cfg.Addr,
@@ -194,6 +216,12 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusUnauthorized, "invalid or expired ticket")
 		return
 	}
+	if s.banCheck != nil {
+		if banned, checkErr := s.banCheck.IsUserBanned(r.Context(), ticket.UserID); checkErr == nil && banned {
+			writeJSONError(w, http.StatusForbidden, "account banned")
+			return
+		}
+	}
 
 	opts := &websocket.AcceptOptions{
 		InsecureSkipVerify: s.cfg.AllowAllOrigins,
@@ -245,6 +273,21 @@ func (s *Server) handleKick(notice cache.KickNotice) {
 		reason = "session replaced"
 	}
 	go sess.kick(code, reason)
+}
+
+// handleBan 处理全节点封禁广播，关闭本节点该账号的全部连接。
+// 客户端收到 4003 后应停止自动重连；重新签票会被 Meta 拒绝。
+func (s *Server) handleBan(notice cache.BanNotice) {
+	sessions := s.dir.allByUser(notice.UserID)
+	for _, sess := range sessions {
+		s.log.Info("kick banned session", "user_id", notice.UserID, "conn_id", sess.connID,
+			"until", notice.Until)
+		go func(sess *Session) {
+			// 先同步补一个错误帧，客户端可在断开前展示具体原因。
+			sess.sendWireErrorNow(daerapi.ErrorCode_ERROR_CODE_ACCOUNT_BANNED, "account banned")
+			sess.kick(closeCodeAccountBanned, "account banned")
+		}(sess)
+	}
 }
 
 // handleProfileUpdate 在资料变更后刷新本节点会话昵称，并同步到用户所在房间。

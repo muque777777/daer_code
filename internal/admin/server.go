@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/muque777777/daer_code/internal/metrics"
 	"github.com/muque777777/daer_code/internal/room"
@@ -58,6 +59,18 @@ type BillingStore interface {
 	ListUserConsumption(ctx context.Context, userID string, page, pageSize int) ([]database.ConsumeRow, int, error)
 }
 
+// ModerationStore 提供账号封禁写入与审计查询；由 database.Store 实现。
+type ModerationStore interface {
+	BanUser(ctx context.Context, userID, reason, operator, sourceIP string, until *time.Time) (database.User, error)
+	UnbanUser(ctx context.Context, userID, reason, operator, sourceIP string) (database.User, error)
+	ListUserBans(ctx context.Context, userID string, page, pageSize int) ([]database.UserBanRecord, int, error)
+}
+
+// BanPublisher 广播封禁事件；由 pkg/cache.BanNotifier 实现。
+type BanPublisher interface {
+	PublishBan(ctx context.Context, userID, reason string, until *time.Time) error
+}
+
 // SessionView 是在线会话的展示字段；节点后台返回，聚合后台合并去重。
 type SessionView struct {
 	UserID      string    `json:"user_id"`
@@ -77,6 +90,8 @@ type Config struct {
 	Metrics      *metrics.Registry
 	MetricsStore MetricsStore
 	BillingStore BillingStore
+	Moderation   ModerationStore
+	Bans         BanPublisher
 	// Sessions 返回本节点在线会话；无网关的进程返回空。
 	Sessions func() []SessionView
 	Log      *slog.Logger
@@ -127,6 +142,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/users", s.auth(withQueryTimeout(s.handleUsers)))
 	mux.HandleFunc("GET /api/users/{id}", s.auth(withQueryTimeout(s.handleUserDetail)))
 	mux.HandleFunc("GET /api/users/{id}/billing", s.auth(withQueryTimeout(s.handleUserBilling)))
+	mux.HandleFunc("GET /api/users/{id}/bans", s.auth(withQueryTimeout(s.handleUserBans)))
+	mux.HandleFunc("POST /api/users/{id}/ban", s.auth(withQueryTimeout(s.handleBanUser)))
+	mux.HandleFunc("POST /api/users/{id}/unban", s.auth(withQueryTimeout(s.handleUnbanUser)))
 	mux.HandleFunc("GET /api/rounds", s.auth(withQueryTimeout(s.handleRounds)))
 	mux.HandleFunc("GET /api/rounds/{id}", s.auth(withQueryTimeout(s.handleRoundDetail)))
 	mux.HandleFunc("GET /api/timeseries", s.auth(withQueryTimeout(s.handleTimeseries)))
@@ -273,6 +291,157 @@ func (s *Server) handleUserDetail(w http.ResponseWriter, r *http.Request) {
 		"room_id": s.cfg.Rooms.RoomOf(userID),
 		"rounds":  rounds,
 	})
+}
+
+// 封禁参数上限：原因 200 字，时长 10 年，操作人 64 字。
+const (
+	maxBanReasonRunes   = 200
+	maxBanOperatorRunes = 64
+	maxBanDuration      = 10 * 365 * 24 * time.Hour
+)
+
+type banRequest struct {
+	Reason          string `json:"reason"`
+	DurationSeconds int64  `json:"duration_seconds"`
+	Operator        string `json:"operator"`
+}
+
+// handleBanUser 封禁账号并广播踢下线；duration_seconds 为 0 表示永久封禁。
+func (s *Server) handleBanUser(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Moderation == nil {
+		writeError(w, http.StatusServiceUnavailable, "moderation store unavailable")
+		return
+	}
+	userID := strings.TrimSpace(r.PathValue("id"))
+	if userID == "" {
+		writeError(w, http.StatusBadRequest, "user id is required")
+		return
+	}
+	var req banRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		writeError(w, http.StatusBadRequest, "reason is required")
+		return
+	}
+	if utf8.RuneCountInString(reason) > maxBanReasonRunes {
+		writeError(w, http.StatusBadRequest, "reason is too long")
+		return
+	}
+	if req.DurationSeconds < 0 || req.DurationSeconds > int64(maxBanDuration/time.Second) {
+		writeError(w, http.StatusBadRequest, "duration is out of range")
+		return
+	}
+	operator := strings.TrimSpace(req.Operator)
+	if operator == "" {
+		operator = "admin"
+	}
+	if utf8.RuneCountInString(operator) > maxBanOperatorRunes {
+		writeError(w, http.StatusBadRequest, "operator is too long")
+		return
+	}
+	var until *time.Time
+	if req.DurationSeconds > 0 {
+		expiresAt := time.Now().Add(time.Duration(req.DurationSeconds) * time.Second)
+		until = &expiresAt
+	}
+
+	user, err := s.cfg.Moderation.BanUser(r.Context(), userID, reason, operator, clientIP(r), until)
+	if errors.Is(err, database.ErrUserNotFound) {
+		writeError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	if err != nil {
+		s.logError("ban user", err)
+		writeError(w, http.StatusInternalServerError, "ban failed")
+		return
+	}
+	s.publishBan(userID, reason, until)
+	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+}
+
+// handleUnbanUser 解除封禁；解封不恢复已撤销的刷新令牌，用户需重新登录。
+func (s *Server) handleUnbanUser(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Moderation == nil {
+		writeError(w, http.StatusServiceUnavailable, "moderation store unavailable")
+		return
+	}
+	userID := strings.TrimSpace(r.PathValue("id"))
+	if userID == "" {
+		writeError(w, http.StatusBadRequest, "user id is required")
+		return
+	}
+	var req banRequest
+	if r.ContentLength > 0 {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if utf8.RuneCountInString(reason) > maxBanReasonRunes {
+		writeError(w, http.StatusBadRequest, "reason is too long")
+		return
+	}
+	operator := strings.TrimSpace(req.Operator)
+	if operator == "" {
+		operator = "admin"
+	}
+	if utf8.RuneCountInString(operator) > maxBanOperatorRunes {
+		writeError(w, http.StatusBadRequest, "operator is too long")
+		return
+	}
+
+	user, err := s.cfg.Moderation.UnbanUser(r.Context(), userID, reason, operator, clientIP(r))
+	if errors.Is(err, database.ErrUserNotFound) {
+		writeError(w, http.StatusNotFound, "user not found")
+		return
+	}
+	if err != nil {
+		s.logError("unban user", err)
+		writeError(w, http.StatusInternalServerError, "unban failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+}
+
+// handleUserBans 返回某个用户的封禁/解封审计记录。
+func (s *Server) handleUserBans(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Moderation == nil {
+		writeError(w, http.StatusServiceUnavailable, "moderation store unavailable")
+		return
+	}
+	page, pageSize := pageQuery(r)
+	records, total, err := s.cfg.Moderation.ListUserBans(r.Context(), r.PathValue("id"), page, pageSize)
+	if err != nil {
+		s.logError("list user bans", err)
+		writeError(w, http.StatusInternalServerError, "query failed")
+		return
+	}
+	if records == nil {
+		records = []database.UserBanRecord{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"bans":      records,
+		"total":     total,
+		"page":      page,
+		"page_size": pageSize,
+	})
+}
+
+// publishBan 尽力广播封禁事件；Redis 故障不影响数据库封禁结果。
+func (s *Server) publishBan(userID, reason string, until *time.Time) {
+	if s.cfg.Bans == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := s.cfg.Bans.PublishBan(ctx, userID, reason, until); err != nil {
+		s.cfg.Log.Warn("publish ban notice failed", "user_id", userID, "error", err)
+	}
 }
 
 func (s *Server) handleUserBilling(w http.ResponseWriter, r *http.Request) {

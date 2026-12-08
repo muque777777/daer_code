@@ -291,7 +291,7 @@ func statusFor(code string) int {
 		return http.StatusBadRequest
 	case apperr.CodeUnauthenticated:
 		return http.StatusUnauthorized
-	case apperr.CodePermissionDenied:
+	case apperr.CodePermissionDenied, apperr.CodeUserBanned:
 		return http.StatusForbidden
 	case apperr.CodeRateLimited:
 		return http.StatusTooManyRequests

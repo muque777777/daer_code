@@ -109,6 +109,7 @@ enum ErrorCode {
   ERROR_CODE_SESSION_EXPIRED = 1003;    // access token 过期，需要刷新后重连。
   ERROR_CODE_SESSION_KICKED = 1004;     // 会话已被新连接顶替。
   ERROR_CODE_MALFORMED_FRAME = 1005;    // 帧格式非法（长度、版本、类型、payload 解码失败）。
+  ERROR_CODE_ACCOUNT_BANNED = 1006;     // 账号已被封禁，客户端不应自动重连。
 
   // 2xxx：房间
   ERROR_CODE_ROOM_NOT_FOUND = 2001;     // 房间号不存在或已解散。

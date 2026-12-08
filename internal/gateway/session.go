@@ -38,6 +38,9 @@ const (
 // closeCodeSessionReplaced 表示同一账号在别处建立了新连接，本连接被替换。
 const closeCodeSessionReplaced websocket.StatusCode = 4001
 
+// closeCodeAccountBanned 表示账号已被封禁，客户端不应自动重连。
+const closeCodeAccountBanned websocket.StatusCode = 4003
+
 // Session 是一条已完成票据校验的 WebSocket 会话。
 // 读循环、写循环与心跳看门狗共同管理连接生命周期。
 type Session struct {
@@ -503,6 +506,24 @@ func (s *Session) replyError(reqID uint32, err error) {
 		message = "internal error"
 	}
 	s.sendWireError(code, message, reqID)
+}
+
+// sendWireError 直接尽力发送一个错误控制帧；用于断开前需要立即送达的场景。
+func (s *Session) sendWireErrorNow(code daerapi.ErrorCode, message string) {
+	payload, err := proto.Marshal(&daerapi.Control{Body: &daerapi.Control_Error{Error: &daerapi.WireError{
+		Code:    code,
+		Message: message,
+	}}})
+	if err != nil {
+		return
+	}
+	frame, err := protocol.EncodeFrame(protocol.Header{Version: protocol.Version, Kind: protocol.KindControl}, payload)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_ = s.conn.Write(ctx, websocket.MessageBinary, frame)
 }
 
 func (s *Session) sendWireError(code daerapi.ErrorCode, message string, reqID uint32) {

@@ -87,6 +87,7 @@ const (
 	ErrorCode_ERROR_CODE_SESSION_EXPIRED     ErrorCode = 1003 // access token 过期，需要刷新后重连。
 	ErrorCode_ERROR_CODE_SESSION_KICKED      ErrorCode = 1004 // 会话已被新连接顶替。
 	ErrorCode_ERROR_CODE_MALFORMED_FRAME     ErrorCode = 1005 // 帧格式非法（长度、版本、类型、payload 解码失败）。
+	ErrorCode_ERROR_CODE_ACCOUNT_BANNED      ErrorCode = 1006 // 账号已被封禁，客户端不应自动重连。
 	// 2xxx：房间
 	ErrorCode_ERROR_CODE_ROOM_NOT_FOUND            ErrorCode = 2001 // 房间号不存在或已解散。
 	ErrorCode_ERROR_CODE_ROOM_FULL                 ErrorCode = 2002 // 房间已满 3 人。
@@ -119,6 +120,7 @@ var (
 		1003: "ERROR_CODE_SESSION_EXPIRED",
 		1004: "ERROR_CODE_SESSION_KICKED",
 		1005: "ERROR_CODE_MALFORMED_FRAME",
+		1006: "ERROR_CODE_ACCOUNT_BANNED",
 		2001: "ERROR_CODE_ROOM_NOT_FOUND",
 		2002: "ERROR_CODE_ROOM_FULL",
 		2003: "ERROR_CODE_ALREADY_IN_ROOM",
@@ -145,6 +147,7 @@ var (
 		"ERROR_CODE_SESSION_EXPIRED":           1003,
 		"ERROR_CODE_SESSION_KICKED":            1004,
 		"ERROR_CODE_MALFORMED_FRAME":           1005,
+		"ERROR_CODE_ACCOUNT_BANNED":            1006,
 		"ERROR_CODE_ROOM_NOT_FOUND":            2001,
 		"ERROR_CODE_ROOM_FULL":                 2002,
 		"ERROR_CODE_ALREADY_IN_ROOM":           2003,
@@ -851,7 +854,7 @@ const file_api_proto_wire_proto_rawDesc = "" +
 	"\x10GO_AWAY_SHUTDOWN\x10\x01\x12\x1b\n" +
 	"\x17GO_AWAY_SAME_USER_LOGIN\x10\x02\x12\x1b\n" +
 	"\x17GO_AWAY_KICKED_BY_ADMIN\x10\x03\x12 \n" +
-	"\x1cGO_AWAY_TOO_MANY_CONNECTIONS\x10\x04*\x99\x06\n" +
+	"\x1cGO_AWAY_TOO_MANY_CONNECTIONS\x10\x04*\xb9\x06\n" +
 	"\tErrorCode\x12\x1a\n" +
 	"\x16ERROR_CODE_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1aERROR_CODE_UNAUTHENTICATED\x10\xe9\a\x12#\n" +
@@ -859,6 +862,7 @@ const file_api_proto_wire_proto_rawDesc = "" +
 	"\x1aERROR_CODE_SESSION_EXPIRED\x10\xeb\a\x12\x1e\n" +
 	"\x19ERROR_CODE_SESSION_KICKED\x10\xec\a\x12\x1f\n" +
 	"\x1aERROR_CODE_MALFORMED_FRAME\x10\xed\a\x12\x1e\n" +
+	"\x19ERROR_CODE_ACCOUNT_BANNED\x10\xee\a\x12\x1e\n" +
 	"\x19ERROR_CODE_ROOM_NOT_FOUND\x10\xd1\x0f\x12\x19\n" +
 	"\x14ERROR_CODE_ROOM_FULL\x10\xd2\x0f\x12\x1f\n" +
 	"\x1aERROR_CODE_ALREADY_IN_ROOM\x10\xd3\x0f\x12\x1a\n" +

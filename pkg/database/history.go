@@ -113,6 +113,7 @@ var migrations = []migration{
 	adminQueryIndexMigration,
 	compactSchemaMigration,
 	roundHistoryPartitionMigration,
+	userBanMigration,
 }
 
 // compactSchemaMigration 按目标体量（注册千万、日活五十万、同时在线五万）精简字段：

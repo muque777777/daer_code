@@ -178,7 +178,8 @@ func statusFor(code string) int {
 		return http.StatusBadRequest
 	case apperr.CodeUnauthenticated:
 		return http.StatusUnauthorized
-	case apperr.CodePermissionDenied, apperr.CodeCompetitionForbidden, apperr.CodeCompetitionMemberRequired:
+	case apperr.CodePermissionDenied, apperr.CodeUserBanned,
+		apperr.CodeCompetitionForbidden, apperr.CodeCompetitionMemberRequired:
 		return http.StatusForbidden
 	case apperr.CodeCompetitionNotFound, apperr.CodeRoundNotFound,
 		apperr.CodeShopProductNotFound, apperr.CodeShopOrderNotFound:

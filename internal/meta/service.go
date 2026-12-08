@@ -18,6 +18,11 @@ type UserRepo interface {
 	UpsertUserByDevice(ctx context.Context, deviceID string) (database.User, bool, error)
 }
 
+// UserReader 是可选能力：能按 user_id 读取用户时，登录后各入口会额外校验封禁状态。
+type UserReader interface {
+	GetUser(ctx context.Context, userID string) (database.User, error)
+}
+
 // RefreshRepo 是刷新令牌的持久化能力。
 type RefreshRepo interface {
 	InsertRefreshToken(ctx context.Context, token database.RefreshToken) error
@@ -161,6 +166,16 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (*LoginResul
 	if err != nil {
 		return nil, apperr.Errorf(apperr.CodeInternal, "rotate refresh token: %v", err)
 	}
+	// 封禁后旧的 access token 可能仍在有效期内，刷新入口必须再次校验。
+	if reader, ok := s.deps.Users.(UserReader); ok {
+		if user, getErr := reader.GetUser(ctx, userID); getErr == nil {
+			if banErr := bannedError(user, s.deps.Now()); banErr != nil {
+				// 撤销刚轮换出的刷新令牌，避免封禁用户继续续期。
+				_ = s.deps.Refresh.RevokeUserRefreshTokens(ctx, userID)
+				return nil, banErr
+			}
+		}
+	}
 
 	accessToken, _, err := s.deps.Signer.Sign(userID, sessionID)
 	if err != nil {
@@ -183,11 +198,13 @@ func (s *Service) IssueTicket(ctx context.Context, accessToken string) (*TicketR
 	}
 	// 昵称随票据下发，网关建立房间成员时无需再查库。每次签票都读库，
 	// 保证资料更新后重连或换端立即拿到新昵称；签票已按 IP+device 限流，开销可忽略。
+	// 同一处查询同时拦截已封禁账号，阻止其重新建立 WebSocket。
 	nickname := ""
-	if reader, ok := s.deps.Users.(interface {
-		GetUser(context.Context, string) (database.User, error)
-	}); ok {
+	if reader, ok := s.deps.Users.(UserReader); ok {
 		if user, getErr := reader.GetUser(ctx, claims.UserID); getErr == nil {
+			if banErr := bannedError(user, s.deps.Now()); banErr != nil {
+				return nil, banErr
+			}
 			nickname = user.Nickname
 			// 资料未完善（昵称为空）不允许建立 WebSocket，避免无效会话进入在线统计。
 			if strings.TrimSpace(nickname) == "" {
@@ -210,6 +227,9 @@ func (s *Service) VerifyAccess(accessToken string) (Claims, error) {
 }
 
 func (s *Service) startSession(ctx context.Context, user database.User, device string, created bool) (*LoginResult, error) {
+	if err := bannedError(user, s.deps.Now()); err != nil {
+		return nil, err
+	}
 	sessionID, err := newUUID()
 	if err != nil {
 		return nil, apperr.Errorf(apperr.CodeInternal, "generate session id: %v", err)
@@ -247,6 +267,18 @@ func (s *Service) startSession(ctx context.Context, user database.User, device s
 		Created:      created,
 		NeedProfile:  user.Nickname == "",
 	}, nil
+}
+
+// bannedError 在账号处于封禁期时返回 USER_BANNED；到期封禁自然放行。
+func bannedError(user database.User, now time.Time) error {
+	if !user.BanActive(now) {
+		return nil
+	}
+	if user.BanUntil != nil {
+		return apperr.New(apperr.CodeUserBanned,
+			"account banned until "+user.BanUntil.UTC().Format(time.RFC3339))
+	}
+	return apperr.New(apperr.CodeUserBanned, "account permanently banned")
 }
 
 func validDeviceID(deviceID string) bool {

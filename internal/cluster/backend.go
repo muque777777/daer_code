@@ -16,6 +16,7 @@ import (
 
 const (
 	roomOwnerPrefix = "daer:room:owner:"
+	roomEpochKey    = "daer:room:epoch"
 	nodeKeyPrefix   = "daer:node:"
 	nodeChanPrefix  = "daer:node:chan:"
 	// defaultNodeTTL 是节点存活键的过期时间，需大于心跳间隔。
@@ -149,6 +150,16 @@ func (b *RedisBackend) NodeAlive(ctx context.Context, nodeID string) (bool, erro
 
 func (b *RedisBackend) ReserveRoom(ctx context.Context, roomID, nodeID string) (bool, error) {
 	return b.rdb.SetNX(ctx, roomOwnerPrefix+roomID, nodeID, 0).Result()
+}
+
+// NextRoomEpoch 分配全局递增的房间世代号，避免同一连接先后进入不同房间时 epoch 重复。
+// 返回值限定在 1..65535；0 保留给“未指定”。
+func (b *RedisBackend) NextRoomEpoch(ctx context.Context) (uint16, error) {
+	v, err := b.rdb.Incr(ctx, roomEpochKey).Result()
+	if err != nil {
+		return 0, err
+	}
+	return uint16(uint64(v)%65535) + 1, nil
 }
 
 func (b *RedisBackend) RoomOwner(ctx context.Context, roomID string) (string, error) {

@@ -113,6 +113,10 @@
   .money { color: var(--yellow); font-variant-numeric: tabular-nums; }
   .billing-tabs { display: flex; gap: 8px; margin: 12px 0; }
   .billing-tabs button.active { border-color: var(--accent); color: var(--text); }
+  .ban-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
+  .ban-form { display: none; gap: 8px; align-items: center; flex-wrap: wrap; margin: 10px 0; }
+  .ban-form.open { display: flex; }
+  .ban-form input { min-width: 260px; }
   .overlay {
     position: fixed; inset: 0; background: rgba(0, 0, 0, .72); display: flex;
     align-items: center; justify-content: center; z-index: 50;
@@ -313,7 +317,7 @@
     </form>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>用户 ID</th><th>昵称</th><th>OpenID</th><th>最近登录</th></tr></thead>
+        <thead><tr><th>用户 ID</th><th>昵称</th><th>OpenID</th><th>状态</th><th>最近登录</th></tr></thead>
         <tbody id="users-body"></tbody>
       </table>
     </div>
@@ -409,8 +413,13 @@
     $("#token").focus();
   }
 
-  async function api(path) {
-    const res = await fetch(path, { headers: { Authorization: "Bearer " + state.token } });
+  async function api(path, options) {
+    const init = { method: (options && options.method) || "GET", headers: { Authorization: "Bearer " + state.token } };
+    if (options && options.body !== undefined) {
+      init.headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(options.body);
+    }
+    const res = await fetch(path, init);
     if (res.status === 401) {
       showLogin();
       throw new Error("unauthorized");
@@ -436,6 +445,18 @@
   function statusBadge(map, value) {
     const found = map[value] || [value || "-", "off"];
     return `<span class="badge ${found[1]}">${esc(found[0])}</span>`;
+  }
+  function banInfo(user) {
+    if (!user || !user.banned_at) return { active: false, label: "正常", cls: "on" };
+    const until = user.ban_until ? new Date(user.ban_until) : null;
+    if (until && !Number.isNaN(until.getTime()) && until.getTime() <= Date.now()) {
+      return { active: false, label: "已到期", cls: "off" };
+    }
+    return { active: true, label: until ? "封禁至 " + fmtTime(user.ban_until) : "永久封禁", cls: "warn" };
+  }
+  function banBadge(user) {
+    const info = banInfo(user);
+    return `<span class="badge ${info.cls}">${esc(info.label)}</span>`;
   }
 
   function startPolling() {
@@ -916,8 +937,9 @@
           <td>${esc(user.user_id)}</td>
           <td>${esc(user.nickname)}</td>
           <td>${esc(user.openid)}</td>
+          <td>${banBadge(user)}</td>
           <td>${fmtTime(user.last_login_at)}</td>
-        </tr>`).join("") : `<tr><td colspan="4" class="empty">没有匹配用户</td></tr>`;
+        </tr>`).join("") : `<tr><td colspan="5" class="empty">没有匹配用户</td></tr>`;
       renderPager($("#users-pager"), data.page || query.page, data.page_size || query.size,
         data.total || 0, (next) => { query.page = next; searchUsers(next); });
     } catch (err) {
@@ -930,6 +952,7 @@
     if (!target) return;
     try {
       target.innerHTML = `<div class="muted">加载用户信息…</div>`;
+      target.dataset.userId = userID;
       const [detail, billing] = await Promise.all([
         api("/api/users/" + encodeURIComponent(userID)),
         api(`/api/users/${encodeURIComponent(userID)}/billing?type=recharge&page=1&page_size=5`),
@@ -948,6 +971,30 @@
           <div><b>最近登录</b>${fmtTime(user.last_login_at)}</div>
           <div><b>当前房间</b>${esc(detail.room_id || "-")}</div>
         </div>
+        <h3>账号状态</h3>
+        <div class="kv">
+          <div><b>封禁状态</b>${banBadge(user)}</div>
+          <div><b>解封时间</b>${user.ban_until ? fmtTime(user.ban_until) : (user.banned_at ? "永久" : "-")}</div>
+          <div><b>封禁原因</b>${esc(user.ban_reason || "-")}</div>
+        </div>
+        <div class="ban-actions">
+          <button class="ghost" data-ban-action="toggle" data-user-id="${esc(user.user_id)}">${banInfo(user).active ? "修改封禁" : "封禁"}</button>
+          <button class="ghost" data-ban-action="unban" data-user-id="${esc(user.user_id)}" ${banInfo(user).active ? "" : "disabled"}>解封</button>
+        </div>
+        <div class="ban-form" data-ban-form>
+          <input data-ban-reason placeholder="封禁原因（必填，最多 200 字）" maxlength="200" />
+          <select data-ban-duration>
+            <option value="3600">1 小时</option>
+            <option value="86400">1 天</option>
+            <option value="604800" selected>7 天</option>
+            <option value="2592000">30 天</option>
+            <option value="0">永久封禁</option>
+          </select>
+          <button class="primary" data-ban-action="confirm" data-user-id="${esc(user.user_id)}">确认封禁</button>
+          <button class="ghost" data-ban-action="cancel">取消</button>
+        </div>
+        <h3>封禁记录</h3>
+        <div class="ban-history"><div class="muted">加载中…</div></div>
         <h3>钱包与充值</h3>
         <div class="wallet">
           <div><span>钻石余额</span><strong>${fmtNum(summary.diamonds)}</strong></div>
@@ -961,13 +1008,71 @@
         <div class="billing-box"></div>`;
       state.billing = { userID, type: "recharge", page: 1, size: 5, target };
       renderBilling(target, billing);
+      loadUserBans(user.user_id, target.querySelector(".ban-history"));
     } catch (err) {
       if (err.message !== "unauthorized") toast(err.message);
     }
   }
 
-  function roundsMiniTable(rounds) {
-    if (!rounds.length) return `<div class="empty">暂无牌局记录</div>`;
+  async function loadUserBans(userID, target) {
+    if (!target) return;
+    try {
+      const data = await api(`/api/users/${encodeURIComponent(userID)}/bans?page=1&page_size=10`);
+      const rows = data.bans || [];
+      target.innerHTML = rows.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>时间</th><th>动作</th><th>原因</th><th>操作人</th><th>到期时间</th></tr></thead>
+        <tbody>${rows.map((row) => `<tr>
+          <td>${fmtTime(row.created_at)}</td>
+          <td>${row.action === "ban" ? "封禁" : "解封"}</td>
+          <td>${esc(row.reason || "-")}</td>
+          <td>${esc(row.operator || "-")}</td>
+          <td>${row.action === "ban" ? (row.expires_at ? fmtTime(row.expires_at) : "永久") : "-"}</td>
+        </tr>`).join("")}</tbody></table></div>` : `<div class="empty">暂无封禁记录</div>`;
+    } catch (err) {
+      if (err.message !== "unauthorized") target.innerHTML = `<div class="muted">${esc(err.message)}</div>`;
+    }
+  }
+
+  async function banUser(userID, reason, durationSeconds, button) {
+    button.disabled = true;
+    try {
+      await api(`/api/users/${encodeURIComponent(userID)}/ban`, {
+        method: "POST",
+        body: { reason, duration_seconds: Number(durationSeconds) },
+      });
+      toast(Number(durationSeconds) === 0 ? "已永久封禁并踢下线" : "已封禁并踢下线");
+      refreshDetailByUserID(userID);
+    } catch (err) {
+      if (err.message !== "unauthorized") toast(err.message);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function unbanUser(userID, button) {
+    button.disabled = true;
+    try {
+      await api(`/api/users/${encodeURIComponent(userID)}/unban`, {
+        method: "POST",
+        body: { reason: "管理员解封" },
+      });
+      toast("已解封");
+      refreshDetailByUserID(userID);
+    } catch (err) {
+      if (err.message !== "unauthorized") toast(err.message);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function refreshDetailByUserID(userID) {
+    ["#user-detail", "#online-detail", "#recharge-detail"].forEach((selector) => {
+      const el = document.querySelector(selector);
+      if (el && el.dataset.userId === userID) loadUser(userID, selector);
+    });
+  }
+
+  function roundsMiniTable(rounds) {    if (!rounds.length) return `<div class="empty">暂无牌局记录</div>`;
     return `<div class="table-wrap"><table>
       <thead><tr><th>结束时间</th><th>房号</th><th>局号</th><th>结果</th><th>玩家得分</th></tr></thead>
       <tbody>${rounds.map((round) => `<tr data-round="${esc(round.round_id)}">
@@ -1206,6 +1311,36 @@
     if (!row) return;
     switchTab("rounds");
     loadRound(row.dataset.round);
+  });
+  document.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-ban-action]");
+    if (!button) return;
+    const detail = button.closest(".detail");
+    const userID = button.dataset.userId || (detail && detail.dataset.userId);
+    if (!detail || !userID) return;
+    const action = button.dataset.banAction;
+    const form = detail.querySelector("[data-ban-form]");
+    if (action === "toggle") {
+      if (form) form.classList.toggle("open");
+      return;
+    }
+    if (action === "cancel") {
+      if (form) form.classList.remove("open");
+      return;
+    }
+    if (action === "confirm") {
+      const reason = detail.querySelector("[data-ban-reason]").value.trim();
+      if (!reason) {
+        toast("请填写封禁原因");
+        return;
+      }
+      banUser(userID, reason, detail.querySelector("[data-ban-duration]").value, button);
+      return;
+    }
+    if (action === "unban") {
+      if (!confirm("确认解封该账号？")) return;
+      unbanUser(userID, button);
+    }
   });
   $("#recharge-body").addEventListener("click", (event) => {
     const row = event.target.closest("tr[data-user]");

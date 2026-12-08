@@ -145,6 +145,82 @@ func TestAdminRequiresToken(t *testing.T) {
 	}
 }
 
+type fakeModeration struct {
+	action   string
+	reason   string
+	operator string
+	sourceIP string
+	until    *time.Time
+	user     database.User
+}
+
+func (f *fakeModeration) BanUser(_ context.Context, userID, reason, operator, sourceIP string, until *time.Time) (database.User, error) {
+	f.action, f.reason, f.operator, f.sourceIP, f.until = "ban", reason, operator, sourceIP, until
+	return f.user, nil
+}
+
+func (f *fakeModeration) UnbanUser(_ context.Context, userID, reason, operator, sourceIP string) (database.User, error) {
+	f.action, f.reason, f.operator, f.sourceIP = "unban", reason, operator, sourceIP
+	return f.user, nil
+}
+
+func (f *fakeModeration) ListUserBans(context.Context, string, int, int) ([]database.UserBanRecord, int, error) {
+	return nil, 0, nil
+}
+
+type fakeBanPublisher struct {
+	calls  int
+	userID string
+	reason string
+	until  *time.Time
+}
+
+func (f *fakeBanPublisher) PublishBan(_ context.Context, userID, reason string, until *time.Time) error {
+	f.calls++
+	f.userID, f.reason, f.until = userID, reason, until
+	return nil
+}
+
+func TestBanAndUnbanEndpoints(t *testing.T) {
+	server, _ := newTestServer(t)
+	mod := &fakeModeration{user: database.User{UserID: "u-1", Nickname: "小明"}}
+	pub := &fakeBanPublisher{}
+	server.cfg.Moderation = mod
+	server.cfg.Bans = pub
+	handler := server.Handler()
+
+	post := func(path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+testToken)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := post("/api/users/u-1/ban", `{"reason":"恶意刷屏","duration_seconds":3600}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ban status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if mod.action != "ban" || mod.reason != "恶意刷屏" || mod.until == nil {
+		t.Fatalf("ban call = %+v", mod)
+	}
+	if pub.calls != 1 || pub.userID != "u-1" || pub.until == nil {
+		t.Fatalf("publish = %+v", pub)
+	}
+
+	if rec = post("/api/users/u-1/ban", `{"duration_seconds":3600}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing reason status = %d, want 400", rec.Code)
+	}
+
+	if rec = post("/api/users/u-1/unban", `{"reason":"申诉通过"}`); rec.Code != http.StatusOK {
+		t.Fatalf("unban status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if mod.action != "unban" || mod.reason != "申诉通过" {
+		t.Fatalf("unban call = %+v", mod)
+	}
+}
+
 func TestAdminStats(t *testing.T) {
 	server, registry := newTestServer(t)
 	registry.SessionOpened()

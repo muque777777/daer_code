@@ -6,6 +6,7 @@ import (
 	"runtime/debug"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -65,6 +66,9 @@ type Options struct {
 	ClaimRoom func(ctx context.Context, roomID string) (bool, error)
 	// ReserveRoom 在创建房间前预约房号；返回 false 表示房号已被占用。
 	ReserveRoom func(roomID string) (bool, error)
+	// NextEpoch 分配房间世代号；每个房间实例必须不同且非 0，避免同一连接先后进入
+	// 两个房间时 epoch 相同、seq 回退而被客户端丢弃。
+	NextEpoch func() (uint16, error)
 	// OnRoomRemoved 在房间解散或快照被丢弃后回调，用于清理集群元数据。
 	OnRoomRemoved func(roomID string)
 	// OnMemberRemoved 在单个成员被移出房间后回调，用于清理 userRoom 映射。
@@ -84,6 +88,9 @@ func (o *Options) applyDefaults() {
 	}
 	if o.NewID == nil {
 		o.NewID = newRoomID
+	}
+	if o.NextEpoch == nil {
+		o.NextEpoch = defaultNextEpoch
 	}
 	if o.TickInterval <= 0 {
 		o.TickInterval = 200 * time.Millisecond
@@ -210,7 +217,15 @@ type Room struct {
 	log  *slog.Logger
 }
 
-func newRoom(id string, owner Conn, req *daerapi.CreateRoomRequest, rules game.RuleConfig, opts Options) *Room {
+// epochCounter 在未配置 NextEpoch 时提供进程内递增的世代号。
+var epochCounter atomic.Uint32
+
+// defaultNextEpoch 返回 1..65535 的进程内递增世代号；0 保留给“未指定”。
+func defaultNextEpoch() (uint16, error) {
+	return uint16(epochCounter.Add(1)%65535) + 1, nil
+}
+
+func newRoom(id string, epoch uint16, owner Conn, req *daerapi.CreateRoomRequest, rules game.RuleConfig, opts Options) *Room {
 	gameMode := req.GetGameMode()
 	if gameMode == "" {
 		gameMode = "classic"
@@ -223,6 +238,7 @@ func newRoom(id string, owner Conn, req *daerapi.CreateRoomRequest, rules game.R
 	now := opts.Now()
 	r := &Room{
 		id:             id,
+		epoch:          epoch,
 		ownerID:        owner.UserID(),
 		gameMode:       gameMode,
 		competitionID:  req.GetCompetitionId(),

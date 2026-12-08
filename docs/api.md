@@ -1049,7 +1049,7 @@ WebSocket 消息分两类：Nakama 原生传输层帧（负责连接、进房与
 | 事件 | 广播内容 |
 | --- | --- |
 | 玩家加入/重连 | 在场其他玩家收到 `RoomState`（包含新玩家）；本次进入的玩家**只收到一条** `RoomSnapshot` |
-| 新玩家进房且与在场玩家位置相近 | `RoomState`（含 `location_conflicts`、`location_confirm_pending`、`conflict_locations`）+ `LocationConflictEvent`（昵称与大致坐标）；新进入者仍需以随后的 `RoomSnapshot` 为准 |
+| 新玩家进房且与在场玩家位置相近 | `RoomState`（含 `location_conflicts`、`location_confirm_pending`、`conflict_locations`）+ `LocationConflictEvent`（昵称与大致坐标）；新进入者仍需以随后的 `RoomSnapshot` 为准。`RoomState.locations` 始终包含房间内所有已上报位置的玩家坐标，与是否冲突无关 |
 | 玩家离开 | `RoomState`（房主离开时自动转移房主） |
 | 准备状态变化 | `RoomState` |
 | 所有人准备 | `RoomState`（status=playing）+ `GameStartEvent` |
@@ -1160,6 +1160,10 @@ message RoomState {
   repeated LocationConflict location_conflicts = 14; // 当前在线玩家之间的位置相近关系
   int32 location_confirm_pending = 15;              // 仍需确认的在线玩家数，>0 时阻止开局
   repeated PlayerLocation conflict_locations = 16;  // 冲突参与者坐标，供确认弹窗展示
+  int32 protocol_version = 17;
+  DissolveVote dissolve_vote = 18;            // 进行中的解散投票
+  int64 vote_cooldown_until_ms = 19;          // 下一轮解散投票最早可发起时间
+  repeated PlayerLocation locations = 20;     // 房间内所有已上报位置的玩家坐标（无论是否冲突）
 }
 
 message RoomSnapshot { // op_code=103，进房/重连者私发，一次恢复前端全部状态

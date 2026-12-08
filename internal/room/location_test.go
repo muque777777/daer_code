@@ -45,7 +45,7 @@ func TestApplyLocationRejectsAbnormalJump(t *testing.T) {
 	opts := Options{Now: func() time.Time { return now }}
 	opts.applyDefaults()
 	owner := newFakeConn("user-1", "sess-1")
-	r := newRoom("000001", owner, &daerapi.CreateRoomRequest{Lat: 30, Lng: 120}, game.DefaultRuleConfig(), opts)
+	r := newRoom("000001", 1, owner, &daerapi.CreateRoomRequest{Lat: 30, Lng: 120}, game.DefaultRuleConfig(), opts)
 	m := r.members["user-1"]
 	if !m.located || !m.confirmed {
 		t.Fatalf("owner location not initialized: %+v", m)
@@ -121,5 +121,46 @@ func TestLocationConflictBlocksStartUntilConfirmed(t *testing.T) {
 		return conns[0].find(func(ev *daerapi.RoomEvent) bool { return ev.GetStart() != nil }) != nil
 	}) {
 		t.Fatal("game did not start after all players confirmed")
+	}
+}
+
+// TestRoomStateIncludesAllLocations RoomState.locations 应包含所有已上报位置的玩家，
+// 与是否处于位置相近关系无关。
+func TestRoomStateIncludesAllLocations(t *testing.T) {
+	manager := NewManager(Options{TickInterval: 10 * time.Millisecond})
+	ctx := context.Background()
+	owner := newFakeConn("user-1", "sess-1")
+	guest := newFakeConn("user-2", "sess-2")
+
+	if err := manager.Create(ctx, owner, &daerapi.CreateRoomRequest{
+		GameMode: "classic", Rounds: 1, Rules: testRules(), Lat: 30, Lng: 120,
+	}); err != nil {
+		t.Fatalf("create room: %v", err)
+	}
+	roomID := manager.RoomOf("user-1")
+	// 相距约 150 公里，不构成位置相近。
+	if err := manager.Join(ctx, guest, roomID, 31, 121); err != nil {
+		t.Fatalf("join room: %v", err)
+	}
+	frames := owner.events()
+	var state *daerapi.RoomState
+	for i := len(frames) - 1; i >= 0; i-- {
+		if s := frames[i].ev.GetRoom(); s != nil {
+			state = s
+			break
+		}
+	}
+	if state == nil {
+		t.Fatal("owner did not receive room state")
+	}
+	if len(state.GetLocationConflicts()) != 0 || len(state.GetConflictLocations()) != 0 {
+		t.Fatalf("unexpected conflicts: %v", state.GetLocationConflicts())
+	}
+	got := map[string]bool{}
+	for _, loc := range state.GetLocations() {
+		got[loc.GetUserId()] = true
+	}
+	if !got["user-1"] || !got["user-2"] {
+		t.Fatalf("locations missing players: %v", state.GetLocations())
 	}
 }

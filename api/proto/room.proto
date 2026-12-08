@@ -186,7 +186,7 @@ message LocationConflict {
   string user_id_b = 2; // 玩家 B 的 user_id。
 }
 
-// PlayerLocation 处于位置相近关系中的玩家坐标，用于确认弹窗展示大致位置。
+// PlayerLocation 玩家上报的坐标，用于位置相近确认弹窗与同房位置展示。
 message PlayerLocation {
   string user_id = 1; // 玩家 user_id。
   double lat = 2;     // 纬度。
@@ -267,6 +267,8 @@ message RoomState {
   DissolveVote dissolve_vote = 18;
   // 下一轮解散投票最早可发起时间（Unix 毫秒）；0 表示可立即发起。
   int64 vote_cooldown_until_ms = 19;
+  // 房间内所有已上报位置的玩家坐标，无论是否与其他玩家相近。
+  repeated PlayerLocation locations = 20;
 }
 
 // PlayerScore 本场战绩中的单个玩家得分。
@@ -312,7 +314,8 @@ message DissolveVoteResult {
 }
 
 // RoomEvent 是服务端下行（kind=2 / kind=3）的房间与牌局事件。
-// 同一房间内 seq 严格递增；epoch 变化表示房间被迁移或恢复，客户端必须丢弃本地状态。
+// 每个房间实例拥有独立的 epoch；同一房间内 seq 严格递增。
+// 客户端发现 epoch 变化时必须清空 seq 窗口与本地房间状态，再按新房间重新计数。
 message RoomEvent {
   oneof body {
     RoomState room = 1;                        // 房间状态全量广播。

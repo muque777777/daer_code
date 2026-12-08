@@ -260,6 +260,79 @@ func TestIssueTicketUsesLatestNickname(t *testing.T) {
 	}
 }
 
+// banAwareUsers 在 fakeUsers 基础上提供封禁字段，用于验证各入口的封禁拦截。
+type banAwareUsers struct {
+	*fakeUsers
+	bannedAt *time.Time
+	banUntil *time.Time
+}
+
+func (f *banAwareUsers) UpsertUserByDevice(ctx context.Context, deviceID string) (database.User, bool, error) {
+	user, created, err := f.fakeUsers.UpsertUserByDevice(ctx, deviceID)
+	user.BannedAt, user.BanUntil = f.bannedAt, f.banUntil
+	return user, created, err
+}
+
+func (f *banAwareUsers) GetUser(_ context.Context, userID string) (database.User, error) {
+	return database.User{
+		UserID:   userID,
+		Nickname: "测试玩家",
+		BannedAt: f.bannedAt,
+		BanUntil: f.banUntil,
+	}, nil
+}
+
+func newBannedService(users UserRepo) (*Service, *fakeRefresh, *fakeTickets) {
+	refresh := newFakeRefresh()
+	tickets := &fakeTickets{}
+	return NewService(Deps{
+		Users:       users,
+		Refresh:     refresh,
+		Tickets:     tickets,
+		Wechat:      &fakeWechat{},
+		Signer:      NewSigner([]byte("test-secret-test-secret-test-secret"), 15*time.Minute),
+		RefreshTTL:  30 * 24 * time.Hour,
+		TicketTTL:   time.Minute,
+		DeviceLogin: true,
+	}), refresh, tickets
+}
+
+func TestLoginRejectsBannedUser(t *testing.T) {
+	now := time.Now()
+	users := &banAwareUsers{fakeUsers: newFakeUsers(), bannedAt: &now}
+	svc, _, _ := newBannedService(users)
+
+	if _, err := svc.DeviceLogin(context.Background(), "device-12345678"); appErrCode(t, err) != apperr.CodeUserBanned {
+		t.Fatalf("banned login err = %v, want USER_BANNED", err)
+	}
+
+	// 限时封禁到期后应自然放行。
+	expired := now.Add(-time.Minute)
+	users.banUntil = &expired
+	if _, err := svc.DeviceLogin(context.Background(), "device-12345678"); err != nil {
+		t.Fatalf("expired ban should allow login, err = %v", err)
+	}
+}
+
+func TestBannedUserCannotRefreshOrGetTicket(t *testing.T) {
+	users := &banAwareUsers{fakeUsers: newFakeUsers()}
+	svc, _, _ := newBannedService(users)
+
+	login, err := svc.DeviceLogin(context.Background(), "device-12345678")
+	if err != nil {
+		t.Fatalf("DeviceLogin: %v", err)
+	}
+	now := time.Now()
+	users.bannedAt = &now
+
+	if _, err := svc.Refresh(context.Background(), login.RefreshToken); appErrCode(t, err) != apperr.CodeUserBanned {
+		t.Fatalf("banned refresh err = %v, want USER_BANNED", err)
+	}
+	if _, err := svc.IssueTicket(context.Background(), login.AccessToken); appErrCode(t, err) != apperr.CodeUserBanned {
+		t.Fatalf("banned ticket err = %v, want USER_BANNED", err)
+	}
+}
+
 func TestRefreshTokenIsPersistedHashed(t *testing.T) {
 	svc, _, refresh, _ := newTestService(&fakeWechat{})
 

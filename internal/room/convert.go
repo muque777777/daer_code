@@ -50,8 +50,13 @@ func (r *Room) roomStateProto() *daerapi.RoomState {
 		involved[p.b] = true
 	}
 	conflictLocations := make([]*daerapi.PlayerLocation, 0, len(involved))
+	allLocations := make([]*daerapi.PlayerLocation, 0, len(members))
 	for _, m := range members {
-		if involved[m.userID] && m.located {
+		if !m.located {
+			continue
+		}
+		allLocations = append(allLocations, &daerapi.PlayerLocation{UserId: m.userID, Lat: m.lat, Lng: m.lng})
+		if involved[m.userID] {
 			conflictLocations = append(conflictLocations, &daerapi.PlayerLocation{UserId: m.userID, Lat: m.lat, Lng: m.lng})
 		}
 	}
@@ -88,6 +93,7 @@ func (r *Room) roomStateProto() *daerapi.RoomState {
 		LocationConflicts:      conflicts,
 		LocationConfirmPending: int32(r.locationPendingLocked()),
 		ConflictLocations:      conflictLocations,
+		Locations:              allLocations,
 		ProtocolVersion:        daerapi.ProtocolVersion,
 		DissolveVote:           dissolveVote,
 	}

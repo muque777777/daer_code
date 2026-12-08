@@ -287,8 +287,12 @@ func runGateway(ctx context.Context, log *slog.Logger, tickets *cache.TicketStor
 	}
 	cancelLeasePing()
 	defer leases.Close()
+	bans := cache.NewBanNotifier(redisCfg.Address, redisCfg.Password, redisCfg.DB)
+	defer bans.Close()
 	server.SetSessionLease(leases)
 	server.SetProfileNotifier(profiles)
+	server.SetBanNotifier(bans)
+	server.SetBanChecker(store)
 
 	node.SetExecutor(router)
 	if err := node.Start(ctx); err != nil {
@@ -309,11 +313,13 @@ func runGateway(ctx context.Context, log *slog.Logger, tickets *cache.TicketStor
 
 	if adminAddr := os.Getenv("DAER_ADMIN_ADDR"); adminAddr != "" {
 		adminCfg := admin.Config{
-			Token:    os.Getenv("DAER_ADMIN_TOKEN"),
-			Store:    store,
-			Metrics:  server.Metrics(),
-			Sessions: adminSessionView(server),
-			Log:      log,
+			Token:      os.Getenv("DAER_ADMIN_TOKEN"),
+			Store:      store,
+			Metrics:    server.Metrics(),
+			Sessions:   adminSessionView(server),
+			Moderation: store,
+			Bans:       bans,
+			Log:        log,
 		}
 		if manager != nil {
 			adminCfg.Rooms = manager
@@ -404,11 +410,15 @@ func runRoom(ctx context.Context, log *slog.Logger) error {
 	log.Info("room node listening for cluster commands")
 
 	if adminAddr := os.Getenv("DAER_ADMIN_ADDR"); adminAddr != "" {
+		bans := cache.NewBanNotifier(redisCfg.Address, redisCfg.Password, redisCfg.DB)
+		defer bans.Close()
 		adminServer, err := admin.New(admin.Config{
-			Token: os.Getenv("DAER_ADMIN_TOKEN"),
-			Store: store,
-			Rooms: manager,
-			Log:   log,
+			Token:      os.Getenv("DAER_ADMIN_TOKEN"),
+			Store:      store,
+			Rooms:      manager,
+			Moderation: store,
+			Bans:       bans,
+			Log:        log,
 		})
 		if err != nil {
 			return fmt.Errorf("start admin server: %w", err)
@@ -446,11 +456,15 @@ func runAdmin(ctx context.Context, log *slog.Logger) error {
 	}
 
 	store := database.New(db)
+	bans := cache.NewBanNotifier(redisCfg.Address, redisCfg.Password, redisCfg.DB)
+	defer bans.Close()
 	server, err := admin.NewCluster(admin.ClusterConfig{
 		Token:          os.Getenv("DAER_ADMIN_TOKEN"),
 		Store:          store,
 		MetricsStore:   store,
 		BillingStore:   store,
+		Moderation:     store,
+		Bans:           bans,
 		Registry:       backend,
 		Log:            log,
 		Timeout:        durationEnv("DAER_ADMIN_NODE_TIMEOUT", 5*time.Second),
@@ -500,6 +514,11 @@ func newRoomManager(log *slog.Logger, node *cluster.Node, backend *cluster.Redis
 			c, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			return backend.ReserveRoom(c, roomID, node.ID())
+		},
+		NextEpoch: func() (uint16, error) {
+			c, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			return backend.NextRoomEpoch(c)
 		},
 		OnRoomRemoved: func(roomID string) {
 			c, cancel := context.WithTimeout(context.Background(), 2*time.Second)

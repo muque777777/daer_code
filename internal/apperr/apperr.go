@@ -7,6 +7,7 @@ const (
 	CodeInvalidArgument   = "INVALID_ARGUMENT"
 	CodeUnauthenticated   = "UNAUTHENTICATED"
 	CodeInternal          = "INTERNAL"
+	CodeUserBanned        = "USER_BANNED"
 	CodeWechatConfig      = "WECHAT_CONFIG_MISSING"
 	CodeWechatCodeInvalid = "WECHAT_CODE_INVALID"
 	CodeWechatAPIError    = "WECHAT_API_ERROR"
