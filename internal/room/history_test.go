@@ -90,8 +90,11 @@ func TestDissolveSavesAbortedRoundHistory(t *testing.T) {
 	manager := historyManager(store)
 	roomID, conns := startThreePlayerGame(t, manager)
 
-	if err := manager.Dissolve(context.Background(), conns[0], roomID, ""); err != nil {
-		t.Fatalf("dissolve: %v", err)
+	// 行牌中房主不能单独解散，需走全员投票；这里模拟全票同意。
+	for _, conn := range conns {
+		if err := manager.VoteDissolve(context.Background(), conn, roomID, true, ""); err != nil {
+			t.Fatalf("vote dissolve: %v", err)
+		}
 	}
 	record, players, actions := store.wait(t, 2*time.Second)
 

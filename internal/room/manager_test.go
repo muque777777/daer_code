@@ -169,6 +169,179 @@ func TestPlayingRoomKeepsOfflineGrace(t *testing.T) {
 	}
 }
 
+// TestWaitingOfflineMemberRemoved 未开局时掉线超过宽限期应被移出房间。
+func TestWaitingOfflineMemberRemoved(t *testing.T) {
+	manager := NewManager(Options{
+		TickInterval:   10 * time.Millisecond,
+		OfflineGrace:   80 * time.Millisecond,
+		OfflineTimeout: 10 * time.Second,
+	})
+	ctx := context.Background()
+
+	owner := newFakeConn("user-1", "sess-1")
+	guest := newFakeConn("user-2", "sess-2")
+	if err := manager.Create(ctx, owner, &daerapi.CreateRoomRequest{Rules: testRules()}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	roomID := owner.find(func(ev *daerapi.RoomEvent) bool {
+		return ev.GetSnapshot() != nil
+	}).GetSnapshot().GetRoom().GetRoomId()
+	if err := manager.Join(ctx, guest, roomID, 0, 0); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+
+	mark := owner.count()
+	manager.Disconnect(guest)
+	if !waitFor(t, 2*time.Second, func() bool {
+		return owner.findAfter(mark, func(ev *daerapi.RoomEvent) bool {
+			players := ev.GetRoom().GetPlayers()
+			return len(players) == 1 && players[0].GetUserId() == "user-1"
+		}) != nil
+	}) {
+		t.Fatal("offline guest was not removed from waiting room")
+	}
+	if !manager.Owns(roomID) {
+		t.Fatal("waiting room should stay alive after a guest is removed")
+	}
+}
+
+// TestWaitingOwnerOfflineDissolvesRoom 未开局时房主掉线超时应解散房间。
+func TestWaitingOwnerOfflineDissolvesRoom(t *testing.T) {
+	manager := NewManager(Options{
+		TickInterval:   10 * time.Millisecond,
+		OfflineGrace:   80 * time.Millisecond,
+		OfflineTimeout: 10 * time.Second,
+	})
+	ctx := context.Background()
+
+	owner := newFakeConn("user-1", "sess-1")
+	guest := newFakeConn("user-2", "sess-2")
+	if err := manager.Create(ctx, owner, &daerapi.CreateRoomRequest{Rules: testRules()}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	roomID := owner.find(func(ev *daerapi.RoomEvent) bool {
+		return ev.GetSnapshot() != nil
+	}).GetSnapshot().GetRoom().GetRoomId()
+	if err := manager.Join(ctx, guest, roomID, 0, 0); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+
+	manager.Disconnect(owner)
+	if !waitFor(t, 2*time.Second, func() bool { return !manager.Owns(roomID) }) {
+		t.Fatal("waiting room should dissolve when the owner stays offline")
+	}
+	closed := guest.find(func(ev *daerapi.RoomEvent) bool { return ev.GetClosed() != nil })
+	if closed == nil {
+		t.Fatal("guest did not receive room closed event")
+	}
+	if got := closed.GetClosed().GetReason(); got != "owner_offline" {
+		t.Fatalf("closed reason = %q, want owner_offline", got)
+	}
+}
+
+// TestDissolveVoteRejectBroadcastsAndCooldown 有人拒绝时立即结束投票并进入冷却。
+func TestDissolveVoteRejectBroadcastsAndCooldown(t *testing.T) {
+	manager := NewManager(snapshotOptions(nil))
+	roomID, conns := startThreePlayerGame(t, manager)
+	ctx := context.Background()
+
+	if err := manager.VoteDissolve(ctx, conns[0], roomID, true, ""); err != nil {
+		t.Fatalf("initiate vote: %v", err)
+	}
+	if err := manager.VoteDissolve(ctx, conns[1], roomID, false, ""); err != nil {
+		t.Fatalf("reject vote: %v", err)
+	}
+
+	ev := conns[0].find(func(ev *daerapi.RoomEvent) bool { return ev.GetVoteResult() != nil })
+	if ev == nil {
+		t.Fatal("vote result event not broadcast")
+	}
+	result := ev.GetVoteResult()
+	if result.GetPassed() {
+		t.Fatal("rejected vote should not pass")
+	}
+	if result.GetInitiatorSeat() != 0 || result.GetRejectorSeat() != 1 {
+		t.Fatalf("unexpected seats: initiator=%d rejector=%d", result.GetInitiatorSeat(), result.GetRejectorSeat())
+	}
+	if !manager.Owns(roomID) {
+		t.Fatal("room should stay alive after a rejected vote")
+	}
+	// 冷却期内不允许再次发起。
+	if err := manager.VoteDissolve(ctx, conns[0], roomID, true, ""); err != ErrVoteCooldown {
+		t.Fatalf("second vote = %v, want ErrVoteCooldown", err)
+	}
+	// 冷却中也应广播带冷却时间的房间状态，供客户端倒计时。
+	if !waitFor(t, time.Second, func() bool {
+		return conns[0].find(func(ev *daerapi.RoomEvent) bool {
+			return ev.GetRoom().GetVoteCooldownUntilMs() > 0 && ev.GetRoom().GetDissolveVote() == nil
+		}) != nil
+	}) {
+		t.Fatal("room state with vote cooldown not broadcast")
+	}
+}
+
+// TestVoteDissolveIncludesSessionSummary 全员同意解散时下发本场战绩。
+func TestVoteDissolveIncludesSessionSummary(t *testing.T) {
+	manager := NewManager(snapshotOptions(nil))
+	roomID, conns := startThreePlayerGame(t, manager)
+	ctx := context.Background()
+
+	for _, conn := range conns {
+		if err := manager.VoteDissolve(ctx, conn, roomID, true, ""); err != nil {
+			t.Fatalf("vote dissolve %s: %v", conn.userID, err)
+		}
+	}
+
+	closed := conns[0].find(func(ev *daerapi.RoomEvent) bool { return ev.GetClosed() != nil })
+	if closed == nil {
+		t.Fatal("room closed event not broadcast")
+	}
+	if got := closed.GetClosed().GetReason(); got != "voted" {
+		t.Fatalf("closed reason = %q, want voted", got)
+	}
+	summary := closed.GetClosed().GetSummary()
+	if summary == nil {
+		t.Fatal("dissolve should carry session summary")
+	}
+	if !summary.GetAborted() || summary.GetCompletedRounds() != 0 {
+		t.Fatalf("unexpected summary: aborted=%v completed=%d", summary.GetAborted(), summary.GetCompletedRounds())
+	}
+	if got := len(summary.GetScores()); got != 3 {
+		t.Fatalf("summary scores = %d, want 3", got)
+	}
+}
+
+// TestPlayingOfflineMemberBecomesTrustee 行牌中掉线超过宽限期转为托管，房间不因单人掉线解散。
+func TestPlayingOfflineMemberBecomesTrustee(t *testing.T) {
+	manager := NewManager(Options{
+		TickInterval:   10 * time.Millisecond,
+		DeclareTimeout: 40 * time.Millisecond,
+		ClaimTimeout:   40 * time.Millisecond,
+		TurnTimeout:    3 * time.Second,
+		OfflineGrace:   80 * time.Millisecond,
+		OfflineTimeout: 10 * time.Second,
+	})
+	roomID, conns := startThreePlayerGame(t, manager)
+
+	mark := conns[0].count()
+	manager.Disconnect(conns[1])
+	if !waitFor(t, 2*time.Second, func() bool {
+		return conns[0].findAfter(mark, func(ev *daerapi.RoomEvent) bool {
+			for _, p := range ev.GetRoom().GetPlayers() {
+				if p.GetUserId() == "user-2" && p.GetTrustee() {
+					return true
+				}
+			}
+			return false
+		}) != nil
+	}) {
+		t.Fatal("offline player was not switched to trustee during play")
+	}
+	if !manager.Owns(roomID) {
+		t.Fatal("playing room should not dissolve for a single offline player")
+	}
+}
+
 func TestManagerRoomFlow(t *testing.T) {
 	manager := NewManager(Options{
 		TickInterval:   10 * time.Millisecond,
@@ -343,6 +516,35 @@ func TestManagerErrors(t *testing.T) {
 	}
 	if err := manager.Join(ctx, guest, roomID, 0, 0); err != ErrRoomNotFound {
 		t.Fatalf("join dissolved room: got %v", err)
+	}
+}
+
+// TestRefreshProfileUpdatesMemberNickname 回归：资料更新后房间成员展示昵称立即刷新并广播。
+func TestRefreshProfileUpdatesMemberNickname(t *testing.T) {
+	manager := NewManager(Options{TickInterval: 10 * time.Millisecond})
+	ctx := context.Background()
+
+	owner := newFakeConn("owner", "s-owner")
+	if err := manager.Create(ctx, owner, &daerapi.CreateRoomRequest{Rules: testRules()}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	if err := manager.RefreshProfile(ctx, "owner", "新昵称"); err != nil {
+		t.Fatalf("RefreshProfile: %v", err)
+	}
+	if !waitFor(t, time.Second, func() bool {
+		ev := owner.find(func(ev *daerapi.RoomEvent) bool {
+			players := ev.GetRoom().GetPlayers()
+			return len(players) == 1 && players[0].GetNickname() == "新昵称"
+		})
+		return ev != nil
+	}) {
+		t.Fatal("room state with refreshed nickname not broadcast")
+	}
+
+	// 不在本节点房间的用户静默忽略，不返回错误。
+	if err := manager.RefreshProfile(ctx, "ghost", "x"); err != nil {
+		t.Fatalf("RefreshProfile for absent user = %v, want nil", err)
 	}
 }
 

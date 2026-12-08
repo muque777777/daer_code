@@ -938,6 +938,60 @@ func (*LocationConfirmRequest) Descriptor() ([]byte, []int) {
 	return file_api_proto_room_proto_rawDescGZIP(), []int{8}
 }
 
+// VoteDissolveRequest 行牌中发起或参与解散投票。
+// agree=true 表示发起/同意；agree=false 表示拒绝，拒绝会立即结束本轮投票。
+type VoteDissolveRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RoomId        string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"` // 必填，当前房间号。
+	Agree         bool                   `protobuf:"varint,2,opt,name=agree,proto3" json:"agree,omitempty"`                // true=发起或同意；false=拒绝。
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VoteDissolveRequest) Reset() {
+	*x = VoteDissolveRequest{}
+	mi := &file_api_proto_room_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VoteDissolveRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VoteDissolveRequest) ProtoMessage() {}
+
+func (x *VoteDissolveRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_room_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VoteDissolveRequest.ProtoReflect.Descriptor instead.
+func (*VoteDissolveRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_room_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *VoteDissolveRequest) GetRoomId() string {
+	if x != nil {
+		return x.RoomId
+	}
+	return ""
+}
+
+func (x *VoteDissolveRequest) GetAgree() bool {
+	if x != nil {
+		return x.Agree
+	}
+	return false
+}
+
 // LocationConflict 一对位置相近的玩家。
 // 服务端只下发 user_id，具体坐标见 LocationConflictEvent.players / RoomState.conflict_locations。
 type LocationConflict struct {
@@ -950,7 +1004,7 @@ type LocationConflict struct {
 
 func (x *LocationConflict) Reset() {
 	*x = LocationConflict{}
-	mi := &file_api_proto_room_proto_msgTypes[9]
+	mi := &file_api_proto_room_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -962,7 +1016,7 @@ func (x *LocationConflict) String() string {
 func (*LocationConflict) ProtoMessage() {}
 
 func (x *LocationConflict) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_room_proto_msgTypes[9]
+	mi := &file_api_proto_room_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -975,7 +1029,7 @@ func (x *LocationConflict) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LocationConflict.ProtoReflect.Descriptor instead.
 func (*LocationConflict) Descriptor() ([]byte, []int) {
-	return file_api_proto_room_proto_rawDescGZIP(), []int{9}
+	return file_api_proto_room_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *LocationConflict) GetUserIdA() string {
@@ -1004,7 +1058,7 @@ type PlayerLocation struct {
 
 func (x *PlayerLocation) Reset() {
 	*x = PlayerLocation{}
-	mi := &file_api_proto_room_proto_msgTypes[10]
+	mi := &file_api_proto_room_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1016,7 +1070,7 @@ func (x *PlayerLocation) String() string {
 func (*PlayerLocation) ProtoMessage() {}
 
 func (x *PlayerLocation) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_room_proto_msgTypes[10]
+	mi := &file_api_proto_room_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1029,7 +1083,7 @@ func (x *PlayerLocation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PlayerLocation.ProtoReflect.Descriptor instead.
 func (*PlayerLocation) Descriptor() ([]byte, []int) {
-	return file_api_proto_room_proto_rawDescGZIP(), []int{10}
+	return file_api_proto_room_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *PlayerLocation) GetUserId() string {
@@ -1065,7 +1119,7 @@ type LocationConflictEvent struct {
 
 func (x *LocationConflictEvent) Reset() {
 	*x = LocationConflictEvent{}
-	mi := &file_api_proto_room_proto_msgTypes[11]
+	mi := &file_api_proto_room_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1077,7 +1131,7 @@ func (x *LocationConflictEvent) String() string {
 func (*LocationConflictEvent) ProtoMessage() {}
 
 func (x *LocationConflictEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_room_proto_msgTypes[11]
+	mi := &file_api_proto_room_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1090,7 +1144,7 @@ func (x *LocationConflictEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LocationConflictEvent.ProtoReflect.Descriptor instead.
 func (*LocationConflictEvent) Descriptor() ([]byte, []int) {
-	return file_api_proto_room_proto_rawDescGZIP(), []int{11}
+	return file_api_proto_room_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *LocationConflictEvent) GetNicknames() []string {
@@ -1125,7 +1179,7 @@ type RoomSnapshot struct {
 
 func (x *RoomSnapshot) Reset() {
 	*x = RoomSnapshot{}
-	mi := &file_api_proto_room_proto_msgTypes[12]
+	mi := &file_api_proto_room_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1137,7 +1191,7 @@ func (x *RoomSnapshot) String() string {
 func (*RoomSnapshot) ProtoMessage() {}
 
 func (x *RoomSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_room_proto_msgTypes[12]
+	mi := &file_api_proto_room_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1150,7 +1204,7 @@ func (x *RoomSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RoomSnapshot.ProtoReflect.Descriptor instead.
 func (*RoomSnapshot) Descriptor() ([]byte, []int) {
-	return file_api_proto_room_proto_rawDescGZIP(), []int{12}
+	return file_api_proto_room_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *RoomSnapshot) GetRoom() *RoomState {
@@ -1206,13 +1260,18 @@ type RoomPlayer struct {
 	// 使用 optional 保留字段存在性：proto3 普通标量会把 0 视为默认值而不写入线格式，
 	// 导致 0 号座位在只按「是否出现」解析的客户端/JSON 结构中丢失。
 	LocationConfirmed bool `protobuf:"varint,6,opt,name=location_confirmed,json=locationConfirmed,proto3" json:"location_confirmed,omitempty"` // 是否已完成本房间的位置相近确认；新房间才重新开始。
+	// 行牌中掉线超过 10 秒后由服务端代打；重连后清除。
+	Trustee bool `protobuf:"varint,7,opt,name=trustee,proto3" json:"trustee,omitempty"`
+	// 掉线处理截止时间（Unix 毫秒）；0 表示在线。
+	// waiting/between_rounds 时为移出房间时间，playing 时为开始托管时间。
+	OfflineDeadlineMs int64 `protobuf:"varint,8,opt,name=offline_deadline_ms,json=offlineDeadlineMs,proto3" json:"offline_deadline_ms,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
 
 func (x *RoomPlayer) Reset() {
 	*x = RoomPlayer{}
-	mi := &file_api_proto_room_proto_msgTypes[13]
+	mi := &file_api_proto_room_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1224,7 +1283,7 @@ func (x *RoomPlayer) String() string {
 func (*RoomPlayer) ProtoMessage() {}
 
 func (x *RoomPlayer) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_room_proto_msgTypes[13]
+	mi := &file_api_proto_room_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1237,7 +1296,7 @@ func (x *RoomPlayer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RoomPlayer.ProtoReflect.Descriptor instead.
 func (*RoomPlayer) Descriptor() ([]byte, []int) {
-	return file_api_proto_room_proto_rawDescGZIP(), []int{13}
+	return file_api_proto_room_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *RoomPlayer) GetUserId() string {
@@ -1282,6 +1341,81 @@ func (x *RoomPlayer) GetLocationConfirmed() bool {
 	return false
 }
 
+func (x *RoomPlayer) GetTrustee() bool {
+	if x != nil {
+		return x.Trustee
+	}
+	return false
+}
+
+func (x *RoomPlayer) GetOfflineDeadlineMs() int64 {
+	if x != nil {
+		return x.OfflineDeadlineMs
+	}
+	return 0
+}
+
+// DissolveVote 行牌中的解散投票状态。
+type DissolveVote struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	InitiatorSeat int32                  `protobuf:"varint,1,opt,name=initiator_seat,json=initiatorSeat,proto3" json:"initiator_seat,omitempty"`     // 发起者座位。
+	AgreeSeats    []int32                `protobuf:"varint,2,rep,packed,name=agree_seats,json=agreeSeats,proto3" json:"agree_seats,omitempty"`       // 已同意的座位。
+	PendingSeats  []int32                `protobuf:"varint,3,rep,packed,name=pending_seats,json=pendingSeats,proto3" json:"pending_seats,omitempty"` // 仍在线但尚未表态的座位。
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DissolveVote) Reset() {
+	*x = DissolveVote{}
+	mi := &file_api_proto_room_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DissolveVote) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DissolveVote) ProtoMessage() {}
+
+func (x *DissolveVote) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_room_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DissolveVote.ProtoReflect.Descriptor instead.
+func (*DissolveVote) Descriptor() ([]byte, []int) {
+	return file_api_proto_room_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *DissolveVote) GetInitiatorSeat() int32 {
+	if x != nil {
+		return x.InitiatorSeat
+	}
+	return 0
+}
+
+func (x *DissolveVote) GetAgreeSeats() []int32 {
+	if x != nil {
+		return x.AgreeSeats
+	}
+	return nil
+}
+
+func (x *DissolveVote) GetPendingSeats() []int32 {
+	if x != nil {
+		return x.PendingSeats
+	}
+	return nil
+}
+
 // RoomState 房间完整状态。
 // 在玩家加入、离开、准备状态变化、对局状态变化时全量广播。
 type RoomState struct {
@@ -1310,13 +1444,17 @@ type RoomState struct {
 	ConflictLocations      []*PlayerLocation   `protobuf:"bytes,16,rep,name=conflict_locations,json=conflictLocations,proto3" json:"conflict_locations,omitempty"`                   // 冲突参与者的坐标，供确认弹窗展示大致位置。
 	// 协议版本号，见 api.ProtocolVersion（当前为 4）。
 	ProtocolVersion int32 `protobuf:"varint,17,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// 行牌中的解散投票；空表示没有进行中的投票。
+	DissolveVote *DissolveVote `protobuf:"bytes,18,opt,name=dissolve_vote,json=dissolveVote,proto3" json:"dissolve_vote,omitempty"`
+	// 下一轮解散投票最早可发起时间（Unix 毫秒）；0 表示可立即发起。
+	VoteCooldownUntilMs int64 `protobuf:"varint,19,opt,name=vote_cooldown_until_ms,json=voteCooldownUntilMs,proto3" json:"vote_cooldown_until_ms,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *RoomState) Reset() {
 	*x = RoomState{}
-	mi := &file_api_proto_room_proto_msgTypes[14]
+	mi := &file_api_proto_room_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1328,7 +1466,7 @@ func (x *RoomState) String() string {
 func (*RoomState) ProtoMessage() {}
 
 func (x *RoomState) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_room_proto_msgTypes[14]
+	mi := &file_api_proto_room_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1341,7 +1479,7 @@ func (x *RoomState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RoomState.ProtoReflect.Descriptor instead.
 func (*RoomState) Descriptor() ([]byte, []int) {
-	return file_api_proto_room_proto_rawDescGZIP(), []int{14}
+	return file_api_proto_room_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *RoomState) GetRoomId() string {
@@ -1463,6 +1601,158 @@ func (x *RoomState) GetProtocolVersion() int32 {
 	return 0
 }
 
+func (x *RoomState) GetDissolveVote() *DissolveVote {
+	if x != nil {
+		return x.DissolveVote
+	}
+	return nil
+}
+
+func (x *RoomState) GetVoteCooldownUntilMs() int64 {
+	if x != nil {
+		return x.VoteCooldownUntilMs
+	}
+	return 0
+}
+
+// PlayerScore 本场战绩中的单个玩家得分。
+type PlayerScore struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Seat          int32                  `protobuf:"varint,1,opt,name=seat,proto3" json:"seat,omitempty"`
+	UserId        string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	Nickname      string                 `protobuf:"bytes,3,opt,name=nickname,proto3" json:"nickname,omitempty"`
+	Delta         int32                  `protobuf:"varint,4,opt,name=delta,proto3" json:"delta,omitempty"` // 本场已完成局数的累计净得分。
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PlayerScore) Reset() {
+	*x = PlayerScore{}
+	mi := &file_api_proto_room_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PlayerScore) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PlayerScore) ProtoMessage() {}
+
+func (x *PlayerScore) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_room_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PlayerScore.ProtoReflect.Descriptor instead.
+func (*PlayerScore) Descriptor() ([]byte, []int) {
+	return file_api_proto_room_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *PlayerScore) GetSeat() int32 {
+	if x != nil {
+		return x.Seat
+	}
+	return 0
+}
+
+func (x *PlayerScore) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *PlayerScore) GetNickname() string {
+	if x != nil {
+		return x.Nickname
+	}
+	return ""
+}
+
+func (x *PlayerScore) GetDelta() int32 {
+	if x != nil {
+		return x.Delta
+	}
+	return 0
+}
+
+// SessionSummary 本场战绩总览，随 RoomClosed 下发。
+type SessionSummary struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	CompletedRounds int32                  `protobuf:"varint,1,opt,name=completed_rounds,json=completedRounds,proto3" json:"completed_rounds,omitempty"` // 已结算局数。
+	TotalRounds     int32                  `protobuf:"varint,2,opt,name=total_rounds,json=totalRounds,proto3" json:"total_rounds,omitempty"`             // 本场设定局数。
+	Scores          []*PlayerScore         `protobuf:"bytes,3,rep,name=scores,proto3" json:"scores,omitempty"`
+	Aborted         bool                   `protobuf:"varint,4,opt,name=aborted,proto3" json:"aborted,omitempty"` // true=行牌中解散，当前局未结算。
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *SessionSummary) Reset() {
+	*x = SessionSummary{}
+	mi := &file_api_proto_room_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionSummary) ProtoMessage() {}
+
+func (x *SessionSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_room_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SessionSummary.ProtoReflect.Descriptor instead.
+func (*SessionSummary) Descriptor() ([]byte, []int) {
+	return file_api_proto_room_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *SessionSummary) GetCompletedRounds() int32 {
+	if x != nil {
+		return x.CompletedRounds
+	}
+	return 0
+}
+
+func (x *SessionSummary) GetTotalRounds() int32 {
+	if x != nil {
+		return x.TotalRounds
+	}
+	return 0
+}
+
+func (x *SessionSummary) GetScores() []*PlayerScore {
+	if x != nil {
+		return x.Scores
+	}
+	return nil
+}
+
+func (x *SessionSummary) GetAborted() bool {
+	if x != nil {
+		return x.Aborted
+	}
+	return false
+}
+
 // GameStartEvent 所有玩家准备后，自动开始本场第一局或下一局。
 // 广播 op_code=101；收到后前端应清空上一局 UI 状态并等待 GameState。
 type GameStartEvent struct {
@@ -1485,7 +1775,7 @@ type GameStartEvent struct {
 
 func (x *GameStartEvent) Reset() {
 	*x = GameStartEvent{}
-	mi := &file_api_proto_room_proto_msgTypes[15]
+	mi := &file_api_proto_room_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1497,7 +1787,7 @@ func (x *GameStartEvent) String() string {
 func (*GameStartEvent) ProtoMessage() {}
 
 func (x *GameStartEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_room_proto_msgTypes[15]
+	mi := &file_api_proto_room_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1510,7 +1800,7 @@ func (x *GameStartEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GameStartEvent.ProtoReflect.Descriptor instead.
 func (*GameStartEvent) Descriptor() ([]byte, []int) {
-	return file_api_proto_room_proto_rawDescGZIP(), []int{15}
+	return file_api_proto_room_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *GameStartEvent) GetRoomId() string {
@@ -1643,7 +1933,10 @@ const file_api_proto_room_proto_rawDesc = "" +
 	"\aroom_id\x18\x02 \x01(\tR\x06roomId\"$\n" +
 	"\fReadyRequest\x12\x14\n" +
 	"\x05ready\x18\x01 \x01(\bR\x05ready\"\x18\n" +
-	"\x16LocationConfirmRequest\"J\n" +
+	"\x16LocationConfirmRequest\"D\n" +
+	"\x13VoteDissolveRequest\x12\x17\n" +
+	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x14\n" +
+	"\x05agree\x18\x02 \x01(\bR\x05agree\"J\n" +
 	"\x10LocationConflict\x12\x1a\n" +
 	"\tuser_id_a\x18\x01 \x01(\tR\auserIdA\x12\x1a\n" +
 	"\tuser_id_b\x18\x02 \x01(\tR\auserIdB\"M\n" +
@@ -1661,7 +1954,7 @@ const file_api_proto_room_proto_rawDesc = "" +
 	"\bhas_game\x18\x04 \x01(\bR\ahasGame\x12\x1d\n" +
 	"\n" +
 	"has_result\x18\x05 \x01(\bR\thasResult\x12)\n" +
-	"\x10protocol_version\x18\x06 \x01(\x05R\x0fprotocolVersion\"\xc4\x01\n" +
+	"\x10protocol_version\x18\x06 \x01(\x05R\x0fprotocolVersion\"\x8e\x02\n" +
 	"\n" +
 	"RoomPlayer\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x1a\n" +
@@ -1669,8 +1962,15 @@ const file_api_proto_room_proto_rawDesc = "" +
 	"\bnickname\x18\x03 \x01(\tR\bnickname\x12\x14\n" +
 	"\x05ready\x18\x04 \x01(\bR\x05ready\x12\x17\n" +
 	"\x04seat\x18\x05 \x01(\x05H\x00R\x04seat\x88\x01\x01\x12-\n" +
-	"\x12location_confirmed\x18\x06 \x01(\bR\x11locationConfirmedB\a\n" +
-	"\x05_seat\"\xc2\x05\n" +
+	"\x12location_confirmed\x18\x06 \x01(\bR\x11locationConfirmed\x12\x18\n" +
+	"\atrustee\x18\a \x01(\bR\atrustee\x12.\n" +
+	"\x13offline_deadline_ms\x18\b \x01(\x03R\x11offlineDeadlineMsB\a\n" +
+	"\x05_seat\"{\n" +
+	"\fDissolveVote\x12%\n" +
+	"\x0einitiator_seat\x18\x01 \x01(\x05R\rinitiatorSeat\x12\x1f\n" +
+	"\vagree_seats\x18\x02 \x03(\x05R\n" +
+	"agreeSeats\x12#\n" +
+	"\rpending_seats\x18\x03 \x03(\x05R\fpendingSeats\"\xb4\x06\n" +
 	"\tRoomState\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x19\n" +
 	"\bowner_id\x18\x02 \x01(\tR\aownerId\x12\x1b\n" +
@@ -1691,7 +1991,19 @@ const file_api_proto_room_proto_rawDesc = "" +
 	"\x12location_conflicts\x18\x0e \x03(\v2\x1a.daer.api.LocationConflictR\x11locationConflicts\x128\n" +
 	"\x18location_confirm_pending\x18\x0f \x01(\x05R\x16locationConfirmPending\x12G\n" +
 	"\x12conflict_locations\x18\x10 \x03(\v2\x18.daer.api.PlayerLocationR\x11conflictLocations\x12)\n" +
-	"\x10protocol_version\x18\x11 \x01(\x05R\x0fprotocolVersion\"\x8a\x03\n" +
+	"\x10protocol_version\x18\x11 \x01(\x05R\x0fprotocolVersion\x12;\n" +
+	"\rdissolve_vote\x18\x12 \x01(\v2\x16.daer.api.DissolveVoteR\fdissolveVote\x123\n" +
+	"\x16vote_cooldown_until_ms\x18\x13 \x01(\x03R\x13voteCooldownUntilMs\"l\n" +
+	"\vPlayerScore\x12\x12\n" +
+	"\x04seat\x18\x01 \x01(\x05R\x04seat\x12\x17\n" +
+	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x1a\n" +
+	"\bnickname\x18\x03 \x01(\tR\bnickname\x12\x14\n" +
+	"\x05delta\x18\x04 \x01(\x05R\x05delta\"\xa7\x01\n" +
+	"\x0eSessionSummary\x12)\n" +
+	"\x10completed_rounds\x18\x01 \x01(\x05R\x0fcompletedRounds\x12!\n" +
+	"\ftotal_rounds\x18\x02 \x01(\x05R\vtotalRounds\x12-\n" +
+	"\x06scores\x18\x03 \x03(\v2\x15.daer.api.PlayerScoreR\x06scores\x12\x18\n" +
+	"\aaborted\x18\x04 \x01(\bR\aaborted\"\x8a\x03\n" +
 	"\x0eGameStartEvent\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x1b\n" +
 	"\tgame_mode\x18\x02 \x01(\tR\bgameMode\x12\x1d\n" +
@@ -1756,7 +2068,7 @@ func file_api_proto_room_proto_rawDescGZIP() []byte {
 }
 
 var file_api_proto_room_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_api_proto_room_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
+var file_api_proto_room_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_api_proto_room_proto_goTypes = []any{
 	(BaseMode)(0),                  // 0: daer.api.BaseMode
 	(QiaLuanMode)(0),               // 1: daer.api.QiaLuanMode
@@ -1772,15 +2084,19 @@ var file_api_proto_room_proto_goTypes = []any{
 	(*DissolveRoomResponse)(nil),   // 11: daer.api.DissolveRoomResponse
 	(*ReadyRequest)(nil),           // 12: daer.api.ReadyRequest
 	(*LocationConfirmRequest)(nil), // 13: daer.api.LocationConfirmRequest
-	(*LocationConflict)(nil),       // 14: daer.api.LocationConflict
-	(*PlayerLocation)(nil),         // 15: daer.api.PlayerLocation
-	(*LocationConflictEvent)(nil),  // 16: daer.api.LocationConflictEvent
-	(*RoomSnapshot)(nil),           // 17: daer.api.RoomSnapshot
-	(*RoomPlayer)(nil),             // 18: daer.api.RoomPlayer
-	(*RoomState)(nil),              // 19: daer.api.RoomState
-	(*GameStartEvent)(nil),         // 20: daer.api.GameStartEvent
-	(*GameState)(nil),              // 21: daer.api.GameState
-	(*GameResult)(nil),             // 22: daer.api.GameResult
+	(*VoteDissolveRequest)(nil),    // 14: daer.api.VoteDissolveRequest
+	(*LocationConflict)(nil),       // 15: daer.api.LocationConflict
+	(*PlayerLocation)(nil),         // 16: daer.api.PlayerLocation
+	(*LocationConflictEvent)(nil),  // 17: daer.api.LocationConflictEvent
+	(*RoomSnapshot)(nil),           // 18: daer.api.RoomSnapshot
+	(*RoomPlayer)(nil),             // 19: daer.api.RoomPlayer
+	(*DissolveVote)(nil),           // 20: daer.api.DissolveVote
+	(*RoomState)(nil),              // 21: daer.api.RoomState
+	(*PlayerScore)(nil),            // 22: daer.api.PlayerScore
+	(*SessionSummary)(nil),         // 23: daer.api.SessionSummary
+	(*GameStartEvent)(nil),         // 24: daer.api.GameStartEvent
+	(*GameState)(nil),              // 25: daer.api.GameState
+	(*GameResult)(nil),             // 26: daer.api.GameResult
 }
 var file_api_proto_room_proto_depIdxs = []int32{
 	0,  // 0: daer.api.GameRuleConfig.base_mode:type_name -> daer.api.BaseMode
@@ -1789,21 +2105,23 @@ var file_api_proto_room_proto_depIdxs = []int32{
 	5,  // 3: daer.api.CreateRoomRequest.rules:type_name -> daer.api.GameRuleConfig
 	5,  // 4: daer.api.CreateRoomResponse.rules:type_name -> daer.api.GameRuleConfig
 	5,  // 5: daer.api.JoinRoomResponse.rules:type_name -> daer.api.GameRuleConfig
-	15, // 6: daer.api.LocationConflictEvent.players:type_name -> daer.api.PlayerLocation
-	19, // 7: daer.api.RoomSnapshot.room:type_name -> daer.api.RoomState
-	21, // 8: daer.api.RoomSnapshot.game:type_name -> daer.api.GameState
-	22, // 9: daer.api.RoomSnapshot.result:type_name -> daer.api.GameResult
-	18, // 10: daer.api.RoomState.players:type_name -> daer.api.RoomPlayer
+	16, // 6: daer.api.LocationConflictEvent.players:type_name -> daer.api.PlayerLocation
+	21, // 7: daer.api.RoomSnapshot.room:type_name -> daer.api.RoomState
+	25, // 8: daer.api.RoomSnapshot.game:type_name -> daer.api.GameState
+	26, // 9: daer.api.RoomSnapshot.result:type_name -> daer.api.GameResult
+	19, // 10: daer.api.RoomState.players:type_name -> daer.api.RoomPlayer
 	5,  // 11: daer.api.RoomState.rules:type_name -> daer.api.GameRuleConfig
-	14, // 12: daer.api.RoomState.location_conflicts:type_name -> daer.api.LocationConflict
-	15, // 13: daer.api.RoomState.conflict_locations:type_name -> daer.api.PlayerLocation
-	18, // 14: daer.api.GameStartEvent.players:type_name -> daer.api.RoomPlayer
-	5,  // 15: daer.api.GameStartEvent.rules:type_name -> daer.api.GameRuleConfig
-	16, // [16:16] is the sub-list for method output_type
-	16, // [16:16] is the sub-list for method input_type
-	16, // [16:16] is the sub-list for extension type_name
-	16, // [16:16] is the sub-list for extension extendee
-	0,  // [0:16] is the sub-list for field type_name
+	15, // 12: daer.api.RoomState.location_conflicts:type_name -> daer.api.LocationConflict
+	16, // 13: daer.api.RoomState.conflict_locations:type_name -> daer.api.PlayerLocation
+	20, // 14: daer.api.RoomState.dissolve_vote:type_name -> daer.api.DissolveVote
+	22, // 15: daer.api.SessionSummary.scores:type_name -> daer.api.PlayerScore
+	19, // 16: daer.api.GameStartEvent.players:type_name -> daer.api.RoomPlayer
+	5,  // 17: daer.api.GameStartEvent.rules:type_name -> daer.api.GameRuleConfig
+	18, // [18:18] is the sub-list for method output_type
+	18, // [18:18] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_room_proto_init() }
@@ -1812,14 +2130,14 @@ func file_api_proto_room_proto_init() {
 		return
 	}
 	file_api_proto_game_proto_init()
-	file_api_proto_room_proto_msgTypes[13].OneofWrappers = []any{}
+	file_api_proto_room_proto_msgTypes[14].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_room_proto_rawDesc), len(file_api_proto_room_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   16,
+			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

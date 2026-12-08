@@ -156,6 +156,13 @@ message ReadyRequest {
 // 发送 op_code=ROOM_OP_LOCATION_CONFIRM，payload 可为空消息。
 message LocationConfirmRequest {}
 
+// VoteDissolveRequest 行牌中发起或参与解散投票。
+// agree=true 表示发起/同意；agree=false 表示拒绝，拒绝会立即结束本轮投票。
+message VoteDissolveRequest {
+  string room_id = 1; // 必填，当前房间号。
+  bool agree = 2;     // true=发起或同意；false=拒绝。
+}
+
 // LocationConflict 一对位置相近的玩家。
 // 服务端只下发 user_id，具体坐标见 LocationConflictEvent.players / RoomState.conflict_locations。
 message LocationConflict {
@@ -200,6 +207,18 @@ message RoomPlayer {
   // 使用 optional 保留字段存在性：proto3 普通标量会把 0 视为默认值而不写入线格式，
   // 导致 0 号座位在只按「是否出现」解析的客户端/JSON 结构中丢失。
   bool location_confirmed = 6; // 是否已完成本房间的位置相近确认；新房间才重新开始。
+  // 行牌中掉线超过 10 秒后由服务端代打；重连后清除。
+  bool trustee = 7;
+  // 掉线处理截止时间（Unix 毫秒）；0 表示在线。
+  // waiting/between_rounds 时为移出房间时间，playing 时为开始托管时间。
+  int64 offline_deadline_ms = 8;
+}
+
+// DissolveVote 行牌中的解散投票状态。
+message DissolveVote {
+  int32 initiator_seat = 1;          // 发起者座位。
+  repeated int32 agree_seats = 2;    // 已同意的座位。
+  repeated int32 pending_seats = 3;  // 仍在线但尚未表态的座位。
 }
 
 // RoomState 房间完整状态。
@@ -228,6 +247,26 @@ message RoomState {
   repeated PlayerLocation conflict_locations = 16;  // 冲突参与者的坐标，供确认弹窗展示大致位置。
   // 协议版本号，见 api.ProtocolVersion（当前为 4）。
   int32 protocol_version = 17;
+  // 行牌中的解散投票；空表示没有进行中的投票。
+  DissolveVote dissolve_vote = 18;
+  // 下一轮解散投票最早可发起时间（Unix 毫秒）；0 表示可立即发起。
+  int64 vote_cooldown_until_ms = 19;
+}
+
+// PlayerScore 本场战绩中的单个玩家得分。
+message PlayerScore {
+  int32 seat = 1;
+  string user_id = 2;
+  string nickname = 3;
+  int32 delta = 4; // 本场已完成局数的累计净得分。
+}
+
+// SessionSummary 本场战绩总览，随 RoomClosed 下发。
+message SessionSummary {
+  int32 completed_rounds = 1; // 已结算局数。
+  int32 total_rounds = 2;     // 本场设定局数。
+  repeated PlayerScore scores = 3;
+  bool aborted = 4;           // true=行牌中解散，当前局未结算。
 }
 
 // GameStartEvent 所有玩家准备后，自动开始本场第一局或下一局。

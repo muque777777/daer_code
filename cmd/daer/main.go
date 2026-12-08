@@ -60,7 +60,7 @@ func run(ctx context.Context, log *slog.Logger, mode string) error {
 	case "meta":
 		return runMeta(ctx, log)
 	case "gateway":
-		return runGateway(ctx, log, nil, nil, nil, nil, false)
+		return runGateway(ctx, log, nil, nil, nil, nil, false, nil)
 	case "room":
 		return runRoom(ctx, log)
 	case "admin":
@@ -94,6 +94,10 @@ func runMeta(ctx context.Context, log *slog.Logger) error {
 	}
 	defer tickets.Close()
 
+	// 资料变更广播：rpc 写库后通知网关刷新在线会话与房间成员昵称。
+	profiles := cache.NewProfileNotifier(cfg.Redis.Address, cfg.Redis.Password, cfg.Redis.DB)
+	defer profiles.Close()
+
 	// meta 也注册心跳，便于聚合管理后台发现所有实例。
 	backend := cluster.NewRedisBackend(cfg.Redis.Address, cfg.Redis.Password, cfg.Redis.DB)
 	defer backend.Close()
@@ -109,7 +113,7 @@ func runMeta(ctx context.Context, log *slog.Logger) error {
 	}
 	defer node.Stop()
 
-	handler, err := newMetaHandler(cfg, db, tickets, log)
+	handler, err := newMetaHandler(cfg, db, tickets, profiles, log)
 	if err != nil {
 		return err
 	}
@@ -147,7 +151,9 @@ func runAll(ctx context.Context, log *slog.Logger) error {
 
 	metaLog := logging.New("meta")
 	gatewayLog := logging.New("gateway")
-	handler, err := newMetaHandler(cfg, db, tickets, metaLog)
+	profiles := cache.NewProfileNotifier(cfg.Redis.Address, cfg.Redis.Password, cfg.Redis.DB)
+	defer profiles.Close()
+	handler, err := newMetaHandler(cfg, db, tickets, profiles, metaLog)
 	if err != nil {
 		return err
 	}
@@ -157,7 +163,7 @@ func runAll(ctx context.Context, log *slog.Logger) error {
 
 	errCh := make(chan error, 2)
 	go func() { errCh <- serveHTTP(runCtx, metaLog, cfg.HTTPAddr, handler) }()
-	go func() { errCh <- runGateway(runCtx, gatewayLog, tickets, snapshots, history, db, true) }()
+	go func() { errCh <- runGateway(runCtx, gatewayLog, tickets, snapshots, history, db, true, profiles) }()
 
 	received := 0
 	var firstErr error
@@ -181,7 +187,7 @@ func runAll(ctx context.Context, log *slog.Logger) error {
 // forceLocalRooms 供 -mode all 使用，确保单进程联调始终承载房间。
 // tickets / snapshots / history 为 nil 时按环境变量自行连接 Redis 与 Postgres。
 func runGateway(ctx context.Context, log *slog.Logger, tickets *cache.TicketStore, snapshots *cache.RoomSnapshotStore,
-	history room.HistoryStore, db *sql.DB, forceLocalRooms bool) error {
+	history room.HistoryStore, db *sql.DB, forceLocalRooms bool, profiles *cache.ProfileNotifier) error {
 	alerts := alert.New(log, "gateway", os.Getenv("DAER_ALERT_WEBHOOK"))
 	redisCfg := loadRedisConfig()
 	if tickets == nil {
@@ -191,6 +197,11 @@ func runGateway(ctx context.Context, log *slog.Logger, tickets *cache.TicketStor
 			return err
 		}
 		defer tickets.Close()
+	}
+	// 独立网关进程自行订阅资料变更；-mode all 复用 meta 侧创建的订阅器。
+	if profiles == nil {
+		profiles = cache.NewProfileNotifier(redisCfg.Address, redisCfg.Password, redisCfg.DB)
+		defer profiles.Close()
 	}
 	localRooms := forceLocalRooms || boolEnv("DAER_GATEWAY_LOCAL_ROOMS", true)
 	if localRooms && snapshots == nil {
@@ -277,6 +288,7 @@ func runGateway(ctx context.Context, log *slog.Logger, tickets *cache.TicketStor
 	cancelLeasePing()
 	defer leases.Close()
 	server.SetSessionLease(leases)
+	server.SetProfileNotifier(profiles)
 
 	node.SetExecutor(router)
 	if err := node.Start(ctx); err != nil {
@@ -342,6 +354,14 @@ func runRoom(ctx context.Context, log *slog.Logger) error {
 		return err
 	}
 	store := database.New(db)
+	store.SetHistoryRetention(database.HistoryRetention{
+		SummaryDays: intEnv("DAER_HISTORY_RETENTION_DAYS", 90),
+		ReplayDays:  intEnv("DAER_HISTORY_REPLAY_RETENTION_DAYS", 7),
+		AheadDays:   intEnv("DAER_HISTORY_PARTITION_AHEAD_DAYS", 3),
+	})
+	store.StartHistoryMaintenance(ctx, func(err error) {
+		log.Error("history partition maintenance failed", "error", err)
+	})
 
 	backend := cluster.NewRedisBackend(redisCfg.Address, redisCfg.Password, redisCfg.DB)
 	defer backend.Close()
@@ -535,7 +555,8 @@ func openDatabase(ctx context.Context, databaseURL string) (*sql.DB, error) {
 }
 
 func ensureSchema(ctx context.Context, db *sql.DB) error {
-	schemaCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	// 迁移 14 需要重建分区并搬运历史数据，预留更长时间。
+	schemaCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	if err := database.EnsureSchema(schemaCtx, db); err != nil {
 		return fmt.Errorf("ensure schema: %w", err)
@@ -609,7 +630,7 @@ func durationEnv(key string, fallback time.Duration) time.Duration {
 	return value
 }
 
-func newMetaHandler(cfg meta.Config, db *sql.DB, tickets *cache.TicketStore, log *slog.Logger) (http.Handler, error) {
+func newMetaHandler(cfg meta.Config, db *sql.DB, tickets *cache.TicketStore, profiles *cache.ProfileNotifier, log *slog.Logger) (http.Handler, error) {
 	payMock := os.Getenv("WECHAT_PAY_MOCK") == "1"
 	// 生产环境禁止开启 mock 支付：误配会导致任意用户无限刷钻。
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("DAER_ENV"))) {
@@ -636,10 +657,11 @@ func newMetaHandler(cfg meta.Config, db *sql.DB, tickets *cache.TicketStore, log
 		SingleDevice: cfg.SingleDevice,
 	})
 	rpcServer := rpc.NewServer(rpc.Config{
-		Signer:  signer,
-		Store:   store,
-		Log:     log,
-		PayMock: payMock,
+		Signer:   signer,
+		Store:    store,
+		Log:      log,
+		Profiles: profiles,
+		PayMock:  payMock,
 	})
 	mux := http.NewServeMux()
 	mux.Handle("/api/v1/rpc/", rpcServer.Handler())

@@ -25,11 +25,15 @@ type Manager struct {
 
 func NewManager(opts Options) *Manager {
 	opts.applyDefaults()
-	return &Manager{
+	m := &Manager{
 		rooms:    make(map[string]*Room),
 		userRoom: make(map[string]string),
 		opts:     opts,
 	}
+	// 单个成员被移出房间（未开局掉线超时）时同步清理用户到房间的映射。
+	opts.OnMemberRemoved = m.clearUserRoom
+	m.opts = opts
+	return m
 }
 
 // Recover 加载归属本节点的房间快照并重建 actor。恢复后的房间 epoch+1、seq 归零，
@@ -262,6 +266,19 @@ func (m *Manager) Dissolve(_ context.Context, conn Conn, roomID, clientMsgID str
 	return err
 }
 
+// VoteDissolve 发起、同意或拒绝行牌中的解散投票。
+func (m *Manager) VoteDissolve(_ context.Context, conn Conn, roomID string, agree bool, clientMsgID string) error {
+	r := m.roomFor(conn.UserID(), roomID)
+	if r == nil {
+		return ErrNotInRoom
+	}
+	var err error
+	if e := r.doOnce(clientMsgID, func() { err = r.voteDissolve(conn.UserID(), agree) }); e != nil {
+		return e
+	}
+	return err
+}
+
 // LocationConfirm 完成位置相近确认；M3 只做幂等确认，不做距离校验。
 func (m *Manager) LocationConfirm(_ context.Context, conn Conn, clientMsgID string) error {
 	r := m.roomFor(conn.UserID(), "")
@@ -308,6 +325,19 @@ func (m *Manager) Game(_ context.Context, conn Conn, cmd *daerapi.GameCmd) error
 		return e
 	}
 	return err
+}
+
+// RefreshProfile 刷新房间内成员的展示昵称并全量广播房间状态。
+// 用户不在本节点房间时静默返回 nil，资料变更不应影响其 lobby 状态。
+func (m *Manager) RefreshProfile(_ context.Context, userID, nickname string) error {
+	if nickname == "" {
+		return nil
+	}
+	r := m.roomFor(userID, "")
+	if r == nil {
+		return nil
+	}
+	return r.do(func() { r.refreshProfileLocked(userID, nickname) })
 }
 
 // Disconnect 在连接断开时保留房间座位，等待玩家重连。

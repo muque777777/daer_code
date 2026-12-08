@@ -35,6 +35,7 @@ func TestRoundActionsBlobPersistence(t *testing.T) {
 
 	roundID := fmt.Sprintf("test-blob-%d", time.Now().UnixNano())
 	t.Cleanup(func() {
+		_, _ = db.Exec(`DELETE FROM daer_round_actions WHERE round_id = $1`, roundID)
 		_, _ = db.Exec(`DELETE FROM daer_round_players WHERE round_id = $1`, roundID)
 		_, _ = db.Exec(`DELETE FROM daer_rounds WHERE round_id = $1`, roundID)
 	})
@@ -54,13 +55,14 @@ func TestRoundActionsBlobPersistence(t *testing.T) {
 	}
 
 	var blobLen, actionCount int
-	var codec string
-	if err = db.QueryRowContext(ctx, `SELECT octet_length(actions_blob), actions_codec, actions_count
-		FROM daer_rounds WHERE round_id = $1`, roundID).Scan(&blobLen, &codec, &actionCount); err != nil {
+	if err = db.QueryRowContext(ctx, `SELECT octet_length(a.actions_blob), r.actions_count
+		FROM daer_round_actions a
+		JOIN daer_rounds r ON r.round_id = a.round_id AND r.finished_at = a.finished_at
+		WHERE a.round_id = $1`, roundID).Scan(&blobLen, &actionCount); err != nil {
 		t.Fatalf("query blob: %v", err)
 	}
-	if blobLen == 0 || codec != roundActionCodecName || actionCount != len(actions) {
-		t.Fatalf("blob 写入异常: len=%d codec=%q count=%d", blobLen, codec, actionCount)
+	if blobLen == 0 || actionCount != len(actions) {
+		t.Fatalf("blob 写入异常: len=%d count=%d", blobLen, actionCount)
 	}
 
 	detail, err := store.GetRound(ctx, roundID, testUserID)
@@ -71,12 +73,70 @@ func TestRoundActionsBlobPersistence(t *testing.T) {
 		t.Fatalf("读取动作不一致:\n got=%+v\nwant=%+v", detail.Actions, actions)
 	}
 
-	// 旧表应已被迁移删除。
-	var legacyTable bool
-	if err = db.QueryRowContext(ctx, `SELECT to_regclass('daer_round_actions') IS NOT NULL`).Scan(&legacyTable); err != nil {
-		t.Fatalf("check legacy table: %v", err)
+	// 当前时间所在分区应已登记。
+	var partitions int
+	if err = db.QueryRowContext(ctx, `SELECT count(*) FROM daer_history_partitions
+		WHERE parent_table IN ('daer_rounds', 'daer_round_players', 'daer_round_actions')`).Scan(&partitions); err != nil {
+		t.Fatalf("query partitions: %v", err)
 	}
-	if legacyTable {
-		t.Fatal("daer_round_actions 应已被删除")
+	if partitions == 0 {
+		t.Fatal("分区元数据为空")
+	}
+}
+
+// TestHistoryPartitionRetention 验证超过保留期的分区会被维护任务删除。
+func TestHistoryPartitionRetention(t *testing.T) {
+	dsn := os.Getenv("DAER_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DAER_TEST_DATABASE_URL 未设置，跳过数据库集成测试")
+	}
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err = EnsureSchema(ctx, db); err != nil {
+		t.Fatalf("ensure schema: %v", err)
+	}
+
+	const name = "daer_round_actions_p20200101"
+	cleanup := func() {
+		_, _ = db.Exec(`DROP TABLE IF EXISTS ` + name)
+		_, _ = db.Exec(`DELETE FROM daer_history_partitions WHERE partition_name = $1`, name)
+	}
+	cleanup()
+	defer cleanup()
+
+	if _, err = db.ExecContext(ctx, `CREATE TABLE `+name+` PARTITION OF daer_round_actions
+		FOR VALUES FROM ('2020-01-01 00:00:00+08:00') TO ('2020-01-02 00:00:00+08:00')`); err != nil {
+		t.Fatalf("create old partition: %v", err)
+	}
+	if _, err = db.ExecContext(ctx, `INSERT INTO daer_history_partitions
+		(partition_name, parent_table, period_start, period_end)
+		VALUES ($1, 'daer_round_actions', '2020-01-01 00:00:00+08:00', '2020-01-02 00:00:00+08:00')`, name); err != nil {
+		t.Fatalf("insert partition meta: %v", err)
+	}
+
+	store := New(db)
+	if err = store.EnsureHistoryPartitions(ctx, time.Now()); err != nil {
+		t.Fatalf("ensure partitions: %v", err)
+	}
+
+	var exists bool
+	if err = db.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, name).Scan(&exists); err != nil {
+		t.Fatalf("check old partition: %v", err)
+	}
+	if exists {
+		t.Fatal("超过保留期的分区未被删除")
+	}
+	var metaCount int
+	if err = db.QueryRowContext(ctx, `SELECT count(*) FROM daer_history_partitions WHERE partition_name = $1`, name).Scan(&metaCount); err != nil {
+		t.Fatalf("check old partition meta: %v", err)
+	}
+	if metaCount != 0 {
+		t.Fatal("过期分区的元数据未被清理")
 	}
 }

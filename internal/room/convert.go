@@ -20,6 +20,16 @@ func (r *Room) roomStateProto() *daerapi.RoomState {
 
 	players := make([]*daerapi.RoomPlayer, 0, len(members))
 	for _, m := range members {
+		var offlineDeadlineMs int64
+		if m.conn == nil && !m.offlineSince.IsZero() {
+			deadline := m.offlineSince.Add(r.opts.OfflineGrace)
+			if !r.recoveringUntil.IsZero() {
+				if recoverDeadline := r.recoveringUntil.Add(r.opts.OfflineGrace); deadline.Before(recoverDeadline) {
+					deadline = recoverDeadline
+				}
+			}
+			offlineDeadlineMs = deadline.UnixMilli()
+		}
 		players = append(players, &daerapi.RoomPlayer{
 			UserId:   m.userID,
 			Nickname: m.nickname,
@@ -27,6 +37,8 @@ func (r *Room) roomStateProto() *daerapi.RoomState {
 			LocationConfirmed: !m.located || !r.locationInvolvedLocked(m.userID) || m.confirmed,
 			Ready:             m.ready,
 			Seat:              proto.Int32(int32(m.seat)),
+			Trustee:           m.trustee,
+			OfflineDeadlineMs: offlineDeadlineMs,
 		})
 	}
 
@@ -41,6 +53,21 @@ func (r *Room) roomStateProto() *daerapi.RoomState {
 	for _, m := range members {
 		if involved[m.userID] && m.located {
 			conflictLocations = append(conflictLocations, &daerapi.PlayerLocation{UserId: m.userID, Lat: m.lat, Lng: m.lng})
+		}
+	}
+
+	var dissolveVote *daerapi.DissolveVote
+	if r.dissolveVote != nil {
+		pending := make([]int32, 0, len(members))
+		for _, m := range members {
+			if m.conn != nil && !r.dissolveVote.agree[m.seat] {
+				pending = append(pending, int32(m.seat))
+			}
+		}
+		dissolveVote = &daerapi.DissolveVote{
+			InitiatorSeat: int32(r.dissolveVote.initiatorSeat),
+			AgreeSeats:    intsToInt32(r.agreedSeatsLocked()),
+			PendingSeats:  pending,
 		}
 	}
 
@@ -62,6 +89,10 @@ func (r *Room) roomStateProto() *daerapi.RoomState {
 		LocationConfirmPending: int32(r.locationPendingLocked()),
 		ConflictLocations:      conflictLocations,
 		ProtocolVersion:        daerapi.ProtocolVersion,
+		DissolveVote:           dissolveVote,
+	}
+	if !r.voteCooldownUntil.IsZero() {
+		state.VoteCooldownUntilMs = r.voteCooldownUntil.UnixMilli()
 	}
 	return state
 }

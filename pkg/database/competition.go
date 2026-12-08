@@ -28,11 +28,9 @@ const (
 	CompetitionStatusRejected = "rejected"
 )
 
-// Competition 是一场比赛的摘要数据。
+// Competition 是一场比赛的摘要数据；比赛只用 6 位 ID 标识，不含名称与备注。
 type Competition struct {
 	CompetitionID string
-	Name          string
-	Note          string
 	OwnerID       string
 	CreatedAt     time.Time
 	EndedAt       *time.Time
@@ -70,12 +68,12 @@ type CompetitionDetail struct {
 	Pending []CompetitionMember
 }
 
-const competitionColumns = `competition_id, name, note, owner_id, created_at, ended_at`
+const competitionColumns = `competition_id, owner_id, created_at, ended_at`
 
 func scanCompetition(row rowScanner) (Competition, error) {
 	var c Competition
 	var endedAt sql.NullTime
-	err := row.Scan(&c.CompetitionID, &c.Name, &c.Note, &c.OwnerID, &c.CreatedAt, &endedAt)
+	err := row.Scan(&c.CompetitionID, &c.OwnerID, &c.CreatedAt, &endedAt)
 	if endedAt.Valid {
 		c.EndedAt = &endedAt.Time
 	}
@@ -103,8 +101,8 @@ func (s *Store) CreateCompetition(ctx context.Context, competitionID, ownerID, n
 	defer func() { _ = tx.Rollback() }()
 
 	var createdAt time.Time
-	err = tx.QueryRowContext(ctx, `INSERT INTO daer_competitions (competition_id, name, note, owner_id)
-		VALUES ($1, '', '', $2)
+	err = tx.QueryRowContext(ctx, `INSERT INTO daer_competitions (competition_id, owner_id)
+		VALUES ($1, $2)
 		ON CONFLICT (competition_id) DO NOTHING
 		RETURNING created_at`, competitionID, ownerID).Scan(&createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -401,10 +399,11 @@ func (s *Store) IsCompetitionOwner(ctx context.Context, competitionID, userID st
 
 // CompetitionLeaderboard 按累计净得分统计比赛参与者在时间段内的表现。
 func (s *Store) CompetitionLeaderboard(ctx context.Context, competitionID string, start, end time.Time) ([]CompetitionLeaderboardEntry, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT p.user_id, MAX(p.nickname),
+	rows, err := s.db.QueryContext(ctx, `SELECT p.user_id, COALESCE(MAX(u.nickname), ''),
 			COUNT(*), COUNT(*) FILTER (WHERE p.is_winner), COALESCE(SUM(p.delta), 0)
 		FROM daer_round_players p
-		JOIN daer_rounds r ON r.round_id = p.round_id
+		JOIN daer_rounds r ON r.round_id = p.round_id AND r.finished_at = p.finished_at
+		LEFT JOIN daer_users u ON u.user_id = p.user_id
 		WHERE r.competition_id = $1 AND r.finished_at >= $2 AND r.finished_at < $3
 		GROUP BY p.user_id
 		ORDER BY 5 DESC, 4 DESC, 3 ASC, p.user_id

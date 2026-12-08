@@ -95,7 +95,8 @@ func (s *Store) ListAdminRoundsPage(ctx context.Context, filter AdminRoundFilter
 	rows, err := s.db.QueryContext(ctx, `SELECT r.round_id, r.room_id, r.competition_id, r.game_mode,
 			r.round_no, r.rounds_total, r.reason, r.winner_seat, r.final_round, r.finished_at,
 			r.actions_count,
-			(SELECT count(*) FROM daer_round_players p WHERE p.round_id = r.round_id)
+			(SELECT count(*) FROM daer_round_players p
+				WHERE p.round_id = r.round_id AND p.finished_at = r.finished_at)
 		FROM daer_rounds r
 		WHERE `+where+`
 		ORDER BY r.finished_at DESC, r.round_id DESC
@@ -151,7 +152,8 @@ func roundWhere(filter AdminRoundFilter) (string, []interface{}) {
 	if filter.UserID != "" {
 		args = append(args, filter.UserID)
 		where = append(where, fmt.Sprintf(`EXISTS (
-			SELECT 1 FROM daer_round_players p WHERE p.round_id = r.round_id AND p.user_id = $%d
+			SELECT 1 FROM daer_round_players p
+			WHERE p.round_id = r.round_id AND p.finished_at = r.finished_at AND p.user_id = $%d
 		)`, len(args)))
 	}
 	if filter.GameMode != "" {
@@ -175,10 +177,12 @@ func roundWhere(filter AdminRoundFilter) (string, []interface{}) {
 
 // roundPlayersForRounds 一次查出当前页所有局的玩家，避免逐行查询。
 func (s *Store) roundPlayersForRounds(ctx context.Context, roundIDs []string) (map[string][]RoundPlayer, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT round_id, seat, user_id, nickname, delta, match_total, is_winner
-		FROM daer_round_players
-		WHERE round_id = ANY($1)
-		ORDER BY round_id, seat`, roundIDs)
+	rows, err := s.db.QueryContext(ctx, `SELECT p.round_id, p.seat, p.user_id, COALESCE(u.nickname, ''),
+		p.delta, p.match_total, p.is_winner
+		FROM daer_round_players p
+		LEFT JOIN daer_users u ON u.user_id = p.user_id
+		WHERE p.round_id = ANY($1)
+		ORDER BY p.round_id, p.seat`, roundIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -215,11 +219,11 @@ func (s *Store) GetAdminRound(ctx context.Context, roundID string) (*AdminRoundD
 		return nil, err
 	}
 
-	players, err := s.roundPlayers(ctx, roundID)
+	players, err := s.roundPlayers(ctx, roundID, detail.FinishedAt)
 	if err != nil {
 		return nil, err
 	}
-	actions, err := s.roundActions(ctx, roundID)
+	actions, err := s.roundActions(ctx, roundID, detail.FinishedAt)
 	if err != nil {
 		return nil, err
 	}

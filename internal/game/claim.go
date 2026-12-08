@@ -438,6 +438,51 @@ func (e *Engine) Abandon(seat int) bool {
 	}
 }
 
+// TrusteeAct 是掉线托管专用代打策略：能胡优先胡，不主动吃；
+// 碰/招按规则中的必碰必招执行。与 Abandon 的区别只在响应阶段优先胡且不提交吃牌。
+// 该玩家当前没有待执行操作时返回 false。
+func (e *Engine) TrusteeAct(seat int) bool {
+	if seat < 0 || seat >= len(e.players) {
+		return false
+	}
+	switch e.turn.phase {
+	case PhaseDeclaring:
+		e.revealRemainingLongs(e.players[seat])
+		return e.DeclineBao(seat) == nil
+	case PhasePlaying:
+		if !e.turn.awaiting || e.turn.current != seat {
+			return false
+		}
+		e.turn.deadline = time.Now()
+		return e.ExpireTurn(time.Now())
+	case PhaseClaiming:
+		opts, ok := e.claim.pending[seat]
+		if !ok || e.claim.responded[seat] {
+			return false
+		}
+		switch {
+		case opts.CanHu:
+			e.claim.claims[seat] = Claim{Type: ClaimHu}
+		case opts.CanZhao:
+			e.claim.claims[seat] = Claim{Type: ClaimZhao}
+		case opts.CanPeng:
+			e.claim.claims[seat] = Claim{Type: ClaimPeng}
+		}
+		e.claim.responded[seat] = true
+		// 与超时口径一致：翻牌人离线时完成翻牌确认；未胡则清除刚摸牌状态，防止后续直接自摸。
+		if e.turn.lastCardIsDraw && seat == e.claim.lastDiscardSeat {
+			e.turn.drawerAck = true
+			e.turn.drawAckRequired = false
+			e.turn.justDrew = false
+			e.players[seat].lastDraw = Card{}
+		}
+		e.maybeResolveClaims()
+		return true
+	default:
+		return false
+	}
+}
+
 // removeLastDiscard 在舍牌被吃碰招胡取走时，将其从打牌者的牌河中移除。
 func (e *Engine) removeLastDiscard(seat int) {
 	if seat < 0 || seat >= len(e.players) {

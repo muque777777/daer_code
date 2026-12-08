@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/muque777777/daer_code/internal/apperr"
@@ -54,48 +53,13 @@ type Deps struct {
 // Service 实现登录、刷新与 WS 票据签发。
 type Service struct {
 	deps Deps
-
-	// 昵称缓存只在签票时使用，避免重连风暴下每次都查库；变更最长滞后一个 TTL。
-	nickMu sync.Mutex
-	nicks  map[string]nicknameEntry
 }
-
-type nicknameEntry struct {
-	nickname string
-	expires  time.Time
-}
-
-const nicknameCacheTTL = time.Minute
 
 func NewService(deps Deps) *Service {
 	if deps.Now == nil {
 		deps.Now = time.Now
 	}
-	return &Service{deps: deps, nicks: make(map[string]nicknameEntry)}
-}
-
-func (s *Service) cachedNickname(userID string) (string, bool) {
-	s.nickMu.Lock()
-	defer s.nickMu.Unlock()
-	entry, ok := s.nicks[userID]
-	if !ok || s.deps.Now().After(entry.expires) {
-		return "", false
-	}
-	return entry.nickname, true
-}
-
-func (s *Service) storeNickname(userID, nickname string) {
-	s.nickMu.Lock()
-	defer s.nickMu.Unlock()
-	now := s.deps.Now()
-	if len(s.nicks) > 4096 {
-		for key, entry := range s.nicks {
-			if now.After(entry.expires) {
-				delete(s.nicks, key)
-			}
-		}
-	}
-	s.nicks[userID] = nicknameEntry{nickname: nickname, expires: now.Add(nicknameCacheTTL)}
+	return &Service{deps: deps}
 }
 
 // WechatLoginRequest 是微信登录入参。
@@ -217,20 +181,18 @@ func (s *Service) IssueTicket(ctx context.Context, accessToken string) (*TicketR
 	if err != nil {
 		return nil, apperr.New(apperr.CodeUnauthenticated, "access token is invalid or expired")
 	}
-	// 昵称随票据下发，网关建立房间成员时无需再查库；查询失败不影响签票。
-	nickname, cached := s.cachedNickname(claims.UserID)
-	if !cached {
-		if reader, ok := s.deps.Users.(interface {
-			GetUser(context.Context, string) (database.User, error)
-		}); ok {
-			if user, getErr := reader.GetUser(ctx, claims.UserID); getErr == nil {
-				nickname = user.Nickname
-				// 资料未完善（昵称为空）不允许建立 WebSocket，避免无效会话进入在线统计。
-				if strings.TrimSpace(nickname) == "" {
-					return nil, apperr.New(apperr.CodePermissionDenied,
-						"profile incomplete: call user_update_profile before requesting a ws ticket")
-				}
-				s.storeNickname(claims.UserID, nickname)
+	// 昵称随票据下发，网关建立房间成员时无需再查库。每次签票都读库，
+	// 保证资料更新后重连或换端立即拿到新昵称；签票已按 IP+device 限流，开销可忽略。
+	nickname := ""
+	if reader, ok := s.deps.Users.(interface {
+		GetUser(context.Context, string) (database.User, error)
+	}); ok {
+		if user, getErr := reader.GetUser(ctx, claims.UserID); getErr == nil {
+			nickname = user.Nickname
+			// 资料未完善（昵称为空）不允许建立 WebSocket，避免无效会话进入在线统计。
+			if strings.TrimSpace(nickname) == "" {
+				return nil, apperr.New(apperr.CodePermissionDenied,
+					"profile incomplete: call user_update_profile before requesting a ws ticket")
 			}
 		}
 	}

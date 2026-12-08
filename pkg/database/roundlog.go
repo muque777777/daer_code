@@ -14,8 +14,6 @@ const (
 	roundActionMagic   = "DRA1"
 	roundActionVersion = 1
 	roundActionCodec   = 1 // JSON + gzip
-	// roundActionCodecName 写入 daer_rounds.actions_codec，便于识别与后续演进。
-	roundActionCodecName = "json+gzip"
 	// roundActionMaxDecoded 限制解压后的 JSON 大小，避免异常数据撑爆内存。
 	roundActionMaxDecoded = 64 << 20
 )

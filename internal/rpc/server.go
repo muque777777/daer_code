@@ -21,6 +21,7 @@ import (
 
 	"github.com/muque777777/daer_code/internal/apperr"
 	"github.com/muque777777/daer_code/internal/meta"
+	"github.com/muque777777/daer_code/pkg/cache"
 	"github.com/muque777777/daer_code/pkg/database"
 )
 
@@ -38,11 +39,18 @@ type handler func(ctx context.Context, userID string, body []byte) (proto.Messag
 // protoMessage 是 proto.Message 的简写，便于各业务文件共用。
 type protoMessage = proto.Message
 
+// ProfilePublisher 把资料变更广播给网关节点；由 pkg/cache.ProfileNotifier 实现。
+type ProfilePublisher interface {
+	Publish(ctx context.Context, notice cache.ProfileNotice) error
+}
+
 // Server 把 HTTP 请求分派到具体的业务处理函数。
 type Server struct {
 	signer *meta.Signer
 	store  *database.Store
 	log    *slog.Logger
+	// profiles 为 nil 时资料变更不做广播，仅写库。
+	profiles ProfilePublisher
 	// payMock 为 true 时充值订单直接入账，仅用于本地联调。
 	payMock bool
 	routes  map[string]handler
@@ -51,10 +59,11 @@ type Server struct {
 
 // Config 是 Server 的依赖。
 type Config struct {
-	Signer  *meta.Signer
-	Store   *database.Store
-	Log     *slog.Logger
-	PayMock bool
+	Signer   *meta.Signer
+	Store    *database.Store
+	Log      *slog.Logger
+	Profiles ProfilePublisher
+	PayMock  bool
 }
 
 func NewServer(cfg Config) *Server {
@@ -62,7 +71,7 @@ func NewServer(cfg Config) *Server {
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &Server{signer: cfg.Signer, store: cfg.Store, log: log, payMock: cfg.PayMock,
+	s := &Server{signer: cfg.Signer, store: cfg.Store, log: log, profiles: cfg.Profiles, payMock: cfg.PayMock,
 		limiter: newUserRateLimiter(rpcRateLimit, rpcRateWindow)}
 	s.routes = map[string]handler{
 		"user_get_profile":    s.handleGetProfile,

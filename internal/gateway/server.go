@@ -34,6 +34,7 @@ type Router interface {
 	Leave(ctx context.Context, conn room.Conn, roomID, clientMsgID string) error
 	Ready(ctx context.Context, conn room.Conn, ready bool, clientMsgID string) error
 	Dissolve(ctx context.Context, conn room.Conn, roomID, clientMsgID string) error
+	VoteDissolve(ctx context.Context, conn room.Conn, roomID string, agree bool, clientMsgID string) error
 	LocationConfirm(ctx context.Context, conn room.Conn, clientMsgID string) error
 	Resync(ctx context.Context, conn room.Conn, roomID string, epoch, lastSeq uint32) error
 	// Ack 记录客户端已确认的下行 seq；不产生下行。
@@ -51,6 +52,8 @@ type Server struct {
 	dir     *sessionDirectory
 	metrics *metrics.Registry
 	leases  *cache.SessionLeaseStore
+	// profiles 订阅资料变更；nil 时不同步昵称，仅依赖重连签票刷新。
+	profiles *cache.ProfileNotifier
 }
 
 func NewServer(cfg Config, tickets TicketConsumer, router Router, log *slog.Logger) *Server {
@@ -78,6 +81,11 @@ func (s *Server) Metrics() *metrics.Registry { return s.metrics }
 // SetSessionLease 启用跨节点单端在线；store 为 nil 时仅依赖进程内会话索引。
 func (s *Server) SetSessionLease(store *cache.SessionLeaseStore) {
 	s.leases = store
+}
+
+// SetProfileNotifier 启用资料变更推送；store 为 nil 时不同步在线昵称。
+func (s *Server) SetProfileNotifier(store *cache.ProfileNotifier) {
+	s.profiles = store
 }
 
 // SessionView 是在线会话的管理端展示字段。
@@ -109,6 +117,9 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) Serve(ctx context.Context) error {
 	if s.leases != nil && s.cfg.SingleSession {
 		go s.leases.SubscribeKicks(ctx, s.cfg.NodeID, s.handleKick)
+	}
+	if s.profiles != nil {
+		go s.profiles.Subscribe(ctx, s.handleProfileUpdate)
 	}
 	server := &http.Server{
 		Addr:              s.cfg.Addr,
@@ -234,6 +245,27 @@ func (s *Server) handleKick(notice cache.KickNotice) {
 		reason = "session replaced"
 	}
 	go sess.kick(code, reason)
+}
+
+// handleProfileUpdate 在资料变更后刷新本节点会话昵称，并同步到用户所在房间。
+// 用户不在本节点或不在房间时静默返回，下次签票/重连会拿到最新资料。
+func (s *Server) handleProfileUpdate(notice cache.ProfileNotice) {
+	sess := s.dir.getByUser(notice.UserID)
+	if sess == nil {
+		return
+	}
+	sess.setNickname(notice.Nickname)
+	refresher, ok := s.router.(interface {
+		RefreshProfile(context.Context, string, string) error
+	})
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := refresher.RefreshProfile(ctx, notice.UserID, notice.Nickname); err != nil && !errors.Is(err, room.ErrNotInRoom) {
+		s.log.Warn("refresh room profile failed", "user_id", notice.UserID, "error", err)
+	}
 }
 
 func writeJSONError(w http.ResponseWriter, status int, message string) {

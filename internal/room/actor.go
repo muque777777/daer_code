@@ -30,6 +30,12 @@ const (
 	dedupTTL = 10 * time.Minute
 	// dedupMaxEntries 是去重表上限，超过后清理过期项，防止无限增长。
 	dedupMaxEntries = 1024
+	// defaultOfflineGrace 是单个玩家掉线后的处理宽限：未开局移出房间，行牌中转为托管。
+	defaultOfflineGrace = 10 * time.Second
+	// defaultRecoveryGrace 是房间恢复后的宽限期，避免节点重启时批量踢人。
+	defaultRecoveryGrace = 60 * time.Second
+	// dissolveVoteCooldown 是两轮解散投票之间的最小间隔。
+	dissolveVoteCooldown = 10 * time.Second
 )
 
 // Options 是房间 actor 的可调参数；测试可缩短超时时间。
@@ -45,6 +51,10 @@ type Options struct {
 	TurnTimeout    time.Duration
 	// OfflineTimeout 是房间内全员掉线后保留座位的时长；超时自动解散。
 	OfflineTimeout time.Duration
+	// OfflineGrace 是单个玩家掉线后的处理宽限期：未开局移出房间，行牌中转为托管。
+	OfflineGrace time.Duration
+	// RecoveryGrace 是房间从快照恢复后的宽限期，避免节点重启时批量踢人。
+	RecoveryGrace time.Duration
 	// Snapshots 为房间快照存储；为空时关闭持久化。
 	Snapshots SnapshotStore
 	// SnapshotInterval 是定期快照间隔。
@@ -57,6 +67,8 @@ type Options struct {
 	ReserveRoom func(roomID string) (bool, error)
 	// OnRoomRemoved 在房间解散或快照被丢弃后回调，用于清理集群元数据。
 	OnRoomRemoved func(roomID string)
+	// OnMemberRemoved 在单个成员被移出房间后回调，用于清理 userRoom 映射。
+	OnMemberRemoved func(userID, roomID string)
 	// History 负责把每局结算与行牌记录落库；为空时关闭历史写入。
 	History HistoryStore
 	// Alert 用于房间 actor panic 等需要人工介入的事件；nil 时只写日志。
@@ -88,6 +100,12 @@ func (o *Options) applyDefaults() {
 	if o.OfflineTimeout <= 0 {
 		o.OfflineTimeout = 5 * time.Minute
 	}
+	if o.OfflineGrace <= 0 {
+		o.OfflineGrace = defaultOfflineGrace
+	}
+	if o.RecoveryGrace <= 0 {
+		o.RecoveryGrace = defaultRecoveryGrace
+	}
 	if o.SnapshotInterval <= 0 {
 		o.SnapshotInterval = 2 * time.Second
 	}
@@ -109,6 +127,16 @@ type member struct {
 	located    bool
 	confirmed  bool
 	locationAt time.Time
+	// offlineSince 是本次掉线开始时间；零值表示在线。
+	offlineSince time.Time
+	// trustee 表示行牌中掉线超过宽限期，由服务端代打。
+	trustee bool
+}
+
+// dissolveVote 是行牌中的解散投票状态。
+type dissolveVote struct {
+	initiatorSeat int
+	agree         map[int]bool
 }
 
 // Room 是一个串行执行的房间 actor：所有状态变更都通过命令队列进入 run 协程。
@@ -144,6 +172,12 @@ type Room struct {
 	lastActionAt time.Time
 	// offlineSince 记录全员掉线的起始时间；为 0 表示仍有在线成员。
 	offlineSince time.Time
+	// dissolveVote 非空表示行牌中有解散投票进行中。
+	dissolveVote *dissolveVote
+	// voteCooldownUntil 是下一轮解散投票最早可发起时间。
+	voteCooldownUntil time.Time
+	// recoveringUntil 是快照恢复后的宽限截止时间。
+	recoveringUntil time.Time
 
 	store         SnapshotStore
 	persistEvery  time.Duration
@@ -440,6 +474,8 @@ func (r *Room) joinLocked(conn Conn, lat, lng float64) error {
 		m.conn = conn
 		m.sessionID = conn.SessionID()
 		m.nickname = connNickname(conn)
+		m.offlineSince = time.Time{}
+		m.trustee = false
 		r.lastActionAt = r.opts.Now()
 		if r.applyLocationLocked(m, lat, lng) {
 			r.refreshLocationLocked(true)
@@ -616,6 +652,17 @@ func (r *Room) broadcastLocationConflict() {
 	})
 }
 
+// refreshProfileLocked 用最新昵称替换成员展示名；昵称未变化时不产生广播。
+func (r *Room) refreshProfileLocked(userID, nickname string) {
+	m := r.members[userID]
+	if m == nil || m.nickname == nickname {
+		return
+	}
+	m.nickname = nickname
+	r.dirty = true
+	r.broadcastRoomState()
+}
+
 func (r *Room) setReady(userID string, ready bool) error {
 	m := r.members[userID]
 	if m == nil {
@@ -646,11 +693,26 @@ func (r *Room) startGame() error {
 	r.finalRound = false
 	r.lastResult = 0
 	r.status = StatusPlaying
+	r.dissolveVote = nil
 	for _, m := range r.members {
 		m.ready = false
 	}
+	now := r.opts.Now()
+	r.resetOfflineTimersLocked(now)
 
-	engine := game.NewEngine(r.userIDsBySeat(), r.rules, r.nextDeal, r.opts.Now().UnixNano())
+	ids := r.userIDsBySeat()
+	dealer := r.nextDeal
+	if dealer < 0 || dealer >= len(ids) || ids[dealer] == "" {
+		dealer = 0
+		for seat, id := range ids {
+			if id != "" {
+				dealer = seat
+				break
+			}
+		}
+	}
+	r.nextDeal = dealer
+	engine := game.NewEngine(ids, r.rules, dealer, now.UnixNano())
 	engine.SetDeclareTimeout(r.opts.DeclareTimeout)
 	engine.SetClaimTimeout(r.opts.ClaimTimeout)
 	engine.SetTurnTimeout(r.opts.TurnTimeout)
@@ -680,23 +742,37 @@ func (r *Room) leaveLocked(userID string) error {
 	if m == nil {
 		return ErrNotInRoom
 	}
+	if r.status == StatusPlaying {
+		return ErrCannotLeaveDuringRound
+	}
 	if userID == r.ownerID {
 		r.dissolveLocked("dissolved")
 		return nil
 	}
-	delete(r.members, userID)
-	r.log.Info("player left", "user_id", userID, "seat", m.seat)
-	r.lastActionAt = r.opts.Now()
-	if r.engine != nil && r.status == StatusPlaying {
-		r.engine.Abandon(m.seat)
-		r.afterGameAction()
-		return nil
+	r.removeMemberLocked(userID)
+	if r.status == StatusBetweenRounds && len(r.members) < minPlayersToStart {
+		// 人不够继续本场：回到等待期，清空局数与累计分，等待新玩家加入后重开一场。
+		r.resetSession()
 	}
+	r.lastActionAt = r.opts.Now()
 	r.broadcastRoomState()
 	return nil
 }
 
 func (r *Room) dissolve(userID string) error {
+	if r.members[userID] == nil {
+		return ErrNotInRoom
+	}
+	if r.status == StatusPlaying {
+		if userID != r.ownerID {
+			return ErrNotOwner
+		}
+		if r.onlineCount() <= 1 {
+			r.dissolveLocked("dissolved")
+			return nil
+		}
+		return ErrDissolveVoteRequired
+	}
 	if userID != r.ownerID {
 		return ErrNotOwner
 	}
@@ -704,17 +780,78 @@ func (r *Room) dissolve(userID string) error {
 	return nil
 }
 
+// voteDissolve 处理行牌中的解散投票：agree=true 发起或同意，agree=false 拒绝。
+func (r *Room) voteDissolve(userID string, agree bool) error {
+	m := r.members[userID]
+	if m == nil {
+		return ErrNotInRoom
+	}
+	if r.status != StatusPlaying {
+		return ErrRoomNotReady
+	}
+	now := r.opts.Now()
+	if r.dissolveVote == nil && now.Before(r.voteCooldownUntil) {
+		return ErrVoteCooldown
+	}
+	if !agree {
+		if r.dissolveVote == nil {
+			return ErrRoomNotReady
+		}
+		initiator := r.dissolveVote.initiatorSeat
+		agreed := r.agreedSeatsLocked()
+		r.dissolveVote = nil
+		r.voteCooldownUntil = now.Add(dissolveVoteCooldown)
+		r.broadcastRoomState()
+		r.broadcastVoteResult(false, initiator, m.seat, agreed)
+		return nil
+	}
+
+	// 只剩一个在线玩家：可以直接解散，不再进入投票。
+	if r.onlineCount() <= 1 {
+		initiator := m.seat
+		if r.dissolveVote != nil {
+			initiator = r.dissolveVote.initiatorSeat
+		}
+		agreed := r.agreedSeatsLocked()
+		agreed = appendUniqueSeat(agreed, m.seat)
+		r.dissolveVote = nil
+		r.broadcastVoteResult(true, initiator, -1, agreed)
+		r.dissolveLocked("voted")
+		return nil
+	}
+
+	if r.dissolveVote == nil {
+		r.dissolveVote = &dissolveVote{initiatorSeat: m.seat, agree: make(map[int]bool)}
+	}
+	r.dissolveVote.agree[m.seat] = true
+	if r.allOnlineAgreedLocked() {
+		initiator := r.dissolveVote.initiatorSeat
+		agreed := r.agreedSeatsLocked()
+		r.dissolveVote = nil
+		r.broadcastVoteResult(true, initiator, -1, agreed)
+		r.dissolveLocked("voted")
+		return nil
+	}
+	r.lastActionAt = now
+	r.broadcastRoomState()
+	return nil
+}
+
 func (r *Room) dissolveLocked(reason string) {
 	if r.status == StatusDissolved {
 		return
 	}
+	summary := r.buildSessionSummaryLocked(r.status)
 	r.log.Info("room dissolved", "reason", reason)
 	r.status = StatusDissolved
+	r.dissolveVote = nil
+	r.voteCooldownUntil = time.Time{}
 	r.broadcastRoomState()
 	r.broadcast(protocol.KindRoom, &daerapi.RoomEvent{
 		Body: &daerapi.RoomEvent_Closed{Closed: &daerapi.RoomClosed{
-			RoomId: r.id,
-			Reason: reason,
+			RoomId:  r.id,
+			Reason:  reason,
+			Summary: summary,
 		}},
 	})
 	r.saveAbortedRoundHistory()
@@ -730,7 +867,7 @@ func (r *Room) dissolveLocked(reason string) {
 	r.stopping = true
 }
 
-// disconnect 在连接断开时保留座位与房间成员关系，等待重连恢复。
+// disconnect 在连接断开时保留成员关系：未开局宽限期后移出房间，行牌中转托管。
 func (r *Room) disconnect(userID, sessionID string) {
 	_ = r.do(func() {
 		m := r.members[userID]
@@ -741,10 +878,170 @@ func (r *Room) disconnect(userID, sessionID string) {
 			// 已被新会话顶替，旧连接断开不影响。
 			return
 		}
+		now := r.opts.Now()
 		m.conn = nil
 		m.ready = false
+		m.trustee = false
+		if m.offlineSince.IsZero() {
+			m.offlineSince = now
+		}
 		r.broadcastRoomState()
+		if r.dissolveVote != nil {
+			r.evaluateDissolveVoteLocked(now)
+		}
 	})
+}
+
+func (r *Room) onlineCount() int {
+	online := 0
+	for _, m := range r.members {
+		if m.conn != nil {
+			online++
+		}
+	}
+	return online
+}
+
+func (r *Room) agreedSeatsLocked() []int {
+	if r.dissolveVote == nil {
+		return nil
+	}
+	seats := make([]int, 0, len(r.dissolveVote.agree))
+	for seat, ok := range r.dissolveVote.agree {
+		if ok {
+			seats = append(seats, seat)
+		}
+	}
+	sort.Ints(seats)
+	return seats
+}
+
+func (r *Room) allOnlineAgreedLocked() bool {
+	if r.dissolveVote == nil {
+		return false
+	}
+	online := 0
+	for _, m := range r.members {
+		if m.conn == nil {
+			continue
+		}
+		online++
+		if !r.dissolveVote.agree[m.seat] {
+			return false
+		}
+	}
+	return online > 0
+}
+
+// evaluateDissolveVoteLocked 在在线成员变化后重新判断投票是否已经满足。
+func (r *Room) evaluateDissolveVoteLocked(now time.Time) {
+	if r.status != StatusPlaying || r.dissolveVote == nil {
+		return
+	}
+	if !r.allOnlineAgreedLocked() {
+		return
+	}
+	initiator := r.dissolveVote.initiatorSeat
+	agreed := r.agreedSeatsLocked()
+	r.dissolveVote = nil
+	r.broadcastVoteResult(true, initiator, -1, agreed)
+	r.lastActionAt = now
+	r.dissolveLocked("voted")
+}
+
+func (r *Room) broadcastVoteResult(passed bool, initiator, rejector int, agreed []int) {
+	seats := make([]int32, 0, len(agreed))
+	for _, seat := range agreed {
+		seats = append(seats, int32(seat))
+	}
+	r.broadcast(protocol.KindRoom, &daerapi.RoomEvent{
+		Body: &daerapi.RoomEvent_VoteResult{VoteResult: &daerapi.DissolveVoteResult{
+			Passed:        passed,
+			InitiatorSeat: int32(initiator),
+			RejectorSeat:  int32(rejector),
+			AgreeSeats:    seats,
+		}},
+	})
+}
+
+// removeMemberLocked 统一处理成员离开：清理位置关系、ACK、投票记录和外部映射。
+func (r *Room) removeMemberLocked(userID string) {
+	m := r.members[userID]
+	if m == nil {
+		return
+	}
+	delete(r.members, userID)
+	delete(r.acks, m.seat)
+	pairs := r.locationPairs[:0]
+	for _, pair := range r.locationPairs {
+		if pair.a != userID && pair.b != userID {
+			pairs = append(pairs, pair)
+		}
+	}
+	r.locationPairs = pairs
+	if r.dissolveVote != nil {
+		delete(r.dissolveVote.agree, m.seat)
+	}
+	r.dirty = true
+	r.log.Info("player removed", "user_id", userID, "seat", m.seat, "status", r.status)
+	if r.opts.OnMemberRemoved != nil {
+		r.opts.OnMemberRemoved(userID, r.id)
+	}
+}
+
+// buildSessionSummaryLocked 在清空成员前生成本场战绩。
+func (r *Room) buildSessionSummaryLocked(prevStatus string) *daerapi.SessionSummary {
+	completed := r.round
+	aborted := false
+	switch prevStatus {
+	case StatusPlaying:
+		completed = r.round - 1
+		if completed < 0 {
+			completed = 0
+		}
+		aborted = true
+	case StatusWaiting:
+		completed = 0
+	}
+	members := r.membersBySeat()
+	scores := make([]*daerapi.PlayerScore, 0, len(members))
+	for _, m := range members {
+		delta := 0
+		if m.seat >= 0 && m.seat < len(r.totalDeltas) {
+			delta = r.totalDeltas[m.seat]
+		}
+		scores = append(scores, &daerapi.PlayerScore{
+			Seat:     int32(m.seat),
+			UserId:   m.userID,
+			Nickname: m.nickname,
+			Delta:    int32(delta),
+		})
+	}
+	return &daerapi.SessionSummary{
+		CompletedRounds: int32(completed),
+		TotalRounds:     int32(r.rounds),
+		Scores:          scores,
+		Aborted:         aborted,
+	}
+}
+
+// resetOfflineTimersLocked 在房间状态切换时重置离线宽限，避免上一阶段的计时直接生效。
+func (r *Room) resetOfflineTimersLocked(now time.Time) {
+	for _, m := range r.members {
+		m.trustee = false
+		if m.conn == nil {
+			m.offlineSince = now
+		}
+	}
+}
+
+func appendUniqueSeat(seats []int, seat int) []int {
+	for _, s := range seats {
+		if s == seat {
+			return seats
+		}
+	}
+	return append(seats, seat)
 }
 
 func (r *Room) locationConfirm(userID string) error {
@@ -769,6 +1066,14 @@ func (r *Room) tick() {
 		return
 	}
 	now := r.opts.Now()
+	r.handleMemberOffline(now)
+	if r.status == StatusDissolved {
+		return
+	}
+	r.applyTrusteeActions(now)
+	if r.status == StatusDissolved {
+		return
+	}
 	if r.engine != nil {
 		changed := false
 		switch r.engine.Phase() {
@@ -798,6 +1103,97 @@ func (r *Room) tick() {
 	// 定期快照，把崩溃窗口限制在一个快照间隔内；无变化的空闲房跳过写放大。
 	if r.store != nil && r.dirty && now.Sub(r.lastPersistAt) >= r.persistEvery {
 		r.persist()
+	}
+}
+
+// handleMemberOffline 处理单个成员的离线宽限期：
+// 未开局移出房间，行牌中转为托管；房主被移出时直接解散。
+func (r *Room) handleMemberOffline(now time.Time) {
+	if r.status == StatusDissolved {
+		return
+	}
+	if !r.recoveringUntil.IsZero() {
+		if now.Before(r.recoveringUntil) {
+			return
+		}
+		// 恢复宽限结束，仍离线的成员从当前时间重新计时。
+		for _, m := range r.members {
+			if m.conn == nil {
+				m.offlineSince = now
+			}
+		}
+		r.recoveringUntil = time.Time{}
+	}
+	changed := false
+	remove := make([]*member, 0)
+	for _, m := range r.membersBySeat() {
+		if m.conn != nil {
+			if !m.offlineSince.IsZero() {
+				m.offlineSince = time.Time{}
+				changed = true
+			}
+			if m.trustee {
+				m.trustee = false
+				changed = true
+			}
+			continue
+		}
+		if m.offlineSince.IsZero() {
+			m.offlineSince = now
+			changed = true
+			continue
+		}
+		if now.Sub(m.offlineSince) < r.opts.OfflineGrace {
+			continue
+		}
+		if r.status == StatusPlaying {
+			if !m.trustee {
+				m.trustee = true
+				changed = true
+			}
+			continue
+		}
+		remove = append(remove, m)
+	}
+
+	if len(remove) == 0 {
+		if changed {
+			r.broadcastRoomState()
+		}
+		return
+	}
+	for _, m := range remove {
+		if m.userID == r.ownerID {
+			r.dissolveLocked("owner_offline")
+			return
+		}
+	}
+	for _, m := range remove {
+		r.removeMemberLocked(m.userID)
+	}
+	if r.status == StatusBetweenRounds && len(r.members) < minPlayersToStart {
+		r.resetSession()
+	}
+	r.broadcastRoomState()
+}
+
+// applyTrusteeActions 让掉线托管玩家立即完成当前应执行的操作。
+func (r *Room) applyTrusteeActions(now time.Time) {
+	if r.status != StatusPlaying || r.engine == nil {
+		return
+	}
+	for _, m := range r.membersBySeat() {
+		if !m.trustee || m.conn != nil {
+			continue
+		}
+		if !r.engine.TrusteeAct(m.seat) {
+			continue
+		}
+		r.lastActionAt = now
+		r.afterGameAction()
+		if r.status != StatusPlaying {
+			return
+		}
 	}
 }
 
@@ -923,6 +1319,7 @@ func (r *Room) finishRound() {
 	if res != nil {
 		r.nextDeal = res.NextDealerSeat
 	}
+	r.dissolveVote = nil
 	r.log.Info("round finished",
 		"round", r.round, "round_id", r.roundID, "continued", r.canContinue())
 	if !r.canContinue() {
@@ -935,6 +1332,7 @@ func (r *Room) finishRound() {
 			m.ready = false
 		}
 		r.lastActionAt = r.opts.Now()
+		r.resetOfflineTimersLocked(r.lastActionAt)
 	}
 	r.broadcastRoomState()
 	r.persist()
@@ -957,8 +1355,12 @@ func (r *Room) resetSession() {
 	r.roundID = ""
 	r.roundStartedAt = time.Time{}
 	r.roundPersisted = false
+	r.dissolveVote = nil
+	r.voteCooldownUntil = time.Time{}
 	r.status = StatusWaiting
-	r.lastActionAt = r.opts.Now()
+	now := r.opts.Now()
+	r.lastActionAt = now
+	r.resetOfflineTimersLocked(now)
 }
 
 func (r *Room) canContinue() bool {

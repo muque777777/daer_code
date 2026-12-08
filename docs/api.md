@@ -1718,10 +1718,12 @@ WECHAT_PAY_NOTIFY_URL=https://api.example.com/daer/pay/notify
 | Nakama Storage | `daer_rounds` / `<round_id>` | 仅服务端 | 每局按玩家写入的对局摘要，供控制台 Storage 查询 |
 | Nakama Wallet | 货币 `DIAMOND` | - | `daer_wallets.diamonds` 的展示镜像，控制台用户详情可查 |
 | Redis | `daer:room:code:<room_id>` | - | 房间号 → match ID 映射，TTL 24 小时，对局结束时清理 |
-| PostgreSQL | `daer_competitions` | 服务端 | 比赛 ID、拥有者、创建时间、结束时间（`name` / `note` 为历史兼容列，新数据不再写入用户内容） |
+| PostgreSQL | `daer_competitions` | 服务端 | 比赛 ID、拥有者、创建时间、结束时间（比赛只用 6 位 ID 标识，不含名称与备注） |
 | PostgreSQL | `daer_competition_members` | 服务端 | 比赛成员与状态（`pending/active/left/removed/rejected`）、昵称、申请/加入时间 |
-| PostgreSQL | `daer_rounds.competition_id` | 服务端 | 每局所属比赛，空串表示不归属比赛 |
-| PostgreSQL | `daer_round_players.is_winner` | 服务端 | 该座位本局是否胡牌，用于排行榜胜局统计 |
+| PostgreSQL | `daer_rounds` | 服务端 | 每局摘要（房间、局序号、庄家、胡数、番型、`competition_id` 等），按 `finished_at` 周分区，默认保留 90 天 |
+| PostgreSQL | `daer_round_players` | 服务端 | 每局各座位得分与胜负，按 `finished_at` 周分区，默认保留 90 天 |
+| PostgreSQL | `daer_round_actions` | 服务端 | 行牌回放压缩 blob，按 `finished_at` 日分区，默认只保留 7 天 |
+| PostgreSQL | `daer_history_partitions` | 服务端 | 分区元数据（分区名、父表、起止时间），供保留期任务建/删分区 |
 | PostgreSQL | `daer_wallets` | 服务端 | 用户钻石余额与累计充值钻石 |
 | PostgreSQL | `daer_diamond_ledger` | 服务端 | 钻石流水，`(reason, ref_id)` 唯一索引保证回调幂等 |
 | PostgreSQL | `daer_shop_products` | 服务端 | 商城商品；`kind=recharge` 为充值档位，`kind=item` 为钻石道具 |
@@ -1730,6 +1732,8 @@ WECHAT_PAY_NOTIFY_URL=https://api.example.com/daer/pay/notify
 | PostgreSQL | `daer_user_items` | 服务端 | 用户道具持有数量 |
 
 玩家资料、微信会话、牌局历史与比赛数据由 PostgreSQL 持久化；房间号映射存放在 Redis，房间内的实时状态由 Nakama 内存中的权威对局维护。
+
+牌局历史保留期可通过环境变量调整：`DAER_HISTORY_RETENTION_DAYS`（摘要，默认 90）、`DAER_HISTORY_REPLAY_RETENTION_DAYS`（回放，默认 7）、`DAER_HISTORY_PARTITION_AHEAD_DAYS`（预建分区天数，默认 3）。分区维护任务每小时执行一次，到期分区直接 `DROP TABLE` 回收。
 
 ## 10. Nakama 控制台可见性
 

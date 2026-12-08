@@ -170,11 +170,15 @@ while (true) {
 |---|---|---|
 | `create` | `CreateRoomRequest` | 建房；`rules` 沿用现有规则配置 |
 | `join` | `JoinRoomRequest` | 按 6 位房间号进房 |
-| `leave` | `LeaveRoomRequest` | 主动离房；房主离房等同解散 |
+| `leave` | `LeaveRoomRequest` | 主动离房；未开局可自由离开，房主离房等同解散；行牌中拒绝（2009） |
 | `ready` | `ReadyRequest` | 准备 / 取消准备 |
-| `dissolve` | `DissolveRoomRequest` | 房主解散 |
+| `dissolve` | `DissolveRoomRequest` | 房主解散；未开局或行牌中仅剩 1 名在线玩家时可直接解散 |
+| `vote_dissolve` | `VoteDissolveRequest` | 行牌中解散投票；`agree=true` 同意（首票即发起），`agree=false` 拒绝 |
 | `location_confirm` | `LocationConfirmRequest` | 位置相近确认 |
 | `resync` | `ResyncRequest` | 请求补发或全量快照 |
+
+行牌中房主单独调用 `dissolve` 会被拒绝（2008），必须走 `vote_dissolve`：所有在线玩家同意后解散，
+两轮投票之间间隔 10 秒（冷却期返回 2010）；有玩家拒绝时立即结束本轮投票并广播 `vote_result`。
 
 `RoomCmd.client_msg_id` 为幂等键，见第 9 节。
 
@@ -206,13 +210,28 @@ while (true) {
 | `voice` | `VoiceEvent` | 公共 | 语音 |
 | `location_conflict` | `LocationConflictEvent` | 公共 | 位置相近提示 |
 | `snapshot` | `RoomSnapshot` | 私发 | 进房、重连、resync 兜底 |
-| `closed` | `RoomClosed` | 公共 | 终态；`reason=dissolved/timeout`（`finished` 仅为兼容旧客户端保留） |
+| `closed` | `RoomClosed` | 公共 | 终态；带 `summary` 本场战绩，`reason` 见下 |
+| `vote_result` | `DissolveVoteResult` | 公共 | 一轮解散投票结束；`passed=false` 时带 `rejector_seat` |
+
+`RoomState` 新增投票与掉线字段：
+
+| 字段 | 说明 |
+|---|---|
+| `players[].trustee` | 行牌中掉线超过 10 秒，由服务端代打 |
+| `players[].offline_deadline_ms` | 掉线宽限截止时间（Unix 毫秒）；到点后未开局移出、行牌中托管 |
+| `dissolve_vote` | 当前投票：发起者座位、已同意座位、在线未表态座位 |
+| `vote_cooldown_until_ms` | 下一轮投票可发起时间（Unix 毫秒），冷却中为未来时间 |
 
 `closed.reason` 语义：
 
-- `dissolved`：房主主动解散，或房主离开房间；
-- `finished`：兼容旧客户端的保留取值，服务端已不再下发；打满设定局数后房间回到 `waiting` 待准备阶段，所有人重新准备后在同一房间直接开始下一场；
-- `timeout`：超过 30 分钟无有效行动，服务端自动解散。
+- `dissolved`：未开局时房主主动解散，或房主离开房间；
+- `voted`：行牌中全员同意解散投票，或仅剩 1 名在线玩家直接解散；
+- `owner_offline`：未开局时房主掉线超过 10 秒被移出，房间随之解散；
+- `timeout`：超过 30 分钟无有效行动或全员离线超时，服务端自动解散；
+- `finished`：兼容旧客户端的保留取值，服务端已不再下发；打满设定局数后房间回到 `waiting` 待准备阶段，所有人重新准备后在同一房间直接开始下一场。
+
+`closed.summary` 为 `SessionSummary`：`completed_rounds` / `total_rounds` / `aborted` 与每位玩家的累计 `delta`。
+行牌中解散时当前局不计分，`aborted=true` 且 `completed_rounds` 只统计已结算局。
 
 进入终态后房间快照会被删除，客户端不得再对该 `room_id` 发起 Join 或 Resume。
 
@@ -235,6 +254,9 @@ while (true) {
 | 2005 | `LOCATION_TOO_FAR` | 距牌桌超过 500 米 | 否 |
 | 2006 | `ROOM_DISSOLVED` | 房间已解散 | 否 |
 | 2007 | `ROOM_NOT_READY` | 当前状态不允许该操作 | 否 |
+| 2008 | `DISSOLVE_VOTE_REQUIRED` | 行牌中房主不能单独解散，需发起投票 | 否 |
+| 2009 | `CANNOT_LEAVE_DURING_ROUND` | 行牌中不能退出房间，请发起解散投票 | 否 |
+| 2010 | `DISSOLVE_VOTE_COOLDOWN` | 两轮解散投票间隔不足 10 秒 | 稍后 |
 | 3001 | `ILLEGAL_ACTION` | 当前状态不允许该操作 | 否 |
 | 3002 | `NOT_YOUR_TURN` | 不是你的回合 | 否 |
 | 3003 | `ACTION_EXPIRED` | 响应窗口已关闭 | 否 |
@@ -314,5 +336,5 @@ go test ./internal/protocol/ -bench . -benchmem
 |---|---|
 | M2 | Meta 的登录 / 刷新 / ticket 接口定稿；JWT claims 与 `session_id` 绑定 |
 | M3 | 裁剪 `GameState`、`GameResult`（去 Nakama 字段）；补 `snapshot` 的分座位裁剪规则 |
-| M4 | 已实现：下行批量拼接（单 WS 消息最多 8 帧 / 32 KiB）、`RoomClosed` 的 `dissolved`/`finished`/`timeout` 三种 reason |
+| M4 | 已实现：下行批量拼接（单 WS 消息最多 8 帧 / 32 KiB）、`RoomClosed` 的 `dissolved`/`voted`/`owner_offline`/`timeout` reason |
 | M5 | 压测机器人协议实现、错误码覆盖统计 |

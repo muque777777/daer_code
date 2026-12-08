@@ -77,10 +77,6 @@ func (r *Room) buildRoundHistory(reason string, res *game.RoundResult, aborted b
 		if ps == nil {
 			continue
 		}
-		nickname := ps.UserID
-		if m, ok := r.members[ps.UserID]; ok && m.nickname != "" {
-			nickname = m.nickname
-		}
 		delta, total := 0, 0
 		if !aborted && res != nil && seat < len(res.TotalDeltas) {
 			delta = res.TotalDeltas[seat]
@@ -89,7 +85,7 @@ func (r *Room) buildRoundHistory(reason string, res *game.RoundResult, aborted b
 			total = r.totalDeltas[seat]
 		}
 		players = append(players, database.RoundPlayer{
-			Seat: seat, UserID: ps.UserID, Nickname: nickname,
+			Seat: seat, UserID: ps.UserID,
 			Delta: delta, MatchTotal: total, IsWinner: huSeats[seat],
 		})
 	}

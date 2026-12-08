@@ -13,12 +13,15 @@ const (
 	OpLeave           = "leave"
 	OpReady           = "ready"
 	OpDissolve        = "dissolve"
+	OpVoteDissolve    = "vote_dissolve"
 	OpLocationConfirm = "location_confirm"
 	OpResync          = "resync"
 	OpGame            = "game"
 	OpDisconnect      = "disconnect"
 	OpAck             = "ack"
 	OpUserRoom        = "user_room"
+	// OpProfileUpdate 把资料变更后的展示昵称同步到房间属主节点。
+	OpProfileUpdate = "profile_update"
 )
 
 // Command 是网关节点转发给房间属主节点的指令。
@@ -37,6 +40,7 @@ type Command struct {
 	Lng   float64
 	Op    string
 	Ready bool
+	Agree bool
 	Epoch uint32
 	Seq   uint32
 	Game  []byte
@@ -92,6 +96,7 @@ type envelope struct {
 	Lng        float64 `json:"lng,omitempty"`
 	Op         string  `json:"op,omitempty"`
 	Ready      bool    `json:"ready,omitempty"`
+	Agree      bool    `json:"agree,omitempty"`
 	Epoch      uint32  `json:"epoch,omitempty"`
 	Seq        uint32  `json:"seq,omitempty"`
 	Game       []byte  `json:"game,omitempty"`

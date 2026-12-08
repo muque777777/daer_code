@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/muque777777/daer_code/internal/apperr"
+	"github.com/muque777777/daer_code/pkg/database"
 )
 
 func appErrCode(t *testing.T, err error) string {
@@ -215,6 +216,47 @@ func TestIssueTicket(t *testing.T) {
 
 	if _, err = svc.IssueTicket(context.Background(), "bad-token"); appErrCode(t, err) != apperr.CodeUnauthenticated {
 		t.Fatalf("bad access token should be rejected, err = %v", err)
+	}
+}
+
+// profileUsers 在 fakeUsers 基础上提供 GetUser，用于验证签票读取最新资料。
+type profileUsers struct {
+	*fakeUsers
+	nickname string
+}
+
+func (f *profileUsers) GetUser(_ context.Context, userID string) (database.User, error) {
+	return database.User{UserID: userID, Nickname: f.nickname}, nil
+}
+
+// TestIssueTicketUsesLatestNickname 回归：资料更新后再次签票必须携带新昵称，不能被进程内缓存滞后。
+func TestIssueTicketUsesLatestNickname(t *testing.T) {
+	users := &profileUsers{fakeUsers: newFakeUsers(), nickname: "旧昵称"}
+	tickets := &fakeTickets{}
+	svc := NewService(Deps{
+		Users:     users,
+		Tickets:   tickets,
+		Signer:    NewSigner([]byte("test-secret-test-secret-test-secret"), 15*time.Minute),
+		TicketTTL: time.Minute,
+	})
+	token, _, err := svc.deps.Signer.Sign("user-1", "session-1")
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+
+	if _, err = svc.IssueTicket(context.Background(), token); err != nil {
+		t.Fatalf("IssueTicket: %v", err)
+	}
+	if tickets.last.Nickname != "旧昵称" {
+		t.Fatalf("nickname = %q, want 旧昵称", tickets.last.Nickname)
+	}
+
+	users.nickname = "新昵称"
+	if _, err = svc.IssueTicket(context.Background(), token); err != nil {
+		t.Fatalf("IssueTicket after update: %v", err)
+	}
+	if tickets.last.Nickname != "新昵称" {
+		t.Fatalf("nickname = %q, want 新昵称", tickets.last.Nickname)
 	}
 }
 

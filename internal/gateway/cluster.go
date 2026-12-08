@@ -83,6 +83,13 @@ func (d *sessionDirectory) removeSession(session *Session) {
 	}
 }
 
+// getByUser 返回本节点该账号当前连接；账号不在线时返回 nil。
+func (d *sessionDirectory) getByUser(userID string) *Session {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.sessions[d.users[userID]]
+}
+
 // get 返回本节点指定 sessionID 的会话；已断开时返回 nil。
 func (d *sessionDirectory) get(sessionID string) *Session {
 	d.mu.RLock()
@@ -126,7 +133,7 @@ func (d *sessionDirectory) snapshot(router Router) []SessionView {
 		}
 		view := SessionView{
 			UserID:      session.userID,
-			Nickname:    session.nickname,
+			Nickname:    session.Nickname(),
 			SessionID:   session.sessionID,
 			ConnectedAt: session.ConnectedAt(),
 			LastSeenAt:  lastSeen,
@@ -275,10 +282,8 @@ func (r *ClusterRouter) Create(ctx context.Context, conn room.Conn, req *daerapi
 		}
 	}
 	if roomID := r.roomOf(userID); roomID != "" {
-		if r.localOwns(roomID) {
-			return room.ErrAlreadyInRoom
-		}
-		if owner, err := r.ownerOf(ctx, roomID); err == nil && owner != "" {
+		// 缓存可能指向已被移出的旧房间，先向属主确认成员关系。
+		if r.confirmRoom(ctx, userID, roomID) {
 			return room.ErrAlreadyInRoom
 		}
 		r.forget(userID)
@@ -315,6 +320,13 @@ func (r *ClusterRouter) Create(ctx context.Context, conn room.Conn, req *daerapi
 }
 
 func (r *ClusterRouter) Join(ctx context.Context, conn room.Conn, roomID string, lat, lng float64) error {
+	// 已缓存其他房间时先确认成员关系，避免掉线移出后仍被旧映射阻塞。
+	if cur := r.roomOf(conn.UserID()); cur != "" && cur != roomID {
+		if r.confirmRoom(ctx, conn.UserID(), cur) {
+			return room.ErrAlreadyInRoom
+		}
+		r.forget(conn.UserID())
+	}
 	if r.localOwns(roomID) {
 		if err := r.local.Join(ctx, conn, roomID, lat, lng); err != nil {
 			return err
@@ -374,10 +386,24 @@ func (r *ClusterRouter) Dissolve(ctx context.Context, conn room.Conn, roomID, cl
 	return nil
 }
 
+func (r *ClusterRouter) VoteDissolve(ctx context.Context, conn room.Conn, roomID string, agree bool, clientMsgID string) error {
+	cmd := r.command(cluster.OpVoteDissolve, conn, roomID)
+	cmd.Agree = agree
+	cmd.ClientMsgID = clientMsgID
+	return r.dispatch(ctx, conn.UserID(), cmd)
+}
+
 func (r *ClusterRouter) LocationConfirm(ctx context.Context, conn room.Conn, clientMsgID string) error {
 	cmd := r.command(cluster.OpLocationConfirm, conn, "")
 	cmd.ClientMsgID = clientMsgID
 	return r.dispatch(ctx, conn.UserID(), cmd)
+}
+
+// RefreshProfile 把资料变更后的昵称推送到用户所在房间；
+// 用户不在房间时返回 room.ErrNotInRoom，由调用方忽略。
+func (r *ClusterRouter) RefreshProfile(ctx context.Context, userID, nickname string) error {
+	cmd := cluster.Command{Op: cluster.OpProfileUpdate, UserID: userID, Nickname: nickname}
+	return r.dispatch(ctx, userID, cmd)
 }
 
 func (r *ClusterRouter) Resync(ctx context.Context, conn room.Conn, roomID string, epoch, lastSeq uint32) error {
@@ -494,6 +520,8 @@ func (r *ClusterRouter) Execute(ctx context.Context, cmd cluster.Command) (strin
 		err = r.local.Ready(ctx, conn, cmd.Ready, cmd.ClientMsgID)
 	case cluster.OpDissolve:
 		err = r.local.Dissolve(ctx, conn, cmd.RoomID, cmd.ClientMsgID)
+	case cluster.OpVoteDissolve:
+		err = r.local.VoteDissolve(ctx, conn, cmd.RoomID, cmd.Agree, cmd.ClientMsgID)
 	case cluster.OpLocationConfirm:
 		err = r.local.LocationConfirm(ctx, conn, cmd.ClientMsgID)
 	case cluster.OpResync:
@@ -513,6 +541,8 @@ func (r *ClusterRouter) Execute(ctx context.Context, cmd cluster.Command) (strin
 		r.local.Ack(conn, cmd.Epoch, cmd.Seq)
 	case cluster.OpUserRoom:
 		roomID = r.local.RoomOf(cmd.UserID)
+	case cluster.OpProfileUpdate:
+		err = r.local.RefreshProfile(ctx, cmd.UserID, cmd.Nickname)
 	default:
 		return "", &cluster.CodedError{
 			ErrorCode: int32(daerapi.ErrorCode_ERROR_CODE_ILLEGAL_ACTION),
@@ -555,6 +585,8 @@ func (r *ClusterRouter) localCommand(ctx context.Context, cmd cluster.Command) e
 		return r.local.LocationConfirm(ctx, conn, cmd.ClientMsgID)
 	case cluster.OpDissolve:
 		return r.local.Dissolve(ctx, conn, cmd.RoomID, cmd.ClientMsgID)
+	case cluster.OpVoteDissolve:
+		return r.local.VoteDissolve(ctx, conn, cmd.RoomID, cmd.Agree, cmd.ClientMsgID)
 	case cluster.OpGame:
 		game := &daerapi.GameCmd{}
 		if err := proto.Unmarshal(cmd.Game, game); err != nil {
@@ -567,6 +599,8 @@ func (r *ClusterRouter) localCommand(ctx context.Context, cmd cluster.Command) e
 	case cluster.OpAck:
 		r.local.Ack(conn, cmd.Epoch, cmd.Seq)
 		return nil
+	case cluster.OpProfileUpdate:
+		return r.local.RefreshProfile(ctx, cmd.UserID, cmd.Nickname)
 	default:
 		return &cluster.CodedError{
 			ErrorCode: int32(daerapi.ErrorCode_ERROR_CODE_ILLEGAL_ACTION),

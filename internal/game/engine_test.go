@@ -1764,6 +1764,79 @@ func TestAbandonSeatAutoDiscardsOnTurn(t *testing.T) {
 	}
 }
 
+func TestTrusteeActAutoHu(t *testing.T) {
+	e := controlledEngine(DefaultRuleConfig())
+	e.turn.phase = PhaseClaiming
+	e.turn.awaiting = false
+	e.claim.lastDiscardSeat = 0
+	e.claim.lastDiscard = []Card{c(SuitLower, 5)}
+	e.claim.pending = map[int]ClaimOptions{
+		1: {CanHu: true, CanPeng: true},
+		2: {CanChi: true},
+	}
+	e.claim.claims = map[int]Claim{}
+	e.claim.responded = map[int]bool{}
+
+	if !e.TrusteeAct(1) {
+		t.Fatal("托管玩家处于响应位时应立即处理")
+	}
+	if got := e.claim.claims[1].Type; got != ClaimHu {
+		t.Fatalf("托管应优先胡牌，实际 %v", got)
+	}
+	if !e.claim.responded[1] {
+		t.Fatal("托管玩家应被视为已响应")
+	}
+	if e.claim.responded[2] {
+		t.Fatal("其他在场玩家的响应状态不应被改变")
+	}
+}
+
+func TestTrusteeActSkipsChi(t *testing.T) {
+	e := controlledEngine(DefaultRuleConfig())
+	e.turn.phase = PhaseClaiming
+	e.turn.awaiting = false
+	e.claim.lastDiscardSeat = 0
+	e.claim.lastDiscard = []Card{c(SuitLower, 5)}
+	e.claim.pending = map[int]ClaimOptions{
+		1: {CanChi: true},
+		2: {CanPeng: true},
+	}
+	e.claim.claims = map[int]Claim{}
+	e.claim.responded = map[int]bool{}
+
+	if !e.TrusteeAct(1) {
+		t.Fatal("托管玩家处于响应位时应立即处理")
+	}
+	if _, ok := e.claim.claims[1]; ok {
+		t.Fatalf("托管不应主动吃牌，实际 %v", e.claim.claims[1])
+	}
+	if !e.claim.responded[1] {
+		t.Fatal("托管玩家的吃牌机会应视为放弃")
+	}
+	if e.Phase() != PhaseClaiming {
+		t.Fatalf("仍有玩家待响应时应保持响应阶段，实际 %v", e.Phase())
+	}
+}
+
+func TestTrusteeActAutoDiscardsOnTurn(t *testing.T) {
+	e := controlledEngine(DefaultRuleConfig())
+	e.Player(0).Hand = []Card{c(SuitLower, 1), c(SuitUpper, 4)}
+	e.Player(1).Hand = []Card{c(SuitUpper, 9)}
+	e.Player(2).Hand = []Card{c(SuitUpper, 8)}
+	e.turn.wall = []Card{c(SuitUpper, 3)}
+	e.turn.deadline = time.Time{}
+
+	if !e.TrusteeAct(0) {
+		t.Fatal("托管玩家处于出牌位时应立即代打")
+	}
+	if len(e.Player(0).Discards) != 1 {
+		t.Fatalf("托管代打应打出一张手牌，实际 %v", e.Player(0).Discards)
+	}
+	if e.CurrentSeat() != 1 {
+		t.Fatalf("代打后应轮到下家，实际 %d", e.CurrentSeat())
+	}
+}
+
 func TestExpireTurnAutoDiscards(t *testing.T) {
 	e := controlledEngine(DefaultRuleConfig())
 	e.Player(0).Hand = []Card{c(SuitLower, 1), c(SuitUpper, 4)}

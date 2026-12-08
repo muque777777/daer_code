@@ -15,8 +15,15 @@ var (
 	ErrAlreadyInRoom = errors.New("already in another room")
 	ErrNotInRoom     = errors.New("not in any room")
 	ErrRoomStarted   = errors.New("room already started")
+	ErrRoomNotReady  = errors.New("room is not in a round")
 	ErrNotOwner      = errors.New("only owner can dissolve the room")
-	ErrRoomClosed    = errors.New("room actor is closed")
+	// ErrCannotLeaveDuringRound 表示行牌中禁止主动退出房间。
+	ErrCannotLeaveDuringRound = errors.New("cannot leave during a round")
+	// ErrDissolveVoteRequired 表示行牌中房主不能单方面解散，需要在线玩家投票。
+	ErrDissolveVoteRequired = errors.New("dissolve requires an online vote")
+	// ErrVoteCooldown 表示两轮解散投票之间的 10 秒冷却尚未结束。
+	ErrVoteCooldown = errors.New("dissolve vote is cooling down")
+	ErrRoomClosed   = errors.New("room actor is closed")
 	// ErrDuplicateRequest 表示同一 client_msg_id 在去重窗口内被重复提交，指令未重复执行。
 	ErrDuplicateRequest = errors.New("duplicate request")
 	// ErrRoomBusy 表示 actor 命令队列超时（协程异常或命令卡死），客户端可稍后重试。
@@ -40,8 +47,14 @@ func Code(err error) daerapi.ErrorCode {
 		return daerapi.ErrorCode_ERROR_CODE_ROOM_FULL
 	case errors.Is(err, ErrAlreadyInRoom):
 		return daerapi.ErrorCode_ERROR_CODE_ALREADY_IN_ROOM
-	case errors.Is(err, ErrNotInRoom), errors.Is(err, ErrRoomStarted):
+	case errors.Is(err, ErrNotInRoom), errors.Is(err, ErrRoomStarted), errors.Is(err, ErrRoomNotReady):
 		return daerapi.ErrorCode_ERROR_CODE_ROOM_NOT_READY
+	case errors.Is(err, ErrCannotLeaveDuringRound):
+		return daerapi.ErrorCode_ERROR_CODE_CANNOT_LEAVE_DURING_ROUND
+	case errors.Is(err, ErrDissolveVoteRequired):
+		return daerapi.ErrorCode_ERROR_CODE_DISSOLVE_VOTE_REQUIRED
+	case errors.Is(err, ErrVoteCooldown):
+		return daerapi.ErrorCode_ERROR_CODE_DISSOLVE_VOTE_COOLDOWN
 	case errors.Is(err, ErrNotOwner):
 		return daerapi.ErrorCode_ERROR_CODE_ILLEGAL_ACTION
 	case errors.Is(err, ErrRoomBusy):

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -17,9 +18,11 @@ var ErrNotFound = errors.New("round not found")
 var ErrInvalidCursor = errors.New("invalid cursor")
 
 // migration 是一次版本化的 schema 变更，按 version 顺序执行且只执行一次。
+// apply 用于需要按日期动态生成 DDL 的迁移，与 statements 二选一。
 type migration struct {
 	version    int
 	statements []string
+	apply      func(context.Context, *sql.Tx) error
 }
 
 var migrations = []migration{
@@ -108,7 +111,70 @@ var migrations = []migration{
 	roundActionsDropLegacyMigration,
 	adminMetricsMigration,
 	adminQueryIndexMigration,
+	compactSchemaMigration,
+	roundHistoryPartitionMigration,
 }
+
+// compactSchemaMigration 按目标体量（注册千万、日活五十万、同时在线五万）精简字段：
+// 用户标识与金额统一为 INTEGER，小范围整数改为 SMALLINT，删除可关联或与 blob 头重复的冗余列，
+// 并把只对比赛局生效的索引改为部分索引。
+var compactSchemaMigration = migration{version: 13, statements: []string{
+	// user_id 序列起点 1000 万，2^31 足够覆盖目标用户量；所有引用列同步收窄。
+	`ALTER TABLE daer_refresh_tokens DROP CONSTRAINT IF EXISTS daer_refresh_tokens_user_id_fkey`,
+	`ALTER TABLE daer_users ALTER COLUMN user_id TYPE INTEGER USING user_id::integer`,
+	`ALTER TABLE daer_refresh_tokens ALTER COLUMN user_id TYPE INTEGER USING user_id::integer`,
+	`ALTER TABLE daer_round_players ALTER COLUMN user_id TYPE INTEGER USING user_id::integer`,
+	`ALTER TABLE daer_wallets ALTER COLUMN user_id TYPE INTEGER USING user_id::integer`,
+	`ALTER TABLE daer_diamond_ledger ALTER COLUMN user_id TYPE INTEGER USING user_id::integer`,
+	`ALTER TABLE daer_payment_orders ALTER COLUMN user_id TYPE INTEGER USING user_id::integer`,
+	`ALTER TABLE daer_item_orders ALTER COLUMN user_id TYPE INTEGER USING user_id::integer`,
+	`ALTER TABLE daer_user_items ALTER COLUMN user_id TYPE INTEGER USING user_id::integer`,
+	`ALTER TABLE daer_competition_members ALTER COLUMN user_id TYPE INTEGER USING user_id::integer`,
+	`ALTER TABLE daer_competitions ALTER COLUMN owner_id TYPE INTEGER USING owner_id::integer`,
+	`ALTER TABLE daer_refresh_tokens ADD CONSTRAINT daer_refresh_tokens_user_id_fkey
+		FOREIGN KEY (user_id) REFERENCES daer_users(user_id) ON DELETE CASCADE`,
+	// refresh token 摘要是固定 32 字节 SHA-256，改 BYTEA 后主键索引体积减半。
+	`ALTER TABLE daer_refresh_tokens ALTER COLUMN token_hash TYPE BYTEA USING decode(token_hash, 'hex')`,
+	// 牌局表是写入量最大的表：小范围整数收窄；actions_codec 与 blob 头部编码重复，删除。
+	`ALTER TABLE daer_rounds
+		ALTER COLUMN round_no TYPE SMALLINT USING round_no::smallint,
+		ALTER COLUMN rounds_total TYPE SMALLINT USING rounds_total::smallint,
+		ALTER COLUMN dealer_seat TYPE SMALLINT USING dealer_seat::smallint,
+		ALTER COLUMN winner_seat TYPE SMALLINT USING winner_seat::smallint,
+		ALTER COLUMN discarder_seat TYPE SMALLINT USING discarder_seat::smallint,
+		ALTER COLUMN hu_shu TYPE SMALLINT USING hu_shu::smallint,
+		ALTER COLUMN actions_count TYPE SMALLINT USING actions_count::smallint,
+		DROP COLUMN IF EXISTS actions_codec`,
+	// 昵称从 daer_users 关联读取，不再按局、按座位重复存储。
+	`ALTER TABLE daer_round_players
+		ALTER COLUMN seat TYPE SMALLINT USING seat::smallint,
+		DROP COLUMN IF EXISTS nickname`,
+	// 比赛只使用 6 位 ID 标识，名称与备注协议已 reserved，库中同步删除。
+	`ALTER TABLE daer_competitions DROP COLUMN IF EXISTS name, DROP COLUMN IF EXISTS note`,
+	// 钻石与金额远小于 2^31，统一 INTEGER。
+	`ALTER TABLE daer_wallets
+		ALTER COLUMN diamonds TYPE INTEGER USING diamonds::integer,
+		ALTER COLUMN total_recharged TYPE INTEGER USING total_recharged::integer`,
+	`ALTER TABLE daer_diamond_ledger
+		ALTER COLUMN delta TYPE INTEGER USING delta::integer,
+		ALTER COLUMN balance_after TYPE INTEGER USING balance_after::integer`,
+	`ALTER TABLE daer_payment_orders
+		ALTER COLUMN diamonds TYPE INTEGER USING diamonds::integer,
+		ALTER COLUMN bonus_diamonds TYPE INTEGER USING bonus_diamonds::integer`,
+	`ALTER TABLE daer_item_orders
+		ALTER COLUMN diamonds TYPE INTEGER USING diamonds::integer,
+		ALTER COLUMN quantity TYPE SMALLINT USING quantity::smallint`,
+	`ALTER TABLE daer_shop_products
+		ALTER COLUMN diamonds TYPE INTEGER USING diamonds::integer,
+		ALTER COLUMN bonus_diamonds TYPE INTEGER USING bonus_diamonds::integer,
+		ALTER COLUMN sort_order TYPE SMALLINT USING sort_order::smallint`,
+	// 绝大多数牌局不归属比赛，改为部分索引，避免空串占据索引。
+	`DROP INDEX IF EXISTS idx_daer_rounds_competition`,
+	`CREATE INDEX IF NOT EXISTS idx_daer_rounds_competition
+		ON daer_rounds (competition_id, finished_at) WHERE competition_id <> ''`,
+	// 主键 (bucket_at, metric) 已覆盖按时间范围扫描，冗余索引删除。
+	`DROP INDEX IF EXISTS idx_daer_metric_buckets_time`,
+}}
 
 // roundActionsBlobMigration 把整局动作从 daer_round_actions 的多行合并为 daer_rounds 上的一条压缩 blob。
 var roundActionsBlobMigration = migration{version: 8, statements: []string{
@@ -154,6 +220,11 @@ func EnsureSchema(ctx context.Context, db *sql.DB) error {
 		}
 		for _, statement := range mig.statements {
 			if _, err = tx.ExecContext(ctx, statement); err != nil {
+				return fmt.Errorf("apply schema migration %d: %w", mig.version, err)
+			}
+		}
+		if mig.apply != nil {
+			if err = mig.apply(ctx, tx); err != nil {
 				return fmt.Errorf("apply schema migration %d: %w", mig.version, err)
 			}
 		}
@@ -256,10 +327,20 @@ type RoundDetail struct {
 
 // Store 提供牌局历史读写。
 type Store struct {
-	db *sql.DB
+	db        *sql.DB
+	retention HistoryRetention
+
+	partitionMu    sync.Mutex
+	partitionReady map[string]bool
 }
 
-func New(db *sql.DB) *Store { return &Store{db: db} }
+func New(db *sql.DB) *Store {
+	return &Store{
+		db:             db,
+		retention:      DefaultHistoryRetention(),
+		partitionReady: make(map[string]bool),
+	}
+}
 
 // historyInsertBatchSize 控制单条 INSERT 携带的最大行数，
 // 在减少往返次数的同时避免超过 PostgreSQL 的参数上限（65535）。
@@ -275,6 +356,9 @@ func (s *Store) SaveRound(ctx context.Context, rec RoundRecord, players []RoundP
 	if err != nil {
 		return err
 	}
+	if err = s.ensurePartitionsForTime(ctx, rec.FinishedAt); err != nil {
+		return fmt.Errorf("ensure history partitions: %w", err)
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -284,12 +368,12 @@ func (s *Store) SaveRound(ctx context.Context, rec RoundRecord, players []RoundP
 	result, err := tx.ExecContext(ctx, `INSERT INTO daer_rounds (
 		round_id, room_id, competition_id, game_mode, round_no, rounds_total, dealer_seat, reason,
 		winner_seat, discarder_seat, hu_shu, special, bao_type, final_round, started_at, finished_at,
-		actions_blob, actions_codec, actions_count
-	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
-	ON CONFLICT (round_id) DO NOTHING`,
+		actions_count
+	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+	ON CONFLICT (round_id, finished_at) DO NOTHING`,
 		rec.RoundID, rec.RoomID, rec.CompetitionID, rec.GameMode, rec.RoundNo, rec.RoundsTotal, rec.DealerSeat, rec.Reason,
 		rec.WinnerSeat, rec.DiscarderSeat, rec.HuShu, rec.Special, rec.BaoType, rec.FinalRound,
-		rec.StartedAt, rec.FinishedAt, blob, roundActionCodecName, actionCount)
+		rec.StartedAt, rec.FinishedAt, actionCount)
 	if err != nil {
 		return err
 	}
@@ -299,14 +383,22 @@ func (s *Store) SaveRound(ctx context.Context, rec RoundRecord, players []RoundP
 		return tx.Commit()
 	}
 
-	if err = insertRoundPlayers(ctx, tx, rec.RoundID, players); err != nil {
+	if err = insertRoundPlayers(ctx, tx, rec.RoundID, rec.FinishedAt, players); err != nil {
 		return err
+	}
+	if len(blob) > 0 {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO daer_round_actions
+			(round_id, finished_at, actions_blob) VALUES ($1, $2, $3)
+			ON CONFLICT (round_id, finished_at) DO NOTHING`,
+			rec.RoundID, rec.FinishedAt, blob); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
 
 // insertRoundPlayers 按批次写入玩家得分。
-func insertRoundPlayers(ctx context.Context, tx *sql.Tx, roundID string, players []RoundPlayer) error {
+func insertRoundPlayers(ctx context.Context, tx *sql.Tx, roundID string, finishedAt time.Time, players []RoundPlayer) error {
 	for start := 0; start < len(players); start += historyInsertBatchSize {
 		end := start + historyInsertBatchSize
 		if end > len(players) {
@@ -319,11 +411,12 @@ func insertRoundPlayers(ctx context.Context, tx *sql.Tx, roundID string, players
 			base := i * 7
 			values = append(values, fmt.Sprintf("($%d,$%d,$%d,$%d,$%d,$%d,$%d)",
 				base+1, base+2, base+3, base+4, base+5, base+6, base+7))
-			args = append(args, roundID, p.Seat, p.UserID, p.Nickname, p.Delta, p.MatchTotal, p.IsWinner)
+			args = append(args, roundID, p.Seat, p.UserID, p.Delta, p.MatchTotal, p.IsWinner, finishedAt)
 		}
 		query := `INSERT INTO daer_round_players (
-			round_id, seat, user_id, nickname, delta, match_total, is_winner
-		) VALUES ` + strings.Join(values, ",") + ` ON CONFLICT (round_id, seat) DO NOTHING`
+			round_id, seat, user_id, delta, match_total, is_winner, finished_at
+		) VALUES ` + strings.Join(values, ",") + `
+		ON CONFLICT (round_id, seat, finished_at) DO NOTHING`
 		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 			return err
 		}
@@ -352,7 +445,7 @@ func (s *Store) ListByUser(ctx context.Context, userID string, limit int, cursor
 
 	query := `SELECT ` + roundSummaryColumns + `
 		FROM daer_round_players p
-		JOIN daer_rounds r ON r.round_id = p.round_id
+		JOIN daer_rounds r ON r.round_id = p.round_id AND r.finished_at = p.finished_at
 		WHERE p.user_id = $1`
 	args := []interface{}{userID}
 	if !filter.Start.IsZero() {
@@ -413,7 +506,7 @@ func (s *Store) GetRound(ctx context.Context, roundID, userID string) (*RoundDet
 	err := s.db.QueryRowContext(ctx, `SELECT `+roundSummaryColumns+`, r.dealer_seat, r.hu_shu,
 			r.special, r.bao_type, r.started_at
 		FROM daer_round_players p
-		JOIN daer_rounds r ON r.round_id = p.round_id
+		JOIN daer_rounds r ON r.round_id = p.round_id AND r.finished_at = p.finished_at
 		WHERE r.round_id = $1 AND p.user_id = $2`, roundID, userID).Scan(
 		&detail.RoundID, &detail.RoomID, &detail.CompetitionID, &detail.GameMode, &detail.RoundNo, &detail.RoundsTotal,
 		&detail.Reason, &detail.WinnerSeat, &detail.FinalRound, &detail.FinishedAt,
@@ -426,11 +519,11 @@ func (s *Store) GetRound(ctx context.Context, roundID, userID string) (*RoundDet
 		return nil, err
 	}
 
-	players, err := s.roundPlayers(ctx, roundID)
+	players, err := s.roundPlayers(ctx, roundID, detail.FinishedAt)
 	if err != nil {
 		return nil, err
 	}
-	actions, err := s.roundActions(ctx, roundID)
+	actions, err := s.roundActions(ctx, roundID, detail.FinishedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -439,9 +532,13 @@ func (s *Store) GetRound(ctx context.Context, roundID, userID string) (*RoundDet
 	return &detail, nil
 }
 
-func (s *Store) roundPlayers(ctx context.Context, roundID string) ([]RoundPlayer, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT seat, user_id, nickname, delta, match_total
-		FROM daer_round_players WHERE round_id = $1 ORDER BY seat`, roundID)
+func (s *Store) roundPlayers(ctx context.Context, roundID string, finishedAt time.Time) ([]RoundPlayer, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT p.seat, p.user_id, COALESCE(u.nickname, ''),
+		p.delta, p.match_total
+		FROM daer_round_players p
+		LEFT JOIN daer_users u ON u.user_id = p.user_id
+		WHERE p.round_id = $1 AND p.finished_at = $2
+		ORDER BY p.seat`, roundID, finishedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -458,10 +555,11 @@ func (s *Store) roundPlayers(ctx context.Context, roundID string) ([]RoundPlayer
 	return players, rows.Err()
 }
 
-// roundActions 读取整局压缩 blob。
-func (s *Store) roundActions(ctx context.Context, roundID string) ([]RoundAction, error) {
+// roundActions 读取整局压缩 blob；超过回放保留期后返回空动作。
+func (s *Store) roundActions(ctx context.Context, roundID string, finishedAt time.Time) ([]RoundAction, error) {
 	var blob []byte
-	err := s.db.QueryRowContext(ctx, `SELECT actions_blob FROM daer_rounds WHERE round_id = $1`, roundID).Scan(&blob)
+	err := s.db.QueryRowContext(ctx, `SELECT actions_blob FROM daer_round_actions
+		WHERE round_id = $1 AND finished_at = $2`, roundID, finishedAt).Scan(&blob)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

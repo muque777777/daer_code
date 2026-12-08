@@ -45,7 +45,9 @@ type Session struct {
 	userID    string
 	sessionID string
 	// connID 标识具体一条连接；同一 access token 重连时 sessionID 不变，但 connID 每次不同。
-	connID   string
+	connID string
+	// nickMu 保护 nickname：资料变更通知会在连接存活期间改写展示昵称。
+	nickMu   sync.RWMutex
 	nickname string
 	cfg      Config
 	router   Router
@@ -119,8 +121,19 @@ func (s *Session) ConnectedAt() time.Time { return s.connectedAt }
 // LastSeenAt 返回最近一次收到客户端数据或心跳的时间。
 func (s *Session) LastSeenAt() time.Time { return time.Unix(0, s.lastSeen.Load()) }
 
-// Nickname 返回票据携带的昵称，房间成员展示使用。
-func (s *Session) Nickname() string { return s.nickname }
+// Nickname 返回当前连接的展示昵称，房间成员展示使用。
+func (s *Session) Nickname() string {
+	s.nickMu.RLock()
+	defer s.nickMu.RUnlock()
+	return s.nickname
+}
+
+// setNickname 在资料变更后刷新展示昵称，后续 Join 指令携带新值。
+func (s *Session) setNickname(nickname string) {
+	s.nickMu.Lock()
+	defer s.nickMu.Unlock()
+	s.nickname = nickname
+}
 
 // ReqID 返回最近一条上行帧的序号，用于把客户端请求 ID 带入跨节点日志。
 func (s *Session) ReqID() uint32 { return s.currentSeq.Load() }
@@ -444,6 +457,12 @@ func (s *Session) dispatchRoom(frame protocol.Frame) error {
 			return errMalformedFrame
 		}
 		err = s.router.Dissolve(s.ctx, s, body.Dissolve.GetRoomId(), cmd.GetClientMsgId())
+	case *daerapi.RoomCmd_VoteDissolve:
+		if body.VoteDissolve == nil {
+			return errMalformedFrame
+		}
+		err = s.router.VoteDissolve(s.ctx, s, body.VoteDissolve.GetRoomId(),
+			body.VoteDissolve.GetAgree(), cmd.GetClientMsgId())
 	case *daerapi.RoomCmd_LocationConfirm:
 		err = s.router.LocationConfirm(s.ctx, s, cmd.GetClientMsgId())
 	case *daerapi.RoomCmd_Resync:

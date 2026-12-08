@@ -144,7 +144,7 @@ func (s *Store) UpdateUserProfile(ctx context.Context, userID, nickname, avatarU
 func (s *Store) InsertRefreshToken(ctx context.Context, token RefreshToken) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO daer_refresh_tokens
 		(token_hash, user_id, session_id, device, expires_at)
-		VALUES ($1, $2, $3, $4, $5)`,
+		VALUES (decode($1, 'hex'), $2, $3, $4, $5)`,
 		token.TokenHash, token.UserID, token.SessionID, token.Device, token.ExpiresAt)
 	return err
 }
@@ -170,7 +170,7 @@ func (s *Store) RotateRefreshToken(ctx context.Context, oldHash string, next Ref
 	var expiresAt time.Time
 	var revokedAt sql.NullTime
 	err = tx.QueryRowContext(ctx, `SELECT user_id, session_id, device, expires_at, revoked_at
-		FROM daer_refresh_tokens WHERE token_hash = $1 FOR UPDATE`, oldHash).
+		FROM daer_refresh_tokens WHERE token_hash = decode($1, 'hex') FOR UPDATE`, oldHash).
 		Scan(&userID, &sessionID, &device, &expiresAt, &revokedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", "", ErrRefreshTokenInvalid
@@ -183,12 +183,12 @@ func (s *Store) RotateRefreshToken(ctx context.Context, oldHash string, next Ref
 	}
 
 	if _, err = tx.ExecContext(ctx, `UPDATE daer_refresh_tokens
-		SET revoked_at = now() WHERE token_hash = $1`, oldHash); err != nil {
+		SET revoked_at = now() WHERE token_hash = decode($1, 'hex')`, oldHash); err != nil {
 		return "", "", "", err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO daer_refresh_tokens
 		(token_hash, user_id, session_id, device, expires_at)
-		VALUES ($1, $2, $3, $4, $5)`,
+		VALUES (decode($1, 'hex'), $2, $3, $4, $5)`,
 		next.TokenHash, userID, sessionID, device, next.ExpiresAt); err != nil {
 		return "", "", "", err
 	}

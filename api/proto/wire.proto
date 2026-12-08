@@ -122,6 +122,9 @@ enum ErrorCode {
   ERROR_CODE_LOCATION_TOO_FAR = 2005;   // 距牌桌超过 500 米。
   ERROR_CODE_ROOM_DISSOLVED = 2006;     // 房间已解散。
   ERROR_CODE_ROOM_NOT_READY = 2007;     // 当前状态不允许该操作（如未满 3 人开局）。
+  ERROR_CODE_DISSOLVE_VOTE_REQUIRED = 2008; // 行牌中需所有在线玩家投票解散。
+  ERROR_CODE_CANNOT_LEAVE_DURING_ROUND = 2009; // 行牌中不能退出房间。
+  ERROR_CODE_DISSOLVE_VOTE_COOLDOWN = 2010; // 两轮解散投票之间的 10 秒冷却未结束。
 
   // 3xxx：行牌
   ERROR_CODE_ILLEGAL_ACTION = 3001;     // 当前状态不允许该操作。
@@ -153,6 +156,7 @@ message RoomCmd {
     DissolveRoomRequest dissolve = 6;
     LocationConfirmRequest location_confirm = 7;
     ResyncRequest resync = 8;
+    VoteDissolveRequest vote_dissolve = 9;
   }
 }
 
@@ -170,6 +174,15 @@ message ResyncRequest {
 
 // RoomEvent 是服务端下行（kind=2 / kind=3）的房间与牌局事件。
 // 同一房间内 seq 严格递增；epoch 变化表示房间被迁移或恢复，客户端必须丢弃本地状态。
+// DissolveVoteResult 一轮解散投票结束的通知。
+// 拒绝时不会解散房间，客户端据此提示拒绝者并进入 10 秒冷却。
+message DissolveVoteResult {
+  bool passed = 1;              // true=全员同意，房间随后关闭。
+  int32 initiator_seat = 2;     // 发起者座位。
+  int32 rejector_seat = 3;      // 拒绝者座位；passed=true 时为 -1。
+  repeated int32 agree_seats = 4; // 结束时已同意的座位。
+}
+
 message RoomEvent {
   oneof body {
     RoomState room = 1;                        // 房间状态全量广播。
@@ -180,14 +193,18 @@ message RoomEvent {
     LocationConflictEvent location_conflict = 6; // 位置相近提示广播。
     RoomSnapshot snapshot = 7;                 // 全量快照，进房、重连、resync 失败时下发。
     RoomClosed closed = 8;                     // 房间结束或解散。
+    DissolveVoteResult vote_result = 9;        // 解散投票结束（通过或拒绝）。
   }
 }
 
 // RoomClosed 是房间的终态通知，收到后客户端不再重连该房间。
 message RoomClosed {
   string room_id = 1;
-  // dissolved=房主解散；finished=本场打完；timeout=30 分钟无行动自动解散。
+  // dissolved=房主解散；voted=投票解散；owner_offline=房主掉线超时；
+  // timeout=30 分钟无行动或全员离线自动解散。
   string reason = 2;
+  // 本场战绩；超时/掉线解散时用于客户端展示最终比分。
+  SessionSummary summary = 3;
 }
 
 // ---------------------------------------------------------------------------
