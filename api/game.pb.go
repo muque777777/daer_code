@@ -130,133 +130,6 @@ func (MeldKind) EnumDescriptor() ([]byte, []int) {
 	return file_api_proto_game_proto_rawDescGZIP(), []int{1}
 }
 
-// GameOpCode 客户端 -> 服务端行牌消息类型。
-type GameOpCode int32
-
-const (
-	GameOpCode_GAME_OP_UNSPECIFIED   GameOpCode = 0
-	GameOpCode_GAME_OP_DISCARD       GameOpCode = 10 // 打牌，payload=DiscardRequest。
-	GameOpCode_GAME_OP_SELF_DRAW_WIN GameOpCode = 11 // 自摸/起手胡，payload=SelfDrawWinRequest。
-	GameOpCode_GAME_OP_DECLARE_QUAD  GameOpCode = 12 // 声明招/垅，payload=DeclareQuadRequest；引擎按形成方式判定。
-	GameOpCode_GAME_OP_CLAIM_HU      GameOpCode = 13 // 响应胡牌，payload=ClaimHuRequest。
-	GameOpCode_GAME_OP_CLAIM_PENG    GameOpCode = 14 // 响应碰，payload=ClaimPengRequest。
-	GameOpCode_GAME_OP_CLAIM_CHI     GameOpCode = 15 // 响应吃，payload=ClaimChiRequest。
-	GameOpCode_GAME_OP_PASS          GameOpCode = 16 // 放弃本次响应，payload=PassRequest。
-	GameOpCode_GAME_OP_CLAIM_ZHAO    GameOpCode = 17 // 响应招，payload=ClaimZhaoRequest。
-	GameOpCode_GAME_OP_DECLARE_BAO   GameOpCode = 19 // 发牌声明阶段宣布爆牌，payload=DeclareBaoRequest。
-	GameOpCode_GAME_OP_VOICE         GameOpCode = 20 // 发送预设语音，payload=VoiceRequest；任何房间阶段均可发送。
-)
-
-// Enum value maps for GameOpCode.
-var (
-	GameOpCode_name = map[int32]string{
-		0:  "GAME_OP_UNSPECIFIED",
-		10: "GAME_OP_DISCARD",
-		11: "GAME_OP_SELF_DRAW_WIN",
-		12: "GAME_OP_DECLARE_QUAD",
-		13: "GAME_OP_CLAIM_HU",
-		14: "GAME_OP_CLAIM_PENG",
-		15: "GAME_OP_CLAIM_CHI",
-		16: "GAME_OP_PASS",
-		17: "GAME_OP_CLAIM_ZHAO",
-		19: "GAME_OP_DECLARE_BAO",
-		20: "GAME_OP_VOICE",
-	}
-	GameOpCode_value = map[string]int32{
-		"GAME_OP_UNSPECIFIED":   0,
-		"GAME_OP_DISCARD":       10,
-		"GAME_OP_SELF_DRAW_WIN": 11,
-		"GAME_OP_DECLARE_QUAD":  12,
-		"GAME_OP_CLAIM_HU":      13,
-		"GAME_OP_CLAIM_PENG":    14,
-		"GAME_OP_CLAIM_CHI":     15,
-		"GAME_OP_PASS":          16,
-		"GAME_OP_CLAIM_ZHAO":    17,
-		"GAME_OP_DECLARE_BAO":   19,
-		"GAME_OP_VOICE":         20,
-	}
-)
-
-func (x GameOpCode) Enum() *GameOpCode {
-	p := new(GameOpCode)
-	*p = x
-	return p
-}
-
-func (x GameOpCode) String() string {
-	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
-}
-
-func (GameOpCode) Descriptor() protoreflect.EnumDescriptor {
-	return file_api_proto_game_proto_enumTypes[2].Descriptor()
-}
-
-func (GameOpCode) Type() protoreflect.EnumType {
-	return &file_api_proto_game_proto_enumTypes[2]
-}
-
-func (x GameOpCode) Number() protoreflect.EnumNumber {
-	return protoreflect.EnumNumber(x)
-}
-
-// Deprecated: Use GameOpCode.Descriptor instead.
-func (GameOpCode) EnumDescriptor() ([]byte, []int) {
-	return file_api_proto_game_proto_rawDescGZIP(), []int{2}
-}
-
-// GameEventCode 服务端 -> 客户端行牌消息类型。
-type GameEventCode int32
-
-const (
-	GameEventCode_GAME_EVENT_UNSPECIFIED GameEventCode = 0
-	GameEventCode_GAME_EVENT_STATE       GameEventCode = 200 // payload=GameState，按座位私发。
-	GameEventCode_GAME_EVENT_RESULT      GameEventCode = 201 // payload=GameResult，结算或血战中间胡。
-	GameEventCode_GAME_EVENT_VOICE       GameEventCode = 202 // payload=VoiceEvent，房间内预设语音广播。
-)
-
-// Enum value maps for GameEventCode.
-var (
-	GameEventCode_name = map[int32]string{
-		0:   "GAME_EVENT_UNSPECIFIED",
-		200: "GAME_EVENT_STATE",
-		201: "GAME_EVENT_RESULT",
-		202: "GAME_EVENT_VOICE",
-	}
-	GameEventCode_value = map[string]int32{
-		"GAME_EVENT_UNSPECIFIED": 0,
-		"GAME_EVENT_STATE":       200,
-		"GAME_EVENT_RESULT":      201,
-		"GAME_EVENT_VOICE":       202,
-	}
-)
-
-func (x GameEventCode) Enum() *GameEventCode {
-	p := new(GameEventCode)
-	*p = x
-	return p
-}
-
-func (x GameEventCode) String() string {
-	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
-}
-
-func (GameEventCode) Descriptor() protoreflect.EnumDescriptor {
-	return file_api_proto_game_proto_enumTypes[3].Descriptor()
-}
-
-func (GameEventCode) Type() protoreflect.EnumType {
-	return &file_api_proto_game_proto_enumTypes[3]
-}
-
-func (x GameEventCode) Number() protoreflect.EnumNumber {
-	return protoreflect.EnumNumber(x)
-}
-
-// Deprecated: Use GameEventCode.Descriptor instead.
-func (GameEventCode) EnumDescriptor() ([]byte, []int) {
-	return file_api_proto_game_proto_rawDescGZIP(), []int{3}
-}
-
 // Card 一张字牌。
 // 牌面由 suit + rank 唯一确定；每种牌物理上有 4 张。
 type Card struct {
@@ -1950,6 +1823,226 @@ func (x *GameResult) GetBaoSeats() []int32 {
 	return nil
 }
 
+// GameCmd 是客户端上行（kind=3）的行牌指令。
+type GameCmd struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 幂等键，建议 UUID；重复发送同一 client_msg_id 不会重复执行。
+	ClientMsgId string `protobuf:"bytes,1,opt,name=client_msg_id,json=clientMsgId,proto3" json:"client_msg_id,omitempty"`
+	// Types that are valid to be assigned to Body:
+	//
+	//	*GameCmd_Discard
+	//	*GameCmd_SelfDrawWin
+	//	*GameCmd_DeclareQuad
+	//	*GameCmd_ClaimHu
+	//	*GameCmd_ClaimPeng
+	//	*GameCmd_ClaimChi
+	//	*GameCmd_ClaimZhao
+	//	*GameCmd_Pass
+	//	*GameCmd_DeclareBao
+	//	*GameCmd_Voice
+	Body          isGameCmd_Body `protobuf_oneof:"body"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GameCmd) Reset() {
+	*x = GameCmd{}
+	mi := &file_api_proto_game_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GameCmd) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GameCmd) ProtoMessage() {}
+
+func (x *GameCmd) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_game_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GameCmd.ProtoReflect.Descriptor instead.
+func (*GameCmd) Descriptor() ([]byte, []int) {
+	return file_api_proto_game_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *GameCmd) GetClientMsgId() string {
+	if x != nil {
+		return x.ClientMsgId
+	}
+	return ""
+}
+
+func (x *GameCmd) GetBody() isGameCmd_Body {
+	if x != nil {
+		return x.Body
+	}
+	return nil
+}
+
+func (x *GameCmd) GetDiscard() *DiscardRequest {
+	if x != nil {
+		if x, ok := x.Body.(*GameCmd_Discard); ok {
+			return x.Discard
+		}
+	}
+	return nil
+}
+
+func (x *GameCmd) GetSelfDrawWin() *SelfDrawWinRequest {
+	if x != nil {
+		if x, ok := x.Body.(*GameCmd_SelfDrawWin); ok {
+			return x.SelfDrawWin
+		}
+	}
+	return nil
+}
+
+func (x *GameCmd) GetDeclareQuad() *DeclareQuadRequest {
+	if x != nil {
+		if x, ok := x.Body.(*GameCmd_DeclareQuad); ok {
+			return x.DeclareQuad
+		}
+	}
+	return nil
+}
+
+func (x *GameCmd) GetClaimHu() *ClaimHuRequest {
+	if x != nil {
+		if x, ok := x.Body.(*GameCmd_ClaimHu); ok {
+			return x.ClaimHu
+		}
+	}
+	return nil
+}
+
+func (x *GameCmd) GetClaimPeng() *ClaimPengRequest {
+	if x != nil {
+		if x, ok := x.Body.(*GameCmd_ClaimPeng); ok {
+			return x.ClaimPeng
+		}
+	}
+	return nil
+}
+
+func (x *GameCmd) GetClaimChi() *ClaimChiRequest {
+	if x != nil {
+		if x, ok := x.Body.(*GameCmd_ClaimChi); ok {
+			return x.ClaimChi
+		}
+	}
+	return nil
+}
+
+func (x *GameCmd) GetClaimZhao() *ClaimZhaoRequest {
+	if x != nil {
+		if x, ok := x.Body.(*GameCmd_ClaimZhao); ok {
+			return x.ClaimZhao
+		}
+	}
+	return nil
+}
+
+func (x *GameCmd) GetPass() *PassRequest {
+	if x != nil {
+		if x, ok := x.Body.(*GameCmd_Pass); ok {
+			return x.Pass
+		}
+	}
+	return nil
+}
+
+func (x *GameCmd) GetDeclareBao() *DeclareBaoRequest {
+	if x != nil {
+		if x, ok := x.Body.(*GameCmd_DeclareBao); ok {
+			return x.DeclareBao
+		}
+	}
+	return nil
+}
+
+func (x *GameCmd) GetVoice() *VoiceRequest {
+	if x != nil {
+		if x, ok := x.Body.(*GameCmd_Voice); ok {
+			return x.Voice
+		}
+	}
+	return nil
+}
+
+type isGameCmd_Body interface {
+	isGameCmd_Body()
+}
+
+type GameCmd_Discard struct {
+	Discard *DiscardRequest `protobuf:"bytes,2,opt,name=discard,proto3,oneof"`
+}
+
+type GameCmd_SelfDrawWin struct {
+	SelfDrawWin *SelfDrawWinRequest `protobuf:"bytes,3,opt,name=self_draw_win,json=selfDrawWin,proto3,oneof"`
+}
+
+type GameCmd_DeclareQuad struct {
+	DeclareQuad *DeclareQuadRequest `protobuf:"bytes,4,opt,name=declare_quad,json=declareQuad,proto3,oneof"`
+}
+
+type GameCmd_ClaimHu struct {
+	ClaimHu *ClaimHuRequest `protobuf:"bytes,5,opt,name=claim_hu,json=claimHu,proto3,oneof"`
+}
+
+type GameCmd_ClaimPeng struct {
+	ClaimPeng *ClaimPengRequest `protobuf:"bytes,6,opt,name=claim_peng,json=claimPeng,proto3,oneof"`
+}
+
+type GameCmd_ClaimChi struct {
+	ClaimChi *ClaimChiRequest `protobuf:"bytes,7,opt,name=claim_chi,json=claimChi,proto3,oneof"`
+}
+
+type GameCmd_ClaimZhao struct {
+	ClaimZhao *ClaimZhaoRequest `protobuf:"bytes,8,opt,name=claim_zhao,json=claimZhao,proto3,oneof"`
+}
+
+type GameCmd_Pass struct {
+	Pass *PassRequest `protobuf:"bytes,9,opt,name=pass,proto3,oneof"`
+}
+
+type GameCmd_DeclareBao struct {
+	DeclareBao *DeclareBaoRequest `protobuf:"bytes,10,opt,name=declare_bao,json=declareBao,proto3,oneof"`
+}
+
+type GameCmd_Voice struct {
+	Voice *VoiceRequest `protobuf:"bytes,11,opt,name=voice,proto3,oneof"`
+}
+
+func (*GameCmd_Discard) isGameCmd_Body() {}
+
+func (*GameCmd_SelfDrawWin) isGameCmd_Body() {}
+
+func (*GameCmd_DeclareQuad) isGameCmd_Body() {}
+
+func (*GameCmd_ClaimHu) isGameCmd_Body() {}
+
+func (*GameCmd_ClaimPeng) isGameCmd_Body() {}
+
+func (*GameCmd_ClaimChi) isGameCmd_Body() {}
+
+func (*GameCmd_ClaimZhao) isGameCmd_Body() {}
+
+func (*GameCmd_Pass) isGameCmd_Body() {}
+
+func (*GameCmd_DeclareBao) isGameCmd_Body() {}
+
+func (*GameCmd_Voice) isGameCmd_Body() {}
+
 var File_api_proto_game_proto protoreflect.FileDescriptor
 
 const file_api_proto_game_proto_rawDesc = "" +
@@ -2100,7 +2193,24 @@ const file_api_proto_game_proto_rawDesc = "" +
 	"\x12match_total_deltas\x18\x18 \x03(\x05R\x10matchTotalDeltas\x12\x19\n" +
 	"\bround_id\x18\x19 \x01(\tR\aroundId\x12)\n" +
 	"\x10protocol_version\x18\x1b \x01(\x05R\x0fprotocolVersion\x12\x1b\n" +
-	"\tbao_seats\x18\x1c \x03(\x05R\bbaoSeatsJ\x04\b\x1a\x10\x1bR\x05hands*<\n" +
+	"\tbao_seats\x18\x1c \x03(\x05R\bbaoSeatsJ\x04\b\x1a\x10\x1bR\x05hands\"\xfa\x04\n" +
+	"\aGameCmd\x12\"\n" +
+	"\rclient_msg_id\x18\x01 \x01(\tR\vclientMsgId\x124\n" +
+	"\adiscard\x18\x02 \x01(\v2\x18.daer.api.DiscardRequestH\x00R\adiscard\x12B\n" +
+	"\rself_draw_win\x18\x03 \x01(\v2\x1c.daer.api.SelfDrawWinRequestH\x00R\vselfDrawWin\x12A\n" +
+	"\fdeclare_quad\x18\x04 \x01(\v2\x1c.daer.api.DeclareQuadRequestH\x00R\vdeclareQuad\x125\n" +
+	"\bclaim_hu\x18\x05 \x01(\v2\x18.daer.api.ClaimHuRequestH\x00R\aclaimHu\x12;\n" +
+	"\n" +
+	"claim_peng\x18\x06 \x01(\v2\x1a.daer.api.ClaimPengRequestH\x00R\tclaimPeng\x128\n" +
+	"\tclaim_chi\x18\a \x01(\v2\x19.daer.api.ClaimChiRequestH\x00R\bclaimChi\x12;\n" +
+	"\n" +
+	"claim_zhao\x18\b \x01(\v2\x1a.daer.api.ClaimZhaoRequestH\x00R\tclaimZhao\x12+\n" +
+	"\x04pass\x18\t \x01(\v2\x15.daer.api.PassRequestH\x00R\x04pass\x12>\n" +
+	"\vdeclare_bao\x18\n" +
+	" \x01(\v2\x1b.daer.api.DeclareBaoRequestH\x00R\n" +
+	"declareBao\x12.\n" +
+	"\x05voice\x18\v \x01(\v2\x16.daer.api.VoiceRequestH\x00R\x05voiceB\x06\n" +
+	"\x04body*<\n" +
 	"\x04Suit\x12\x14\n" +
 	"\x10SUIT_UNSPECIFIED\x10\x00\x12\x0e\n" +
 	"\n" +
@@ -2113,26 +2223,7 @@ const file_api_proto_game_proto_rawDesc = "" +
 	"\bMELD_KAN\x10\x02\x12\r\n" +
 	"\tMELD_ZHAO\x10\x03\x12\r\n" +
 	"\tMELD_LONG\x10\x04\x12\f\n" +
-	"\bMELD_CHI\x10\x05*\xa3\x02\n" +
-	"\n" +
-	"GameOpCode\x12\x17\n" +
-	"\x13GAME_OP_UNSPECIFIED\x10\x00\x12\x13\n" +
-	"\x0fGAME_OP_DISCARD\x10\n" +
-	"\x12\x19\n" +
-	"\x15GAME_OP_SELF_DRAW_WIN\x10\v\x12\x18\n" +
-	"\x14GAME_OP_DECLARE_QUAD\x10\f\x12\x14\n" +
-	"\x10GAME_OP_CLAIM_HU\x10\r\x12\x16\n" +
-	"\x12GAME_OP_CLAIM_PENG\x10\x0e\x12\x15\n" +
-	"\x11GAME_OP_CLAIM_CHI\x10\x0f\x12\x10\n" +
-	"\fGAME_OP_PASS\x10\x10\x12\x16\n" +
-	"\x12GAME_OP_CLAIM_ZHAO\x10\x11\x12\x17\n" +
-	"\x13GAME_OP_DECLARE_BAO\x10\x13\x12\x11\n" +
-	"\rGAME_OP_VOICE\x10\x14\"\x04\b\x12\x10\x12*\x11GAME_OP_KEEP_DRAW*q\n" +
-	"\rGameEventCode\x12\x1a\n" +
-	"\x16GAME_EVENT_UNSPECIFIED\x10\x00\x12\x15\n" +
-	"\x10GAME_EVENT_STATE\x10\xc8\x01\x12\x16\n" +
-	"\x11GAME_EVENT_RESULT\x10\xc9\x01\x12\x15\n" +
-	"\x10GAME_EVENT_VOICE\x10\xca\x01B*Z(github.com/muque777777/daer_code/api;apib\x06proto3"
+	"\bMELD_CHI\x10\x05B*Z(github.com/muque777777/daer_code/api;apib\x06proto3"
 
 var (
 	file_api_proto_game_proto_rawDescOnce sync.Once
@@ -2146,72 +2237,81 @@ func file_api_proto_game_proto_rawDescGZIP() []byte {
 	return file_api_proto_game_proto_rawDescData
 }
 
-var file_api_proto_game_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_api_proto_game_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
+var file_api_proto_game_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_api_proto_game_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
 var file_api_proto_game_proto_goTypes = []any{
 	(Suit)(0),                    // 0: daer.api.Suit
 	(MeldKind)(0),                // 1: daer.api.MeldKind
-	(GameOpCode)(0),              // 2: daer.api.GameOpCode
-	(GameEventCode)(0),           // 3: daer.api.GameEventCode
-	(*Card)(nil),                 // 4: daer.api.Card
-	(*Meld)(nil),                 // 5: daer.api.Meld
-	(*DiscardRequest)(nil),       // 6: daer.api.DiscardRequest
-	(*SelfDrawWinRequest)(nil),   // 7: daer.api.SelfDrawWinRequest
-	(*DeclareQuadRequest)(nil),   // 8: daer.api.DeclareQuadRequest
-	(*ClaimHuRequest)(nil),       // 9: daer.api.ClaimHuRequest
-	(*ClaimPengRequest)(nil),     // 10: daer.api.ClaimPengRequest
-	(*ClaimZhaoRequest)(nil),     // 11: daer.api.ClaimZhaoRequest
-	(*ClaimChiRequest)(nil),      // 12: daer.api.ClaimChiRequest
-	(*PassRequest)(nil),          // 13: daer.api.PassRequest
-	(*DeclareBaoRequest)(nil),    // 14: daer.api.DeclareBaoRequest
-	(*VoiceRequest)(nil),         // 15: daer.api.VoiceRequest
-	(*VoiceEvent)(nil),           // 16: daer.api.VoiceEvent
-	(*ChiOption)(nil),            // 17: daer.api.ChiOption
-	(*ChiCompareOption)(nil),     // 18: daer.api.ChiCompareOption
-	(*ClaimOptions)(nil),         // 19: daer.api.ClaimOptions
-	(*GamePlayerState)(nil),      // 20: daer.api.GamePlayerState
-	(*GameSeatTable)(nil),        // 21: daer.api.GameSeatTable
-	(*GameTable)(nil),            // 22: daer.api.GameTable
-	(*ActionRecommendation)(nil), // 23: daer.api.ActionRecommendation
-	(*GameState)(nil),            // 24: daer.api.GameState
-	(*GameResult)(nil),           // 25: daer.api.GameResult
+	(*Card)(nil),                 // 2: daer.api.Card
+	(*Meld)(nil),                 // 3: daer.api.Meld
+	(*DiscardRequest)(nil),       // 4: daer.api.DiscardRequest
+	(*SelfDrawWinRequest)(nil),   // 5: daer.api.SelfDrawWinRequest
+	(*DeclareQuadRequest)(nil),   // 6: daer.api.DeclareQuadRequest
+	(*ClaimHuRequest)(nil),       // 7: daer.api.ClaimHuRequest
+	(*ClaimPengRequest)(nil),     // 8: daer.api.ClaimPengRequest
+	(*ClaimZhaoRequest)(nil),     // 9: daer.api.ClaimZhaoRequest
+	(*ClaimChiRequest)(nil),      // 10: daer.api.ClaimChiRequest
+	(*PassRequest)(nil),          // 11: daer.api.PassRequest
+	(*DeclareBaoRequest)(nil),    // 12: daer.api.DeclareBaoRequest
+	(*VoiceRequest)(nil),         // 13: daer.api.VoiceRequest
+	(*VoiceEvent)(nil),           // 14: daer.api.VoiceEvent
+	(*ChiOption)(nil),            // 15: daer.api.ChiOption
+	(*ChiCompareOption)(nil),     // 16: daer.api.ChiCompareOption
+	(*ClaimOptions)(nil),         // 17: daer.api.ClaimOptions
+	(*GamePlayerState)(nil),      // 18: daer.api.GamePlayerState
+	(*GameSeatTable)(nil),        // 19: daer.api.GameSeatTable
+	(*GameTable)(nil),            // 20: daer.api.GameTable
+	(*ActionRecommendation)(nil), // 21: daer.api.ActionRecommendation
+	(*GameState)(nil),            // 22: daer.api.GameState
+	(*GameResult)(nil),           // 23: daer.api.GameResult
+	(*GameCmd)(nil),              // 24: daer.api.GameCmd
 }
 var file_api_proto_game_proto_depIdxs = []int32{
 	0,  // 0: daer.api.Card.suit:type_name -> daer.api.Suit
 	1,  // 1: daer.api.Meld.kind:type_name -> daer.api.MeldKind
-	4,  // 2: daer.api.Meld.cards:type_name -> daer.api.Card
-	4,  // 3: daer.api.DiscardRequest.card:type_name -> daer.api.Card
-	4,  // 4: daer.api.DeclareQuadRequest.card:type_name -> daer.api.Card
-	4,  // 5: daer.api.ClaimChiRequest.cards:type_name -> daer.api.Card
-	4,  // 6: daer.api.ClaimChiRequest.compare_cards:type_name -> daer.api.Card
-	4,  // 7: daer.api.ChiOption.first:type_name -> daer.api.Card
-	4,  // 8: daer.api.ChiOption.second:type_name -> daer.api.Card
-	18, // 9: daer.api.ChiOption.compare_options:type_name -> daer.api.ChiCompareOption
-	4,  // 10: daer.api.ChiCompareOption.cards:type_name -> daer.api.Card
-	17, // 11: daer.api.ClaimOptions.chi_options:type_name -> daer.api.ChiOption
-	4,  // 12: daer.api.GamePlayerState.hand:type_name -> daer.api.Card
-	5,  // 13: daer.api.GameSeatTable.melds:type_name -> daer.api.Meld
-	4,  // 14: daer.api.GameSeatTable.discards:type_name -> daer.api.Card
-	4,  // 15: daer.api.GameSeatTable.exposed_draws:type_name -> daer.api.Card
-	21, // 16: daer.api.GameTable.seats:type_name -> daer.api.GameSeatTable
-	4,  // 17: daer.api.ActionRecommendation.card:type_name -> daer.api.Card
-	4,  // 18: daer.api.ActionRecommendation.cards:type_name -> daer.api.Card
-	4,  // 19: daer.api.ActionRecommendation.compare_cards:type_name -> daer.api.Card
-	4,  // 20: daer.api.GameState.last_discard:type_name -> daer.api.Card
-	20, // 21: daer.api.GameState.players:type_name -> daer.api.GamePlayerState
-	4,  // 22: daer.api.GameState.self_hand:type_name -> daer.api.Card
-	19, // 23: daer.api.GameState.claim_options:type_name -> daer.api.ClaimOptions
-	4,  // 24: daer.api.GameState.self_quad_cards:type_name -> daer.api.Card
-	4,  // 25: daer.api.GameState.exposed_wall_card:type_name -> daer.api.Card
-	4,  // 26: daer.api.GameState.circle_card:type_name -> daer.api.Card
-	23, // 27: daer.api.GameState.recommendation:type_name -> daer.api.ActionRecommendation
-	22, // 28: daer.api.GameState.table:type_name -> daer.api.GameTable
-	4,  // 29: daer.api.GameResult.bottom_card:type_name -> daer.api.Card
-	30, // [30:30] is the sub-list for method output_type
-	30, // [30:30] is the sub-list for method input_type
-	30, // [30:30] is the sub-list for extension type_name
-	30, // [30:30] is the sub-list for extension extendee
-	0,  // [0:30] is the sub-list for field type_name
+	2,  // 2: daer.api.Meld.cards:type_name -> daer.api.Card
+	2,  // 3: daer.api.DiscardRequest.card:type_name -> daer.api.Card
+	2,  // 4: daer.api.DeclareQuadRequest.card:type_name -> daer.api.Card
+	2,  // 5: daer.api.ClaimChiRequest.cards:type_name -> daer.api.Card
+	2,  // 6: daer.api.ClaimChiRequest.compare_cards:type_name -> daer.api.Card
+	2,  // 7: daer.api.ChiOption.first:type_name -> daer.api.Card
+	2,  // 8: daer.api.ChiOption.second:type_name -> daer.api.Card
+	16, // 9: daer.api.ChiOption.compare_options:type_name -> daer.api.ChiCompareOption
+	2,  // 10: daer.api.ChiCompareOption.cards:type_name -> daer.api.Card
+	15, // 11: daer.api.ClaimOptions.chi_options:type_name -> daer.api.ChiOption
+	2,  // 12: daer.api.GamePlayerState.hand:type_name -> daer.api.Card
+	3,  // 13: daer.api.GameSeatTable.melds:type_name -> daer.api.Meld
+	2,  // 14: daer.api.GameSeatTable.discards:type_name -> daer.api.Card
+	2,  // 15: daer.api.GameSeatTable.exposed_draws:type_name -> daer.api.Card
+	19, // 16: daer.api.GameTable.seats:type_name -> daer.api.GameSeatTable
+	2,  // 17: daer.api.ActionRecommendation.card:type_name -> daer.api.Card
+	2,  // 18: daer.api.ActionRecommendation.cards:type_name -> daer.api.Card
+	2,  // 19: daer.api.ActionRecommendation.compare_cards:type_name -> daer.api.Card
+	2,  // 20: daer.api.GameState.last_discard:type_name -> daer.api.Card
+	18, // 21: daer.api.GameState.players:type_name -> daer.api.GamePlayerState
+	2,  // 22: daer.api.GameState.self_hand:type_name -> daer.api.Card
+	17, // 23: daer.api.GameState.claim_options:type_name -> daer.api.ClaimOptions
+	2,  // 24: daer.api.GameState.self_quad_cards:type_name -> daer.api.Card
+	2,  // 25: daer.api.GameState.exposed_wall_card:type_name -> daer.api.Card
+	2,  // 26: daer.api.GameState.circle_card:type_name -> daer.api.Card
+	21, // 27: daer.api.GameState.recommendation:type_name -> daer.api.ActionRecommendation
+	20, // 28: daer.api.GameState.table:type_name -> daer.api.GameTable
+	2,  // 29: daer.api.GameResult.bottom_card:type_name -> daer.api.Card
+	4,  // 30: daer.api.GameCmd.discard:type_name -> daer.api.DiscardRequest
+	5,  // 31: daer.api.GameCmd.self_draw_win:type_name -> daer.api.SelfDrawWinRequest
+	6,  // 32: daer.api.GameCmd.declare_quad:type_name -> daer.api.DeclareQuadRequest
+	7,  // 33: daer.api.GameCmd.claim_hu:type_name -> daer.api.ClaimHuRequest
+	8,  // 34: daer.api.GameCmd.claim_peng:type_name -> daer.api.ClaimPengRequest
+	10, // 35: daer.api.GameCmd.claim_chi:type_name -> daer.api.ClaimChiRequest
+	9,  // 36: daer.api.GameCmd.claim_zhao:type_name -> daer.api.ClaimZhaoRequest
+	11, // 37: daer.api.GameCmd.pass:type_name -> daer.api.PassRequest
+	12, // 38: daer.api.GameCmd.declare_bao:type_name -> daer.api.DeclareBaoRequest
+	13, // 39: daer.api.GameCmd.voice:type_name -> daer.api.VoiceRequest
+	40, // [40:40] is the sub-list for method output_type
+	40, // [40:40] is the sub-list for method input_type
+	40, // [40:40] is the sub-list for extension type_name
+	40, // [40:40] is the sub-list for extension extendee
+	0,  // [0:40] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_game_proto_init() }
@@ -2220,13 +2320,25 @@ func file_api_proto_game_proto_init() {
 		return
 	}
 	file_api_proto_game_proto_msgTypes[20].OneofWrappers = []any{}
+	file_api_proto_game_proto_msgTypes[22].OneofWrappers = []any{
+		(*GameCmd_Discard)(nil),
+		(*GameCmd_SelfDrawWin)(nil),
+		(*GameCmd_DeclareQuad)(nil),
+		(*GameCmd_ClaimHu)(nil),
+		(*GameCmd_ClaimPeng)(nil),
+		(*GameCmd_ClaimChi)(nil),
+		(*GameCmd_ClaimZhao)(nil),
+		(*GameCmd_Pass)(nil),
+		(*GameCmd_DeclareBao)(nil),
+		(*GameCmd_Voice)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_game_proto_rawDesc), len(file_api_proto_game_proto_rawDesc)),
-			NumEnums:      4,
-			NumMessages:   22,
+			NumEnums:      2,
+			NumMessages:   23,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

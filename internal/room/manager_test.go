@@ -342,6 +342,110 @@ func TestPlayingOfflineMemberBecomesTrustee(t *testing.T) {
 	}
 }
 
+// enterBetweenRounds 把已开打的房间直接推进到局间，用于验证局间约束。
+func enterBetweenRounds(t *testing.T, manager *Manager, roomID, userID string) {
+	t.Helper()
+	room := manager.roomFor(userID, roomID)
+	if room == nil {
+		t.Fatal("room not found")
+	}
+	if err := room.do(func() {
+		room.status = StatusBetweenRounds
+		room.engine = nil
+		room.round = 1
+		for _, m := range room.members {
+			m.ready = false
+			m.trustee = false
+		}
+		room.broadcastRoomState()
+	}); err != nil {
+		t.Fatalf("enter between rounds: %v", err)
+	}
+}
+
+// TestBetweenRoundsForbidsLeaveAndOwnerDissolve 局间不能自由退出，房主也不能单方解散。
+func TestBetweenRoundsForbidsLeaveAndOwnerDissolve(t *testing.T) {
+	manager := NewManager(snapshotOptions(nil))
+	roomID, conns := startThreePlayerGame(t, manager)
+	ctx := context.Background()
+	enterBetweenRounds(t, manager, roomID, conns[0].userID)
+
+	if err := manager.Leave(ctx, conns[1], roomID, ""); err != ErrCannotLeaveDuringRound {
+		t.Fatalf("leave during between rounds = %v, want ErrCannotLeaveDuringRound", err)
+	}
+	if err := manager.Dissolve(ctx, conns[0], roomID, ""); err != ErrDissolveVoteRequired {
+		t.Fatalf("owner dissolve during between rounds = %v, want ErrDissolveVoteRequired", err)
+	}
+	if !manager.Owns(roomID) {
+		t.Fatal("room should stay alive while between rounds")
+	}
+}
+
+// TestBetweenRoundsVoteDissolveSummary 局间投票解散，战绩按已结算局统计且不算中断。
+func TestBetweenRoundsVoteDissolveSummary(t *testing.T) {
+	manager := NewManager(snapshotOptions(nil))
+	roomID, conns := startThreePlayerGame(t, manager)
+	ctx := context.Background()
+	enterBetweenRounds(t, manager, roomID, conns[0].userID)
+
+	for _, conn := range conns {
+		if err := manager.VoteDissolve(ctx, conn, roomID, true, ""); err != nil {
+			t.Fatalf("vote dissolve %s: %v", conn.userID, err)
+		}
+	}
+
+	closed := conns[0].find(func(ev *daerapi.RoomEvent) bool { return ev.GetClosed() != nil })
+	if closed == nil {
+		t.Fatal("room closed event not broadcast")
+	}
+	if got := closed.GetClosed().GetReason(); got != "voted" {
+		t.Fatalf("closed reason = %q, want voted", got)
+	}
+	summary := closed.GetClosed().GetSummary()
+	if summary == nil {
+		t.Fatal("dissolve should carry session summary")
+	}
+	if summary.GetAborted() || summary.GetCompletedRounds() != 1 {
+		t.Fatalf("unexpected summary: aborted=%v completed=%d", summary.GetAborted(), summary.GetCompletedRounds())
+	}
+}
+
+// TestBetweenRoundsOfflineKeepsSeat 局间掉线超过宽限期保留座位并标记托管，不移出房间。
+func TestBetweenRoundsOfflineKeepsSeat(t *testing.T) {
+	manager := NewManager(Options{
+		TickInterval:   10 * time.Millisecond,
+		DeclareTimeout: 40 * time.Millisecond,
+		ClaimTimeout:   40 * time.Millisecond,
+		TurnTimeout:    3 * time.Second,
+		OfflineGrace:   80 * time.Millisecond,
+		OfflineTimeout: 10 * time.Second,
+	})
+	roomID, conns := startThreePlayerGame(t, manager)
+	enterBetweenRounds(t, manager, roomID, conns[0].userID)
+
+	mark := conns[0].count()
+	manager.Disconnect(conns[1])
+	if !waitFor(t, 2*time.Second, func() bool {
+		return conns[0].findAfter(mark, func(ev *daerapi.RoomEvent) bool {
+			players := ev.GetRoom().GetPlayers()
+			if len(players) != 3 {
+				return false
+			}
+			for _, p := range players {
+				if p.GetUserId() == "user-2" {
+					return p.GetTrustee()
+				}
+			}
+			return false
+		}) != nil
+	}) {
+		t.Fatal("offline player should keep the seat and be marked as trustee during between rounds")
+	}
+	if !manager.Owns(roomID) {
+		t.Fatal("room should not dissolve for an offline member between rounds")
+	}
+}
+
 func TestManagerRoomFlow(t *testing.T) {
 	manager := NewManager(Options{
 		TickInterval:   10 * time.Millisecond,

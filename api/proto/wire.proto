@@ -2,26 +2,22 @@ syntax = "proto3";
 
 package daer.api;
 
-import "api/proto/game.proto";
-import "api/proto/room.proto";
-
 option go_package = "github.com/muque777777/daer_code/api;api";
 
 // ============================================================================
 // 实时传输层协议 v1
 //
-// 本文件只定义「帧内的 payload」。帧头（长度、版本、类型、epoch、seq）是
-// 8 字节定长二进制，由 internal/protocol 编解码，不在这里描述。
+// 本文件只定义控制帧（kind=1）的 payload 与全局错误码。
+// 帧头（长度、版本、类型、epoch、seq）是 8 字节定长二进制，由 internal/protocol
+// 编解码，不在这里描述。
 //
 // 帧类型与 payload 的对应关系：
 //   kind=1 Control -> Control
-//   kind=2 Room    -> RoomCmd（上行）/ RoomEvent（下行）
-//   kind=3 Game    -> GameCmd（上行）/ RoomEvent（下行）
+//   kind=2 Room    -> RoomCmd（上行）/ RoomEvent（下行），定义见 room.proto
+//   kind=3 Game    -> GameCmd（上行）/ RoomEvent（下行），定义见 game.proto
 //
-// 与 Nakama 版本的差异：
-//   1. 不再使用 Nakama Envelope / op_code / Base64，payload 直接是 protobuf 二进制；
-//   2. 不再使用 match_id，房间以 room_id 标识，节点与世代由服务端内部维护；
-//   3. 错误统一走 WireError，用数字错误码，不靠字符串匹配。
+// ErrorCode 是跨域错误码（1xxx 连接、2xxx 房间、3xxx 行牌、5xxx 服务），
+// 唯一使用方是 WireError；proto3 enum 无法拆分到多个文件，因此保留在本文件。
 // ============================================================================
 
 // ---------------------------------------------------------------------------
@@ -122,8 +118,8 @@ enum ErrorCode {
   ERROR_CODE_LOCATION_TOO_FAR = 2005;   // 距牌桌超过 500 米。
   ERROR_CODE_ROOM_DISSOLVED = 2006;     // 房间已解散。
   ERROR_CODE_ROOM_NOT_READY = 2007;     // 当前状态不允许该操作（如未满 3 人开局）。
-  ERROR_CODE_DISSOLVE_VOTE_REQUIRED = 2008; // 行牌中需所有在线玩家投票解散。
-  ERROR_CODE_CANNOT_LEAVE_DURING_ROUND = 2009; // 行牌中不能退出房间。
+  ERROR_CODE_DISSOLVE_VOTE_REQUIRED = 2008; // 牌局进行中（行牌或局间）需所有在线玩家投票解散。
+  ERROR_CODE_CANNOT_LEAVE_DURING_ROUND = 2009; // 牌局进行中（行牌或局间）不能退出房间。
   ERROR_CODE_DISSOLVE_VOTE_COOLDOWN = 2010; // 两轮解散投票之间的 10 秒冷却未结束。
 
   // 3xxx：行牌
@@ -137,95 +133,4 @@ enum ErrorCode {
   ERROR_CODE_SERVER_BUSY = 5001;        // 有界队列已满，可退避重试。
   ERROR_CODE_RATE_LIMITED = 5002;       // 触发限流。
   ERROR_CODE_INTERNAL = 5003;           // 未预期的内部错误。
-}
-
-// ---------------------------------------------------------------------------
-// 房间帧
-// ---------------------------------------------------------------------------
-
-// RoomCmd 是客户端上行（kind=2）的房间指令。
-message RoomCmd {
-  // 幂等键，建议 UUID；同一房间内 10 分钟内去重，重复请求返回 DUPLICATE_REQUEST。
-  string client_msg_id = 1;
-
-  oneof body {
-    CreateRoomRequest create = 2;
-    JoinRoomRequest join = 3;
-    LeaveRoomRequest leave = 4;
-    ReadyRequest ready = 5;
-    DissolveRoomRequest dissolve = 6;
-    LocationConfirmRequest location_confirm = 7;
-    ResyncRequest resync = 8;
-    VoteDissolveRequest vote_dissolve = 9;
-  }
-}
-
-// LeaveRoomRequest 主动离开房间；房主离开等同解散。
-message LeaveRoomRequest {
-  string room_id = 1; // 必填。
-}
-
-// ResyncRequest 请求补发或全量快照。
-message ResyncRequest {
-  string room_id = 1;  // 必填。
-  uint32 epoch = 2;    // 客户端当前的房间世代。
-  uint32 last_seq = 3; // 客户端最后收到的 seq；服务端优先补发 (last_seq, now] 的增量。
-}
-
-// RoomEvent 是服务端下行（kind=2 / kind=3）的房间与牌局事件。
-// 同一房间内 seq 严格递增；epoch 变化表示房间被迁移或恢复，客户端必须丢弃本地状态。
-// DissolveVoteResult 一轮解散投票结束的通知。
-// 拒绝时不会解散房间，客户端据此提示拒绝者并进入 10 秒冷却。
-message DissolveVoteResult {
-  bool passed = 1;              // true=全员同意，房间随后关闭。
-  int32 initiator_seat = 2;     // 发起者座位。
-  int32 rejector_seat = 3;      // 拒绝者座位；passed=true 时为 -1。
-  repeated int32 agree_seats = 4; // 结束时已同意的座位。
-}
-
-message RoomEvent {
-  oneof body {
-    RoomState room = 1;                        // 房间状态全量广播。
-    GameStartEvent start = 2;                  // 开局广播。
-    GameState state = 3;                       // 牌局状态，按座位裁剪后私发。
-    GameResult result = 4;                     // 结算或血战中间胡，按座位裁剪后私发。
-    VoiceEvent voice = 5;                      // 预设语音广播。
-    LocationConflictEvent location_conflict = 6; // 位置相近提示广播。
-    RoomSnapshot snapshot = 7;                 // 全量快照，进房、重连、resync 失败时下发。
-    RoomClosed closed = 8;                     // 房间结束或解散。
-    DissolveVoteResult vote_result = 9;        // 解散投票结束（通过或拒绝）。
-  }
-}
-
-// RoomClosed 是房间的终态通知，收到后客户端不再重连该房间。
-message RoomClosed {
-  string room_id = 1;
-  // dissolved=房主解散；voted=投票解散；owner_offline=房主掉线超时；
-  // timeout=30 分钟无行动或全员离线自动解散。
-  string reason = 2;
-  // 本场战绩；超时/掉线解散时用于客户端展示最终比分。
-  SessionSummary summary = 3;
-}
-
-// ---------------------------------------------------------------------------
-// 牌局帧
-// ---------------------------------------------------------------------------
-
-// GameCmd 是客户端上行（kind=3）的行牌指令。
-message GameCmd {
-  // 幂等键，建议 UUID；重复发送同一 client_msg_id 不会重复执行。
-  string client_msg_id = 1;
-
-  oneof body {
-    DiscardRequest discard = 2;
-    SelfDrawWinRequest self_draw_win = 3;
-    DeclareQuadRequest declare_quad = 4;
-    ClaimHuRequest claim_hu = 5;
-    ClaimPengRequest claim_peng = 6;
-    ClaimChiRequest claim_chi = 7;
-    ClaimZhaoRequest claim_zhao = 8;
-    PassRequest pass = 9;
-    DeclareBaoRequest declare_bao = 10;
-    VoiceRequest voice = 11;
-  }
 }

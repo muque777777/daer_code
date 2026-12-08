@@ -1,7 +1,8 @@
 # 泸州大贰实时协议 v1
 
-> 状态：M1 已落地。帧编解码见 `internal/protocol`，消息定义见 `api/proto/wire.proto`；
-> 房间与行牌的业务消息体直接复用 `api/proto/room.proto`、`api/proto/game.proto`，
+> 状态：M1 已落地。帧编解码见 `internal/protocol`；控制帧与错误码见 `api/proto/wire.proto`，
+> 房间消息（`RoomCmd` / `RoomEvent` / `RoomState` 等）见 `api/proto/room.proto`，
+> 行牌消息（`GameCmd` / `GameState` / `GameResult` 等）见 `api/proto/game.proto`。
 > 字段裁剪在 M3 进行。本文与代码不一致时以代码为准，并同步修正本文。
 
 ## 1. 角色与分层
@@ -170,15 +171,16 @@ while (true) {
 |---|---|---|
 | `create` | `CreateRoomRequest` | 建房；`rules` 沿用现有规则配置 |
 | `join` | `JoinRoomRequest` | 按 6 位房间号进房 |
-| `leave` | `LeaveRoomRequest` | 主动离房；未开局可自由离开，房主离房等同解散；行牌中拒绝（2009） |
+| `leave` | `LeaveRoomRequest` | 主动离房；未开局可自由离开，房主离房等同解散；牌局进行中拒绝（2009） |
 | `ready` | `ReadyRequest` | 准备 / 取消准备 |
-| `dissolve` | `DissolveRoomRequest` | 房主解散；未开局或行牌中仅剩 1 名在线玩家时可直接解散 |
-| `vote_dissolve` | `VoteDissolveRequest` | 行牌中解散投票；`agree=true` 同意（首票即发起），`agree=false` 拒绝 |
+| `dissolve` | `DissolveRoomRequest` | 房主解散；未开局或牌局中仅剩 1 名在线玩家时可直接解散 |
+| `vote_dissolve` | `VoteDissolveRequest` | 牌局进行中解散投票；`agree=true` 同意（首票即发起），`agree=false` 拒绝 |
 | `location_confirm` | `LocationConfirmRequest` | 位置相近确认 |
 | `resync` | `ResyncRequest` | 请求补发或全量快照 |
 
-行牌中房主单独调用 `dissolve` 会被拒绝（2008），必须走 `vote_dissolve`：所有在线玩家同意后解散，
-两轮投票之间间隔 10 秒（冷却期返回 2010）；有玩家拒绝时立即结束本轮投票并广播 `vote_result`。
+“牌局进行中”指 `playing` 或 `between_rounds`（局间）。房主在此阶段单独调用 `dissolve` 会被拒绝（2008），
+必须走 `vote_dissolve`：所有在线玩家同意后解散，两轮投票之间间隔 10 秒（冷却期返回 2010）；
+有玩家拒绝时立即结束本轮投票并广播 `vote_result`。
 
 `RoomCmd.client_msg_id` 为幂等键，见第 9 节。
 
@@ -217,21 +219,22 @@ while (true) {
 
 | 字段 | 说明 |
 |---|---|
-| `players[].trustee` | 行牌中掉线超过 10 秒，由服务端代打 |
-| `players[].offline_deadline_ms` | 掉线宽限截止时间（Unix 毫秒）；到点后未开局移出、行牌中托管 |
+| `players[].trustee` | 牌局进行中掉线超过 10 秒：行牌中由服务端代打，局间保留座位 |
+| `players[].offline_deadline_ms` | 掉线宽限截止时间（Unix 毫秒）；到点后未开局移出、牌局中托管 |
 | `dissolve_vote` | 当前投票：发起者座位、已同意座位、在线未表态座位 |
 | `vote_cooldown_until_ms` | 下一轮投票可发起时间（Unix 毫秒），冷却中为未来时间 |
 
 `closed.reason` 语义：
 
 - `dissolved`：未开局时房主主动解散，或房主离开房间；
-- `voted`：行牌中全员同意解散投票，或仅剩 1 名在线玩家直接解散；
-- `owner_offline`：未开局时房主掉线超过 10 秒被移出，房间随之解散；
+- `voted`：牌局进行中全员同意解散投票，或仅剩 1 名在线玩家直接解散；
+- `owner_offline`：未开局时房主掉线超过 10 秒被移出，房间随之解散；牌局进行中房主掉线只转托管；
 - `timeout`：超过 30 分钟无有效行动或全员离线超时，服务端自动解散；
 - `finished`：兼容旧客户端的保留取值，服务端已不再下发；打满设定局数后房间回到 `waiting` 待准备阶段，所有人重新准备后在同一房间直接开始下一场。
 
 `closed.summary` 为 `SessionSummary`：`completed_rounds` / `total_rounds` / `aborted` 与每位玩家的累计 `delta`。
-行牌中解散时当前局不计分，`aborted=true` 且 `completed_rounds` 只统计已结算局。
+行牌中解散时当前局不计分，`aborted=true` 且 `completed_rounds` 只统计已结算局；局间解散 `aborted=false`，
+`completed_rounds` 为已结算局数。
 
 进入终态后房间快照会被删除，客户端不得再对该 `room_id` 发起 Join 或 Resume。
 
@@ -254,8 +257,8 @@ while (true) {
 | 2005 | `LOCATION_TOO_FAR` | 距牌桌超过 500 米 | 否 |
 | 2006 | `ROOM_DISSOLVED` | 房间已解散 | 否 |
 | 2007 | `ROOM_NOT_READY` | 当前状态不允许该操作 | 否 |
-| 2008 | `DISSOLVE_VOTE_REQUIRED` | 行牌中房主不能单独解散，需发起投票 | 否 |
-| 2009 | `CANNOT_LEAVE_DURING_ROUND` | 行牌中不能退出房间，请发起解散投票 | 否 |
+| 2008 | `DISSOLVE_VOTE_REQUIRED` | 牌局进行中房主不能单独解散，需发起投票 | 否 |
+| 2009 | `CANNOT_LEAVE_DURING_ROUND` | 牌局进行中不能退出房间，请发起解散投票 | 否 |
 | 2010 | `DISSOLVE_VOTE_COOLDOWN` | 两轮解散投票间隔不足 10 秒 | 稍后 |
 | 3001 | `ILLEGAL_ACTION` | 当前状态不允许该操作 | 否 |
 | 3002 | `NOT_YOUR_TURN` | 不是你的回合 | 否 |
@@ -305,7 +308,7 @@ while (true) {
 生成 protobuf 代码：
 
 ```bash
-protoc --go_out=. --go_opt=module=github.com/muque777777/daer_code api/proto/wire.proto
+protoc --go_out=. --go_opt=module=github.com/muque777777/daer_code api/proto/*.proto
 ```
 
 ## 12. 版本演进

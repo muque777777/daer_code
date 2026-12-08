@@ -5,32 +5,16 @@ package daer.api;
 option go_package = "github.com/muque777777/daer_code/api;api";
 
 // ============================================================================
-// 行牌协议
+// 牌局域协议
 //
-// 一、传输方式
-//   加入房间后，客户端通过 Nakama WebSocket 收发对局消息：
-//     socket.sendMatchState(match_id, op_code, base64(protobuf_bytes))
-//   服务端推送的 match_data：
-//     op_code = GameEventCode，data = base64(protobuf_bytes)
+// 本文件包含：牌面与组合基础类型（Card / Meld）、行牌请求（Discard / SelfDrawWin /
+// Claim* / Pass / DeclareBao / Voice）、牌局状态与结算（GameState / GameResult）、
+// 上行指令包 GameCmd。
 //
-// 二、客户端 -> 服务端（op_code 与 payload 对应关系）
-//     GAME_OP_DISCARD        (10) -> DiscardRequest
-//     GAME_OP_SELF_DRAW_WIN  (11) -> SelfDrawWinRequest
-//     GAME_OP_DECLARE_QUAD   (12) -> DeclareQuadRequest
-//     GAME_OP_CLAIM_HU       (13) -> ClaimHuRequest
-//     GAME_OP_CLAIM_PENG     (14) -> ClaimPengRequest
-//     GAME_OP_CLAIM_CHI      (15) -> ClaimChiRequest
-//     GAME_OP_PASS           (16) -> PassRequest
-//     GAME_OP_CLAIM_ZHAO     (17) -> ClaimZhaoRequest
-//     GAME_OP_DECLARE_BAO    (19) -> DeclareBaoRequest（发牌声明阶段爆牌/叫牌）
-//     GAME_OP_VOICE          (20) -> VoiceRequest（发送预设语音）
+// 通信方式：WebSocket 传输 8 字节二进制帧头 + protobuf payload（见 wire.proto），
+// 帧类型 kind=3 对应 GameCmd（上行）；下行统一走 RoomEvent（定义见 room.proto）。
 //
-// 三、服务端 -> 客户端
-//     GAME_EVENT_STATE  (200) -> GameState（按座位私发，只包含自己的手牌）
-//     GAME_EVENT_RESULT (201) -> GameResult（结算/中间胡广播）
-//     GAME_EVENT_VOICE  (202) -> VoiceEvent（房间内预设语音广播）
-//
-// 四、通用约定
+// 通用约定：
 //   - 每次有效操作后服务端都会广播新的 GameState；前端应以最新 GameState 为准。
 //   - 响应优先级：胡 > 招 > 碰 > 吃；must_claim=true 时不能 Pass。
 //   - claim_options 只在该座位有可选响应时下发。
@@ -66,32 +50,6 @@ message Meld {
   MeldKind kind = 1;     // 组合类型。
   repeated Card cards = 2; // 组成该组合的牌：碰/坎/吃为 3 张，招/垅为 4 张。
   int32 from_seat = 3;   // 碰/招/吃的来源座位；暗刻、暗杠、比牌整列为 -1。
-}
-
-// GameOpCode 客户端 -> 服务端行牌消息类型。
-enum GameOpCode {
-  GAME_OP_UNSPECIFIED = 0;
-  GAME_OP_DISCARD = 10;        // 打牌，payload=DiscardRequest。
-  GAME_OP_SELF_DRAW_WIN = 11;  // 自摸/起手胡，payload=SelfDrawWinRequest。
-  GAME_OP_DECLARE_QUAD = 12;   // 声明招/垅，payload=DeclareQuadRequest；引擎按形成方式判定。
-  GAME_OP_CLAIM_HU = 13;       // 响应胡牌，payload=ClaimHuRequest。
-  GAME_OP_CLAIM_PENG = 14;     // 响应碰，payload=ClaimPengRequest。
-  GAME_OP_CLAIM_CHI = 15;      // 响应吃，payload=ClaimChiRequest。
-  GAME_OP_PASS = 16;           // 放弃本次响应，payload=PassRequest。
-  GAME_OP_CLAIM_ZHAO = 17;     // 响应招，payload=ClaimZhaoRequest。
-  GAME_OP_DECLARE_BAO = 19;    // 发牌声明阶段宣布爆牌，payload=DeclareBaoRequest。
-  GAME_OP_VOICE = 20;          // 发送预设语音，payload=VoiceRequest；任何房间阶段均可发送。
-
-  reserved 18;                 // 原 GAME_OP_KEEP_DRAW，已删除，不再兼容。
-  reserved "GAME_OP_KEEP_DRAW";
-}
-
-// GameEventCode 服务端 -> 客户端行牌消息类型。
-enum GameEventCode {
-  GAME_EVENT_UNSPECIFIED = 0;
-  GAME_EVENT_STATE = 200;  // payload=GameState，按座位私发。
-  GAME_EVENT_RESULT = 201; // payload=GameResult，结算或血战中间胡。
-  GAME_EVENT_VOICE = 202;  // payload=VoiceEvent，房间内预设语音广播。
 }
 
 // DiscardRequest 打出一张牌。
@@ -325,4 +283,23 @@ message GameResult {
   // 协议版本号，见 api.ProtocolVersion（当前为 4）。
   int32 protocol_version = 27;
   repeated int32 bao_seats = 28; // 本局爆牌（叫牌）的座位列表。
+}
+
+// GameCmd 是客户端上行（kind=3）的行牌指令。
+message GameCmd {
+  // 幂等键，建议 UUID；重复发送同一 client_msg_id 不会重复执行。
+  string client_msg_id = 1;
+
+  oneof body {
+    DiscardRequest discard = 2;
+    SelfDrawWinRequest self_draw_win = 3;
+    DeclareQuadRequest declare_quad = 4;
+    ClaimHuRequest claim_hu = 5;
+    ClaimPengRequest claim_peng = 6;
+    ClaimChiRequest claim_chi = 7;
+    ClaimZhaoRequest claim_zhao = 8;
+    PassRequest pass = 9;
+    DeclareBaoRequest declare_bao = 10;
+    VoiceRequest voice = 11;
+  }
 }

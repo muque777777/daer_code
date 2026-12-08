@@ -742,7 +742,7 @@ func (r *Room) leaveLocked(userID string) error {
 	if m == nil {
 		return ErrNotInRoom
 	}
-	if r.status == StatusPlaying {
+	if r.inSession() {
 		return ErrCannotLeaveDuringRound
 	}
 	if userID == r.ownerID {
@@ -750,10 +750,6 @@ func (r *Room) leaveLocked(userID string) error {
 		return nil
 	}
 	r.removeMemberLocked(userID)
-	if r.status == StatusBetweenRounds && len(r.members) < minPlayersToStart {
-		// 人不够继续本场：回到等待期，清空局数与累计分，等待新玩家加入后重开一场。
-		r.resetSession()
-	}
 	r.lastActionAt = r.opts.Now()
 	r.broadcastRoomState()
 	return nil
@@ -763,7 +759,7 @@ func (r *Room) dissolve(userID string) error {
 	if r.members[userID] == nil {
 		return ErrNotInRoom
 	}
-	if r.status == StatusPlaying {
+	if r.inSession() {
 		if userID != r.ownerID {
 			return ErrNotOwner
 		}
@@ -780,13 +776,13 @@ func (r *Room) dissolve(userID string) error {
 	return nil
 }
 
-// voteDissolve 处理行牌中的解散投票：agree=true 发起或同意，agree=false 拒绝。
+// voteDissolve 处理牌局中的解散投票（行牌或局间）：agree=true 发起或同意，agree=false 拒绝。
 func (r *Room) voteDissolve(userID string, agree bool) error {
 	m := r.members[userID]
 	if m == nil {
 		return ErrNotInRoom
 	}
-	if r.status != StatusPlaying {
+	if !r.inSession() {
 		return ErrRoomNotReady
 	}
 	now := r.opts.Now()
@@ -902,6 +898,11 @@ func (r *Room) onlineCount() int {
 	return online
 }
 
+// inSession 表示一场牌局已经开打（行牌中或局间），此时禁止自由退出与房主单方解散。
+func (r *Room) inSession() bool {
+	return r.status == StatusPlaying || r.status == StatusBetweenRounds
+}
+
 func (r *Room) agreedSeatsLocked() []int {
 	if r.dissolveVote == nil {
 		return nil
@@ -935,7 +936,7 @@ func (r *Room) allOnlineAgreedLocked() bool {
 
 // evaluateDissolveVoteLocked 在在线成员变化后重新判断投票是否已经满足。
 func (r *Room) evaluateDissolveVoteLocked(now time.Time) {
-	if r.status != StatusPlaying || r.dissolveVote == nil {
+	if !r.inSession() || r.dissolveVote == nil {
 		return
 	}
 	if !r.allOnlineAgreedLocked() {
@@ -1146,7 +1147,7 @@ func (r *Room) handleMemberOffline(now time.Time) {
 		if now.Sub(m.offlineSince) < r.opts.OfflineGrace {
 			continue
 		}
-		if r.status == StatusPlaying {
+		if r.inSession() {
 			if !m.trustee {
 				m.trustee = true
 				changed = true
@@ -1170,9 +1171,6 @@ func (r *Room) handleMemberOffline(now time.Time) {
 	}
 	for _, m := range remove {
 		r.removeMemberLocked(m.userID)
-	}
-	if r.status == StatusBetweenRounds && len(r.members) < minPlayersToStart {
-		r.resetSession()
 	}
 	r.broadcastRoomState()
 }
