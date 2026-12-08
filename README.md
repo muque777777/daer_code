@@ -30,6 +30,7 @@ daer_code/
 ├── docs/
 │   ├── architecture.md     # 多进程结构与部署说明
 │   ├── protocol.md         # 当前 WebSocket 帧协议与里程碑
+│   ├── 腾讯云CLS日志接入方案.md  # CVM 日志采集、仪表盘与告警配置
 │   └── api.md              # 旧 Nakama RPC 接口文档（已废弃，仅作历史参考）
 ├── docker-compose.yml      # 仅 PostgreSQL + Redis
 ├── scripts/                # stack-up.sh / stack-down.sh（含 nginx 边缘层）

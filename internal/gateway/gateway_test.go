@@ -3,6 +3,7 @@ package gateway_test
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -243,6 +244,76 @@ func TestServerPingKeepsIdleConnectionAlive(t *testing.T) {
 	})
 	if echo == nil {
 		t.Fatal("空闲连接被误判超时：服务端 Ping 未起到保活作用")
+	}
+}
+
+// 网关退出前应向在线会话广播 go_away，客户端据此立即改连其他实例。
+func TestServeBroadcastsGoAwayOnShutdown(t *testing.T) {
+	tickets := &fakeTickets{tickets: map[string]cache.Ticket{
+		"t1": {UserID: "user-1", SessionID: "sess-1"},
+	}}
+	manager := room.NewManager(room.Options{
+		TickInterval:   10 * time.Millisecond,
+		DeclareTimeout: time.Second,
+		ClaimTimeout:   time.Second,
+		TurnTimeout:    time.Minute,
+	})
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve port: %v", err)
+	}
+	addr := listener.Addr().String()
+	_ = listener.Close()
+
+	cfg := gateway.Config{
+		Addr:              addr,
+		HeartbeatInterval: 0,
+		PingInterval:      time.Second,
+		PingTimeout:       3 * time.Second,
+		HelloTimeout:      2 * time.Second,
+		ReadTimeout:       5 * time.Second,
+		WriteTimeout:      2 * time.Second,
+		ResumeWindow:      time.Minute,
+		AllowAllOrigins:   true,
+	}
+	server := gateway.NewServer(cfg, tickets, manager, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(ctx) }()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		conn, dialErr := net.DialTimeout("tcp", addr, 100*time.Millisecond)
+		if dialErr == nil {
+			_ = conn.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("gateway 未开始监听: %v", dialErr)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	c := dialWS(t, "ws://"+addr+"/ws", "t1")
+	c.hello(uint32(protocol.Version))
+	cancel()
+
+	control := c.waitControl(func(control *daerapi.Control) bool { return control.GetGoAway() != nil })
+	if control == nil {
+		t.Fatal("关闭时未收到 go_away")
+	}
+	if reason := control.GetGoAway().GetReason(); reason != daerapi.GoAwayReason_GO_AWAY_SHUTDOWN {
+		t.Fatalf("go_away reason = %v, want GO_AWAY_SHUTDOWN", reason)
+	}
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serve: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve 未在关闭后退出")
 	}
 }
 

@@ -26,14 +26,14 @@ var (
 // 道具购买复用预留的 daer_item_orders / daer_user_items。
 var shopSchemaMigration = migration{version: 3, statements: []string{
 	`CREATE TABLE IF NOT EXISTS daer_wallets (
-		user_id TEXT PRIMARY KEY,
+		user_id BIGINT PRIMARY KEY,
 		diamonds BIGINT NOT NULL DEFAULT 0 CHECK (diamonds >= 0),
 		total_recharged BIGINT NOT NULL DEFAULT 0,
 		updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 	)`,
 	`CREATE TABLE IF NOT EXISTS daer_diamond_ledger (
 		ledger_id BIGSERIAL PRIMARY KEY,
-		user_id TEXT NOT NULL,
+		user_id BIGINT NOT NULL,
 		delta BIGINT NOT NULL,
 		balance_after BIGINT NOT NULL,
 		reason TEXT NOT NULL,
@@ -60,7 +60,7 @@ var shopSchemaMigration = migration{version: 3, statements: []string{
 	)`,
 	`CREATE TABLE IF NOT EXISTS daer_payment_orders (
 		out_trade_no TEXT PRIMARY KEY,
-		user_id TEXT NOT NULL,
+		user_id BIGINT NOT NULL,
 		product_id TEXT NOT NULL,
 		product_name TEXT NOT NULL DEFAULT '',
 		diamonds BIGINT NOT NULL,
@@ -80,7 +80,7 @@ var shopSchemaMigration = migration{version: 3, statements: []string{
 	// 道具购买预留表，一期不开放购买接口。
 	`CREATE TABLE IF NOT EXISTS daer_item_orders (
 		order_id TEXT PRIMARY KEY,
-		user_id TEXT NOT NULL,
+		user_id BIGINT NOT NULL,
 		product_id TEXT NOT NULL,
 		diamonds BIGINT NOT NULL,
 		quantity INTEGER NOT NULL DEFAULT 1,
@@ -91,7 +91,7 @@ var shopSchemaMigration = migration{version: 3, statements: []string{
 	`CREATE INDEX IF NOT EXISTS idx_daer_item_orders_user
 		ON daer_item_orders (user_id, created_at DESC)`,
 	`CREATE TABLE IF NOT EXISTS daer_user_items (
-		user_id TEXT NOT NULL,
+		user_id BIGINT NOT NULL,
 		product_id TEXT NOT NULL,
 		quantity INTEGER NOT NULL DEFAULT 0,
 		updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),

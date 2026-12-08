@@ -108,6 +108,11 @@ fi
 echo "==> 构建 build/daer"
 make build
 
+# 启动前按大小轮转历史日志，避免重启覆盖旧日志。
+if [[ -x "$ROOT/scripts/rotate-logs.sh" ]]; then
+  "$ROOT/scripts/rotate-logs.sh" || true
+fi
+
 start_process() {
   local name="$1"
   shift
@@ -116,7 +121,8 @@ start_process() {
     echo "[skip] $name 已在运行 (pid $(cat "$pid_file"))"
     return
   fi
-  nohup "$@" >"$LOG_DIR/$name.log" 2>&1 &
+  # 追加写：重启不丢历史日志，轮转由 rotate-logs.sh 负责。
+  nohup "$@" >>"$LOG_DIR/$name.log" 2>&1 &
   local pid=$!
   echo "$pid" >"$pid_file"
   echo "[start] $name pid=$pid log=$LOG_DIR/$name.log"

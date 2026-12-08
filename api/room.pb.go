@@ -1197,13 +1197,15 @@ func (x *RoomSnapshot) GetProtocolVersion() int32 {
 
 // RoomPlayer 房间内的玩家。
 type RoomPlayer struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	UserId            string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`                                   // 玩家唯一 ID。
-	Username          string                 `protobuf:"bytes,2,opt,name=username,proto3" json:"username,omitempty"`                                             // Nakama 用户名，可能为空。
-	Nickname          string                 `protobuf:"bytes,3,opt,name=nickname,proto3" json:"nickname,omitempty"`                                             // 展示昵称，可能为空；前端展示时应有兜底文案。
-	Ready             bool                   `protobuf:"varint,4,opt,name=ready,proto3" json:"ready,omitempty"`                                                  // 是否已准备；开局/下一局需要所有在线玩家准备。
-	Seat              int32                  `protobuf:"varint,5,opt,name=seat,proto3" json:"seat,omitempty"`                                                    // 座位号，从 0 开始；total_deltas 等数组均按该下标取值。
-	LocationConfirmed bool                   `protobuf:"varint,6,opt,name=location_confirmed,json=locationConfirmed,proto3" json:"location_confirmed,omitempty"` // 是否已完成本房间的位置相近确认；新房间才重新开始。
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	UserId   string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"` // 玩家唯一 ID。
+	Username string                 `protobuf:"bytes,2,opt,name=username,proto3" json:"username,omitempty"`           // Nakama 用户名，可能为空。
+	Nickname string                 `protobuf:"bytes,3,opt,name=nickname,proto3" json:"nickname,omitempty"`           // 展示昵称，可能为空；前端展示时应有兜底文案。
+	Ready    bool                   `protobuf:"varint,4,opt,name=ready,proto3" json:"ready,omitempty"`                // 是否已准备；开局/下一局需要所有在线玩家准备。
+	Seat     *int32                 `protobuf:"varint,5,opt,name=seat,proto3,oneof" json:"seat,omitempty"`            // 座位号，从 0 开始；total_deltas 等数组均按该下标取值。
+	// 使用 optional 保留字段存在性：proto3 普通标量会把 0 视为默认值而不写入线格式，
+	// 导致 0 号座位在只按「是否出现」解析的客户端/JSON 结构中丢失。
+	LocationConfirmed bool `protobuf:"varint,6,opt,name=location_confirmed,json=locationConfirmed,proto3" json:"location_confirmed,omitempty"` // 是否已完成本房间的位置相近确认；新房间才重新开始。
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -1267,8 +1269,8 @@ func (x *RoomPlayer) GetReady() bool {
 }
 
 func (x *RoomPlayer) GetSeat() int32 {
-	if x != nil {
-		return x.Seat
+	if x != nil && x.Seat != nil {
+		return *x.Seat
 	}
 	return 0
 }
@@ -1659,15 +1661,16 @@ const file_api_proto_room_proto_rawDesc = "" +
 	"\bhas_game\x18\x04 \x01(\bR\ahasGame\x12\x1d\n" +
 	"\n" +
 	"has_result\x18\x05 \x01(\bR\thasResult\x12)\n" +
-	"\x10protocol_version\x18\x06 \x01(\x05R\x0fprotocolVersion\"\xb6\x01\n" +
+	"\x10protocol_version\x18\x06 \x01(\x05R\x0fprotocolVersion\"\xc4\x01\n" +
 	"\n" +
 	"RoomPlayer\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x1a\n" +
 	"\busername\x18\x02 \x01(\tR\busername\x12\x1a\n" +
 	"\bnickname\x18\x03 \x01(\tR\bnickname\x12\x14\n" +
-	"\x05ready\x18\x04 \x01(\bR\x05ready\x12\x12\n" +
-	"\x04seat\x18\x05 \x01(\x05R\x04seat\x12-\n" +
-	"\x12location_confirmed\x18\x06 \x01(\bR\x11locationConfirmed\"\xc2\x05\n" +
+	"\x05ready\x18\x04 \x01(\bR\x05ready\x12\x17\n" +
+	"\x04seat\x18\x05 \x01(\x05H\x00R\x04seat\x88\x01\x01\x12-\n" +
+	"\x12location_confirmed\x18\x06 \x01(\bR\x11locationConfirmedB\a\n" +
+	"\x05_seat\"\xc2\x05\n" +
 	"\tRoomState\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x19\n" +
 	"\bowner_id\x18\x02 \x01(\tR\aownerId\x12\x1b\n" +
@@ -1809,6 +1812,7 @@ func file_api_proto_room_proto_init() {
 		return
 	}
 	file_api_proto_game_proto_init()
+	file_api_proto_room_proto_msgTypes[13].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

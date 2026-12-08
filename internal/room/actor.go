@@ -11,6 +11,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	daerapi "github.com/muque777777/daer_code/api"
+	"github.com/muque777777/daer_code/internal/alert"
 	"github.com/muque777777/daer_code/internal/game"
 	"github.com/muque777777/daer_code/internal/protocol"
 	"github.com/muque777777/daer_code/internal/protoconv"
@@ -58,6 +59,8 @@ type Options struct {
 	OnRoomRemoved func(roomID string)
 	// History 负责把每局结算与行牌记录落库；为空时关闭历史写入。
 	History HistoryStore
+	// Alert 用于房间 actor panic 等需要人工介入的事件；nil 时只写日志。
+	Alert *alert.Notifier
 }
 
 func (o *Options) applyDefaults() {
@@ -264,6 +267,8 @@ func (r *Room) exec(fn func()) {
 		if rec := recover(); rec != nil {
 			r.log.Error("room actor panic, closing room",
 				"room_id", r.id, "panic", rec, "stack", string(debug.Stack()))
+			r.opts.Alert.Fire("room_panic", "room actor panic, closing room",
+				"room_id", r.id, "panic", rec)
 			// 按解散流程清理：写入墓碑快照并清掉集群元数据，
 			// 否则进程重启会把这条异常房间从旧快照里恢复出来。
 			r.status = StatusDissolved
@@ -441,6 +446,8 @@ func (r *Room) joinLocked(conn Conn, lat, lng float64) error {
 		}
 		r.broadcastRoomState()
 		r.sendSnapshot(m)
+		r.log.Debug("player reconnected",
+			"user_id", userID, "seat", m.seat, "session_id", conn.SessionID())
 		return nil
 	}
 	if r.status == StatusDissolved {
@@ -458,6 +465,8 @@ func (r *Room) joinLocked(conn Conn, lat, lng float64) error {
 	}
 	m := &member{userID: userID, sessionID: conn.SessionID(), nickname: connNickname(conn), seat: seat, conn: conn, confirmed: true}
 	r.members[userID] = m
+	r.log.Info("player joined",
+		"user_id", userID, "seat", seat, "session_id", conn.SessionID())
 	if r.ownerID == "" {
 		r.ownerID = userID
 	}
@@ -676,6 +685,7 @@ func (r *Room) leaveLocked(userID string) error {
 		return nil
 	}
 	delete(r.members, userID)
+	r.log.Info("player left", "user_id", userID, "seat", m.seat)
 	r.lastActionAt = r.opts.Now()
 	if r.engine != nil && r.status == StatusPlaying {
 		r.engine.Abandon(m.seat)
@@ -913,6 +923,8 @@ func (r *Room) finishRound() {
 	if res != nil {
 		r.nextDeal = res.NextDealerSeat
 	}
+	r.log.Info("round finished",
+		"round", r.round, "round_id", r.roundID, "continued", r.canContinue())
 	if !r.canContinue() {
 		// 本场已打完（或人数不足）：留在原房间回到准备阶段，
 		// 所有人重新准备后直接开始下一场，无需退出大厅重新建房。

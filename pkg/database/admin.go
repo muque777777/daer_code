@@ -54,14 +54,14 @@ func (s *Store) SearchUsersPage(ctx context.Context, keyword string, page, pageS
 
 	var total int
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM daer_users
-		WHERE $1 = '' OR user_id = $1 OR openid = $1 OR device_id = $1
+		WHERE $1 = '' OR user_id::text = $1 OR openid = $1 OR device_id = $1
 			OR nickname ILIKE $2 ESCAPE '\'`, keyword, pattern).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 
 	rows, err := s.db.QueryContext(ctx, `SELECT `+userColumns+`
 		FROM daer_users
-		WHERE $1 = '' OR user_id = $1 OR openid = $1 OR device_id = $1
+		WHERE $1 = '' OR user_id::text = $1 OR openid = $1 OR device_id = $1
 			OR nickname ILIKE $2 ESCAPE '\'
 		ORDER BY last_login_at DESC
 		LIMIT $3 OFFSET $4`, keyword, pattern, pageSize, (page-1)*pageSize)

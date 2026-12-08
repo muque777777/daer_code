@@ -337,7 +337,8 @@ func cardFlags(values map[Card]bool) []CardFlag {
 
 func flagMap(flags []CardFlag) map[Card]bool {
 	if len(flags) == 0 {
-		return nil
+		// 返回空 map 而非 nil，保证恢复后的牌局状态可以直接写入而不会 panic。
+		return make(map[Card]bool)
 	}
 	values := make(map[Card]bool, len(flags))
 	for _, flag := range flags {

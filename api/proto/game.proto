@@ -248,13 +248,13 @@ message GameState {
   //   claiming  等待其他玩家响应（胡/碰/招/吃/过）
   //   finished  本局结束，等待结算/准备
   string phase = 2;
-  int32 current_seat = 3;   // 当前行动玩家；claiming 时结合 last_discard_seat 判断响应关系。
+  optional int32 current_seat = 3; // 当前行动玩家；claiming 时结合 last_discard_seat 判断响应关系。
   int32 dealer_seat = 4;    // 本局庄家座位。
   int32 wall_remain = 5;    // 牌墙剩余张数。
   repeated Card last_discard = 6; // 当前待响应牌：翻牌或打出的牌；没有时为 0 张。
   int32 last_discard_seat = 7;    // 当前待响应牌的来源座位；没有时为 -1。
   repeated GamePlayerState players = 8; // 全部玩家公开状态，按座位排列。
-  int32 self_seat = 9;      // 接收者自己的座位号。
+  optional int32 self_seat = 9; // 接收者自己的座位号。
   repeated Card self_hand = 10; // 接收者自己的手牌（已排序）。
   // 截止时间（Unix 毫秒）：
   //   claiming -> 响应截止时间；默认不设响应超时，此时为 0。

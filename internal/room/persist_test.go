@@ -9,6 +9,7 @@ import (
 	"time"
 
 	daerapi "github.com/muque777777/daer_code/api"
+	"github.com/muque777777/daer_code/internal/game"
 )
 
 type memStore struct {
@@ -159,6 +160,63 @@ func TestRecoveredRoomHandlesClientMsgDedup(t *testing.T) {
 	// 同一条 client_msg_id 重复提交应被去重拒绝，而不是再次执行。
 	if err := recovered.Ready(ctx, conn, true, "msg-1"); !errors.Is(err, ErrDuplicateRequest) {
 		t.Fatalf("duplicate ready: got %v, want ErrDuplicateRequest", err)
+	}
+}
+
+// 恢复出的房间必须初始化所有 map，尤其是 actor 指令路径会直接写入的去重表与 ack 表。
+func TestRestoreRoomInitializesMaps(t *testing.T) {
+	base := roomSnapshot{
+		Version:     snapshotVersion,
+		RoomID:      "room-maps",
+		OwnerID:     "user-1",
+		GameMode:    "classic",
+		Rounds:      1,
+		Status:      StatusWaiting,
+		TotalDeltas: make([]int, defaultMaxPlayers),
+		Members: []memberSnapshot{
+			{UserID: "user-1", Nickname: "a", Seat: 0},
+			{UserID: "user-2", Nickname: "b", Seat: 1},
+			{UserID: "user-3", Nickname: "c", Seat: 2},
+		},
+	}
+	opts := snapshotOptions(newMemStore())
+	opts.applyDefaults()
+	waiting, err := restoreRoom(base, opts)
+	if err != nil {
+		t.Fatalf("restore waiting room: %v", err)
+	}
+	assertRoomMapsInitialized(t, waiting)
+
+	engine := game.NewEngine([]string{"user-1", "user-2", "user-3"}, game.DefaultRuleConfig(), 0, 42)
+	if err := engine.Start(); err != nil {
+		t.Fatalf("start engine: %v", err)
+	}
+	if engine.Phase() == game.PhaseDeclaring {
+		engine.ExpireDeclare(time.Now().Add(time.Hour))
+	}
+	state := engine.ExportState()
+	base.Status = StatusPlaying
+	base.Engine = &state
+	playing, err := restoreRoom(base, opts)
+	if err != nil {
+		t.Fatalf("restore playing room: %v", err)
+	}
+	assertRoomMapsInitialized(t, playing)
+	if playing.engine == nil {
+		t.Fatal("playing room lost engine state")
+	}
+}
+
+func assertRoomMapsInitialized(t *testing.T, room *Room) {
+	t.Helper()
+	if room.members == nil {
+		t.Fatal("members map is nil")
+	}
+	if room.acks == nil {
+		t.Fatal("acks map is nil")
+	}
+	if room.dedup == nil {
+		t.Fatal("dedup map is nil")
 	}
 }
 

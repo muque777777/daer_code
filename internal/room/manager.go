@@ -146,8 +146,11 @@ func (m *Manager) Create(_ context.Context, conn Conn, req *daerapi.CreateRoomRe
 	if err != nil {
 		m.removeRoom(roomID)
 		m.notifyRemoved(roomID)
+		return err
 	}
-	return err
+	m.opts.Log.Info("room created",
+		"room_id", roomID, "owner_id", userID, "game_mode", r.gameMode)
+	return nil
 }
 
 // allocateRoomID 在持有 m.mu 时生成未占用的房号。

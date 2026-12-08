@@ -3,6 +3,8 @@ package room
 import (
 	"sort"
 
+	"google.golang.org/protobuf/proto"
+
 	daerapi "github.com/muque777777/daer_code/api"
 	"github.com/muque777777/daer_code/internal/game"
 	"github.com/muque777777/daer_code/internal/protoconv"
@@ -24,7 +26,7 @@ func (r *Room) roomStateProto() *daerapi.RoomState {
 			// 未上报坐标或未处于冲突中时视为已完成确认。
 			LocationConfirmed: !m.located || !r.locationInvolvedLocked(m.userID) || m.confirmed,
 			Ready:             m.ready,
-			Seat:              int32(m.seat),
+			Seat:              proto.Int32(int32(m.seat)),
 		})
 	}
 
@@ -84,9 +86,9 @@ func (r *Room) gameStartProto() *daerapi.GameStartEvent {
 // gameStateProto 把某个座位的牌局快照转换为下发协议。
 func (r *Room) gameStateProto(snap game.Snapshot) *daerapi.GameState {
 	gs := &daerapi.GameState{
-		RoomId: r.id, Phase: snap.Phase, CurrentSeat: int32(snap.CurrentSeat),
+		RoomId: r.id, Phase: snap.Phase, CurrentSeat: proto.Int32(int32(snap.CurrentSeat)),
 		DealerSeat: int32(snap.DealerSeat), WallRemain: int32(snap.WallRemain),
-		LastDiscardSeat: int32(snap.LastDiscardSeat), SelfSeat: int32(snap.SelfSeat),
+		LastDiscardSeat: int32(snap.LastDiscardSeat), SelfSeat: proto.Int32(int32(snap.SelfSeat)),
 		LastCardIsDraw: snap.LastCardIsDraw, DrawAckRequired: snap.DrawAckRequired,
 		ClaimOptions:      protoconv.ClaimOptionsToProto(snap.ClaimOptions),
 		ResultSeq:         int32(snap.ResultSeq),

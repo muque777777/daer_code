@@ -10,6 +10,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	daerapi "github.com/muque777777/daer_code/api"
+	"github.com/muque777777/daer_code/internal/alert"
 	"github.com/muque777777/daer_code/internal/cluster"
 	"github.com/muque777777/daer_code/internal/protocol"
 	"github.com/muque777777/daer_code/internal/room"
@@ -96,6 +97,17 @@ func (d *sessionDirectory) getConn(connID string) *Session {
 	return d.conns[connID]
 }
 
+// all 返回本节点全部在线会话，供下线广播使用。
+func (d *sessionDirectory) all() []*Session {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	sessions := make([]*Session, 0, len(d.sessions))
+	for _, session := range d.sessions {
+		sessions = append(sessions, session)
+	}
+	return sessions
+}
+
 // snapshot 返回本节点在线会话；roomLookup 用于补充用户当前房间。
 func (d *sessionDirectory) snapshot(router Router) []SessionView {
 	d.mu.RLock()
@@ -158,6 +170,13 @@ type ClusterRouter struct {
 	// roomNodes 是可选房间节点列表，建房按轮询选择；为空时使用本节点。
 	roomNodes []string
 	nextNode  atomic.Uint64
+	// alert 用于转发失败、队列丢弃等需要人工关注的异常；nil 时只写日志。
+	alert *alert.Notifier
+}
+
+// SetAlertNotifier 设置关键异常告警器；未设置时只写日志。
+func (r *ClusterRouter) SetAlertNotifier(notifier *alert.Notifier) {
+	r.alert = notifier
 }
 
 func NewClusterRouter(local *room.Manager, node *cluster.Node, log *slog.Logger) *ClusterRouter {
@@ -439,6 +458,11 @@ func (r *ClusterRouter) Disconnect(conn room.Conn) {
 // Execute 在房间属主节点上执行远程指令；实现 cluster.Executor。
 // 建房成功时返回新房号，供网关记录用户与房间的绑定。
 func (r *ClusterRouter) Execute(ctx context.Context, cmd cluster.Command) (string, error) {
+	if r.log != nil {
+		r.log.Debug("room command",
+			"op", cmd.Op, "room_id", cmd.RoomID, "user_id", cmd.UserID,
+			"session_id", cmd.SessionID, "req_id", cmd.Seq)
+	}
 	if r.local == nil {
 		return "", &cluster.CodedError{
 			ErrorCode: int32(daerapi.ErrorCode_ERROR_CODE_INTERNAL),
@@ -609,6 +633,8 @@ func (r *ClusterRouter) enqueueFrame(target string, frame cluster.Frame) {
 	case <-time.After(remoteLookupTimeout):
 		r.log.Warn("outbound queue congested, dropping frame",
 			"target", target, "session_id", frame.SessionID, "seq", frame.Seq)
+		r.alert.Fire("queue_drop", "outbound queue congested, dropping frame",
+			"target", target, "session_id", frame.SessionID, "seq", frame.Seq)
 	}
 }
 
@@ -618,19 +644,25 @@ func (r *ClusterRouter) outboxLoop() {
 		if err := r.node.PublishFrame(ctx, item.target, item.frame); err != nil {
 			r.log.Warn("publish frame failed",
 				"target", item.target, "session_id", item.frame.SessionID, "error", err)
+			r.alert.Fire("forward_failed", "publish frame failed",
+				"target", item.target, "session_id", item.frame.SessionID, "error", err)
 		}
 		cancel()
 	}
 }
 
 func (r *ClusterRouter) command(op string, conn room.Conn, roomID string) cluster.Command {
-	return cluster.Command{
+	cmd := cluster.Command{
 		Op:        op,
 		UserID:    conn.UserID(),
 		SessionID: conn.SessionID(),
 		Nickname:  nicknameOf(conn),
 		RoomID:    roomID,
 	}
+	if c, ok := conn.(interface{ ReqID() uint32 }); ok {
+		cmd.Seq = c.ReqID()
+	}
+	return cmd
 }
 
 // nicknamer 由携带展示昵称的连接实现，如 gateway.Session。

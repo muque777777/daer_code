@@ -1,6 +1,9 @@
 package meta
 
 import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -56,7 +59,7 @@ func NewServer(svc *Service, log *slog.Logger) *Server {
 	mux.HandleFunc("POST /api/v1/auth/refresh", s.handleRefresh)
 	mux.HandleFunc("POST /api/v1/ws-ticket", s.handleWSTicket)
 
-	s.handler = s.recover(s.accessLog(mux))
+	s.handler = s.withRequestID(s.recover(s.accessLog(mux)))
 	return s
 }
 
@@ -89,9 +92,13 @@ func (s *Server) handleWechatLogin(w http.ResponseWriter, r *http.Request) {
 		Device:    req.Device,
 	})
 	if err != nil {
+		s.log.Warn("wechat login failed",
+			"req_id", requestIDFrom(r.Context()), "ip", clientIP(r), "error", err)
 		writeAppError(w, err)
 		return
 	}
+	s.log.Info("wechat login",
+		"req_id", requestIDFrom(r.Context()), "user_id", result.UserID, "session_id", result.SessionID)
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -113,9 +120,13 @@ func (s *Server) handleDeviceLogin(w http.ResponseWriter, r *http.Request) {
 
 	result, err := s.svc.DeviceLogin(r.Context(), req.DeviceID)
 	if err != nil {
+		s.log.Warn("device login failed",
+			"req_id", requestIDFrom(r.Context()), "ip", clientIP(r), "error", err)
 		writeAppError(w, err)
 		return
 	}
+	s.log.Info("device login",
+		"req_id", requestIDFrom(r.Context()), "user_id", result.UserID, "session_id", result.SessionID)
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -178,7 +189,7 @@ func (s *Server) recover(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if rec := recover(); rec != nil {
-				s.log.Error("panic in meta handler", "path", r.URL.Path, "panic", rec)
+				s.log.Error("panic in meta handler", "req_id", requestIDFrom(r.Context()), "path", r.URL.Path, "panic", rec)
 				writeAppError(w, apperr.New(apperr.CodeInternal, "internal error"))
 			}
 		}()
@@ -192,6 +203,7 @@ func (s *Server) accessLog(next http.Handler) http.Handler {
 		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(recorder, r)
 		s.log.Info("http request",
+			"req_id", requestIDFrom(r.Context()),
 			"method", r.Method,
 			"path", r.URL.Path,
 			"status", recorder.status,
@@ -200,6 +212,34 @@ func (s *Server) accessLog(next http.Handler) http.Handler {
 			"duration_ms", time.Since(start).Milliseconds(),
 		)
 	})
+}
+
+// requestIDKey 是请求 ID 在 context 中的键。
+type requestIDKey struct{}
+
+// withRequestID 读取或生成 X-Request-ID，回写响应头并放入 context，供日志串联。
+func (s *Server) withRequestID(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimSpace(r.Header.Get("X-Request-ID"))
+		if id == "" {
+			id = newRequestID()
+		}
+		w.Header().Set("X-Request-ID", id)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestIDKey{}, id)))
+	})
+}
+
+func requestIDFrom(ctx context.Context) string {
+	id, _ := ctx.Value(requestIDKey{}).(string)
+	return id
+}
+
+func newRequestID() string {
+	var buf [8]byte
+	if _, err := rand.Read(buf[:]); err == nil {
+		return hex.EncodeToString(buf[:])
+	}
+	return strconv.FormatInt(time.Now().UnixNano(), 36)
 }
 
 type statusRecorder struct {

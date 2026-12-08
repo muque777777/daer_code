@@ -3,6 +3,7 @@ package meta
 import (
 	"context"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/muque777777/daer_code/pkg/cache"
@@ -12,26 +13,32 @@ import (
 type fakeUsers struct {
 	openIDs map[string]database.User
 	devices map[string]database.User
+	nextID  int64
 }
 
 func newFakeUsers() *fakeUsers {
 	return &fakeUsers{openIDs: map[string]database.User{}, devices: map[string]database.User{}}
 }
 
-func (f *fakeUsers) UpsertUserByOpenID(_ context.Context, userID, openID, unionID, nickname, avatarURL string) (database.User, bool, error) {
+func (f *fakeUsers) newUserID() string {
+	f.nextID++
+	return strconv.FormatInt(10000000+f.nextID, 10)
+}
+
+func (f *fakeUsers) UpsertUserByOpenID(_ context.Context, openID, unionID, nickname, avatarURL string) (database.User, bool, error) {
 	if user, ok := f.openIDs[openID]; ok {
 		return user, false, nil
 	}
-	user := database.User{UserID: userID, OpenID: openID, UnionID: unionID, Nickname: nickname, AvatarURL: avatarURL}
+	user := database.User{UserID: f.newUserID(), OpenID: openID, UnionID: unionID, Nickname: nickname, AvatarURL: avatarURL}
 	f.openIDs[openID] = user
 	return user, true, nil
 }
 
-func (f *fakeUsers) UpsertUserByDevice(_ context.Context, userID, deviceID string) (database.User, bool, error) {
+func (f *fakeUsers) UpsertUserByDevice(_ context.Context, deviceID string) (database.User, bool, error) {
 	if user, ok := f.devices[deviceID]; ok {
 		return user, false, nil
 	}
-	user := database.User{UserID: userID, DeviceID: deviceID}
+	user := database.User{UserID: f.newUserID(), DeviceID: deviceID}
 	f.devices[deviceID] = user
 	return user, true, nil
 }

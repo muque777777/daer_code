@@ -44,11 +44,12 @@ func TestRoundActionsBlobPersistence(t *testing.T) {
 		{Seq: 2, Type: "discard", Seat: 0, SourceSeat: 0, CardsJSON: `[{"suit":2,"rank":7}]`, Detail: "出牌"},
 		{Seq: 3, Type: "peng", Seat: 1, SourceSeat: 0, CardsJSON: `[{"suit":1,"rank":9}]`, Detail: "碰"},
 	}
+	const testUserID = "10000001"
 	rec := RoundRecord{
 		RoundID: roundID, RoomID: "room-test", GameMode: "classic", RoundNo: 1, RoundsTotal: 1,
 		DealerSeat: 0, WinnerSeat: 0, StartedAt: time.Now().Add(-time.Minute), FinishedAt: time.Now(),
 	}
-	if err = store.SaveRound(ctx, rec, []RoundPlayer{{Seat: 0, UserID: "u1", Nickname: "甲", Delta: 10, MatchTotal: 10}}, actions); err != nil {
+	if err = store.SaveRound(ctx, rec, []RoundPlayer{{Seat: 0, UserID: testUserID, Nickname: "甲", Delta: 10, MatchTotal: 10}}, actions); err != nil {
 		t.Fatalf("save round: %v", err)
 	}
 
@@ -62,7 +63,7 @@ func TestRoundActionsBlobPersistence(t *testing.T) {
 		t.Fatalf("blob 写入异常: len=%d codec=%q count=%d", blobLen, codec, actionCount)
 	}
 
-	detail, err := store.GetRound(ctx, roundID, "u1")
+	detail, err := store.GetRound(ctx, roundID, testUserID)
 	if err != nil {
 		t.Fatalf("get round: %v", err)
 	}

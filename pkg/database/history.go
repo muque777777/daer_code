@@ -44,7 +44,7 @@ var migrations = []migration{
 		`CREATE TABLE IF NOT EXISTS daer_round_players (
 			round_id TEXT NOT NULL REFERENCES daer_rounds(round_id) ON DELETE CASCADE,
 			seat INTEGER NOT NULL,
-			user_id TEXT NOT NULL,
+			user_id BIGINT NOT NULL,
 			nickname TEXT NOT NULL DEFAULT '',
 			delta INTEGER NOT NULL DEFAULT 0,
 			match_total INTEGER NOT NULL DEFAULT 0,
@@ -66,14 +66,14 @@ var migrations = []migration{
 			competition_id TEXT PRIMARY KEY,
 			name TEXT NOT NULL,
 			note TEXT NOT NULL DEFAULT '',
-			owner_id TEXT NOT NULL,
+			owner_id BIGINT NOT NULL,
 			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 			ended_at TIMESTAMPTZ
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_daer_competitions_owner ON daer_competitions (owner_id)`,
 		`CREATE TABLE IF NOT EXISTS daer_competition_members (
 			competition_id TEXT NOT NULL,
-			user_id TEXT NOT NULL,
+			user_id BIGINT NOT NULL,
 			nickname TEXT NOT NULL DEFAULT '',
 			status TEXT NOT NULL,
 			applied_at TIMESTAMPTZ NOT NULL DEFAULT now(),

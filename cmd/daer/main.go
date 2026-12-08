@@ -27,8 +27,10 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/muque777777/daer_code/internal/admin"
+	"github.com/muque777777/daer_code/internal/alert"
 	"github.com/muque777777/daer_code/internal/cluster"
 	"github.com/muque777777/daer_code/internal/gateway"
+	"github.com/muque777777/daer_code/internal/logging"
 	"github.com/muque777777/daer_code/internal/meta"
 	"github.com/muque777777/daer_code/internal/metrics"
 	"github.com/muque777777/daer_code/internal/room"
@@ -42,8 +44,7 @@ func main() {
 	mode := flag.String("mode", "all", "进程角色：meta | gateway | room | admin | all")
 	flag.Parse()
 
-	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	slog.SetDefault(log)
+	log := logging.New(*mode)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -144,7 +145,9 @@ func runAll(ctx context.Context, log *slog.Logger) error {
 	}
 	defer snapshots.Close()
 
-	handler, err := newMetaHandler(cfg, db, tickets, log)
+	metaLog := logging.New("meta")
+	gatewayLog := logging.New("gateway")
+	handler, err := newMetaHandler(cfg, db, tickets, metaLog)
 	if err != nil {
 		return err
 	}
@@ -153,8 +156,8 @@ func runAll(ctx context.Context, log *slog.Logger) error {
 	defer cancel()
 
 	errCh := make(chan error, 2)
-	go func() { errCh <- serveHTTP(runCtx, log, cfg.HTTPAddr, handler) }()
-	go func() { errCh <- runGateway(runCtx, log, tickets, snapshots, history, db, true) }()
+	go func() { errCh <- serveHTTP(runCtx, metaLog, cfg.HTTPAddr, handler) }()
+	go func() { errCh <- runGateway(runCtx, gatewayLog, tickets, snapshots, history, db, true) }()
 
 	received := 0
 	var firstErr error
@@ -179,6 +182,7 @@ func runAll(ctx context.Context, log *slog.Logger) error {
 // tickets / snapshots / history 为 nil 时按环境变量自行连接 Redis 与 Postgres。
 func runGateway(ctx context.Context, log *slog.Logger, tickets *cache.TicketStore, snapshots *cache.RoomSnapshotStore,
 	history room.HistoryStore, db *sql.DB, forceLocalRooms bool) error {
+	alerts := alert.New(log, "gateway", os.Getenv("DAER_ALERT_WEBHOOK"))
 	redisCfg := loadRedisConfig()
 	if tickets == nil {
 		var err error
@@ -232,11 +236,12 @@ func runGateway(ctx context.Context, log *slog.Logger, tickets *cache.TicketStor
 	})
 	var manager *room.Manager
 	if localRooms {
-		manager = newRoomManager(log, node, backend, snapshots, history)
+		manager = newRoomManager(log, node, backend, snapshots, history, alerts)
 	} else {
 		log.Info("gateway runs in routing-only mode")
 	}
 	router := gateway.NewClusterRouter(manager, node, log)
+	router.SetAlertNotifier(alerts)
 	router.SetRoomNodes(roomNodesFromEnv())
 	router.SetCompetitionChecker(store.IsCompetitionMember)
 	server := gateway.NewServer(gateway.LoadConfig(), tickets, router, log)
@@ -355,7 +360,7 @@ func runRoom(ctx context.Context, log *slog.Logger) error {
 		Transport: backend,
 		Log:       log,
 	})
-	manager := newRoomManager(log, node, backend, snapshots, store)
+	manager := newRoomManager(log, node, backend, snapshots, store, alert.New(log, "room", os.Getenv("DAER_ALERT_WEBHOOK")))
 	node.SetStatsProvider(func() *cluster.NodeStats {
 		return &cluster.NodeStats{Snapshot: metrics.Snapshot{
 			Time:       time.Now(),
@@ -376,7 +381,7 @@ func runRoom(ctx context.Context, log *slog.Logger) error {
 	if err := manager.Recover(ctx); err != nil {
 		return fmt.Errorf("recover rooms: %w", err)
 	}
-	log.Info("room node listening for cluster commands", "node_id", nodeID)
+	log.Info("room node listening for cluster commands")
 
 	if adminAddr := os.Getenv("DAER_ADMIN_ADDR"); adminAddr != "" {
 		adminServer, err := admin.New(admin.Config{
@@ -462,9 +467,10 @@ func adminSessionView(server *gateway.Server) func() []admin.SessionView {
 
 // newRoomManager 构造绑定到指定集群节点的房间管理器。
 func newRoomManager(log *slog.Logger, node *cluster.Node, backend *cluster.RedisBackend,
-	snapshots *cache.RoomSnapshotStore, history room.HistoryStore) *room.Manager {
+	snapshots *cache.RoomSnapshotStore, history room.HistoryStore, alerts *alert.Notifier) *room.Manager {
 	return room.NewManager(room.Options{
 		Log:            log,
+		Alert:          alerts,
 		Snapshots:      snapshots,
 		OfflineTimeout: durationEnv("DAER_ROOM_OFFLINE_TIMEOUT", 5*time.Minute),
 		ClaimRoom: func(claimCtx context.Context, roomID string) (bool, error) {

@@ -129,9 +129,30 @@ func (s *Server) Serve(ctx context.Context) error {
 		return err
 	}
 
+	// 退出前通知本节点会话改连其他网关，避免客户端等待 TCP 超时；
+	// 短暂等待用于把 go_away 帧刷出，随后进程退出会关闭剩余连接。
+	s.broadcastGoAway()
+	time.Sleep(500 * time.Millisecond)
+
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return server.Shutdown(shutdownCtx)
+}
+
+// broadcastGoAway 向本节点全部在线会话发送 go_away，提示客户端尽快重连其他实例。
+func (s *Server) broadcastGoAway() {
+	sessions := s.dir.all()
+	if len(sessions) == 0 {
+		return
+	}
+	s.log.Info("broadcast go_away before shutdown", "sessions", len(sessions))
+	control := &daerapi.Control{Body: &daerapi.Control_GoAway{GoAway: &daerapi.GoAway{
+		Reason:       daerapi.GoAwayReason_GO_AWAY_SHUTDOWN,
+		RetryAfterMs: 300,
+	}}}
+	for _, sess := range sessions {
+		sess.sendControl(control)
+	}
 }
 
 // ticketFromRequest 优先从 Sec-WebSocket-Protocol 子协议头取票据；
@@ -182,7 +203,13 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(protocol.MaxFrameSize + 1024)
 
 	sess := newSession(conn, ticket, s.cfg, s.router, s.dir, s.leases, s.log, s.metrics)
+	started := time.Now()
+	s.log.Info("websocket session opened",
+		"user_id", ticket.UserID, "session_id", ticket.SessionID, "conn_id", sess.connID)
 	sess.serve(r.Context())
+	s.log.Info("websocket session closed",
+		"user_id", ticket.UserID, "session_id", ticket.SessionID, "conn_id", sess.connID,
+		"duration_ms", time.Since(started).Milliseconds())
 }
 
 // handleKick 处理其他节点发来的踢人通知；优先按连接级 ID 定位，只关闭属于同一用户的连接。

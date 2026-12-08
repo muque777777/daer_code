@@ -38,6 +38,12 @@ services:
       timeout: 3s
       retries: 10
       start_period: 15s
+    # 限制容器日志占用，避免 json-file 无限增长打满磁盘。
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
     networks:
       - daer
 
@@ -62,6 +68,11 @@ services:
       timeout: 3s
       retries: 10
       start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
     networks:
       - daer
 

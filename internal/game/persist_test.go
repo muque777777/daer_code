@@ -52,6 +52,39 @@ func TestPersistStateRoundTrip(t *testing.T) {
 // snapshotsEqual 比较两个快照，忽略 time.Time 的单调时钟读数。
 // 原始引擎的截止时间来自 time.Now()（带 monotonic），恢复后由快照纳秒重建（无
 // monotonic），两者 reflect.DeepEqual 不相等，但同一时刻的语义一致。
+// 恢复后的引擎必须显式初始化所有可写 map，避免旧快照缺字段时写入 nil map 导致 panic。
+func TestRestoreEngineInitializesMaps(t *testing.T) {
+	engine := NewEngine([]string{"a", "b", "c"}, DefaultRuleConfig(), 0, 11)
+	if err := engine.Start(); err != nil {
+		t.Fatalf("start engine: %v", err)
+	}
+	if engine.Phase() == PhaseDeclaring {
+		engine.ExpireDeclare(time.Now().Add(time.Hour))
+	}
+
+	restored, err := RestoreEngine(engine.ExportState())
+	if err != nil {
+		t.Fatalf("restore engine: %v", err)
+	}
+	for seat, player := range restored.players {
+		if player.PassedChi == nil {
+			t.Fatalf("seat %d PassedChi map is nil", seat)
+		}
+		if player.dealtQuads == nil {
+			t.Fatalf("seat %d dealtQuads map is nil", seat)
+		}
+	}
+	if restored.claim.pending == nil || restored.claim.claims == nil || restored.claim.responded == nil {
+		t.Fatalf("claim maps are nil after restore: %+v", restored.claim)
+	}
+
+	card := Card{Suit: SuitLower, Rank: 1}
+	restored.players[0].markPassedChi([]Card{card})
+	if !restored.players[0].passedChi(card) {
+		t.Fatal("passed chi not recorded after restore")
+	}
+}
+
 func snapshotsEqual(a, b Snapshot) bool {
 	a.ClaimExpiry = a.ClaimExpiry.Round(0)
 	b.ClaimExpiry = b.ClaimExpiry.Round(0)

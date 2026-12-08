@@ -196,7 +196,9 @@ message RoomPlayer {
   string username = 2; // Nakama 用户名，可能为空。
   string nickname = 3; // 展示昵称，可能为空；前端展示时应有兜底文案。
   bool ready = 4;      // 是否已准备；开局/下一局需要所有在线玩家准备。
-  int32 seat = 5;      // 座位号，从 0 开始；total_deltas 等数组均按该下标取值。
+  optional int32 seat = 5; // 座位号，从 0 开始；total_deltas 等数组均按该下标取值。
+  // 使用 optional 保留字段存在性：proto3 普通标量会把 0 视为默认值而不写入线格式，
+  // 导致 0 号座位在只按「是否出现」解析的客户端/JSON 结构中丢失。
   bool location_confirmed = 6; // 是否已完成本房间的位置相近确认；新房间才重新开始。
 }
 

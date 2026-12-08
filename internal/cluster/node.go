@@ -89,7 +89,7 @@ func NewNode(opts Options) *Node {
 		},
 		registry:       opts.Registry,
 		transport:      opts.Transport,
-		log:            opts.Log.With("node_id", opts.ID),
+		log:            opts.Log,
 		heartbeatEvery: opts.HeartbeatInterval,
 		requestTimeout: opts.RequestTimeout,
 		pending:        make(map[string]chan envelope),

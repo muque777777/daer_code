@@ -70,6 +70,8 @@ type Session struct {
 	leaseOK bool
 	counted atomic.Bool
 	closed  atomic.Bool
+	// currentSeq 记录当前处理的上行帧序号，作为跨节点指令的 req_id 贯穿日志。
+	currentSeq atomic.Uint32
 
 	closeOnce sync.Once
 }
@@ -119,6 +121,9 @@ func (s *Session) LastSeenAt() time.Time { return time.Unix(0, s.lastSeen.Load()
 
 // Nickname 返回票据携带的昵称，房间成员展示使用。
 func (s *Session) Nickname() string { return s.nickname }
+
+// ReqID 返回最近一条上行帧的序号，用于把客户端请求 ID 带入跨节点日志。
+func (s *Session) ReqID() uint32 { return s.currentSeq.Load() }
 
 func (s *Session) serve(parent context.Context) {
 	s.ctx, s.cancel = context.WithCancel(parent)
@@ -198,7 +203,7 @@ func (s *Session) replaceSession(prev cache.SessionLease) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	if err := s.leases.PublishKick(ctx, prev.NodeID, notice); err != nil {
-		s.log.Warn("publish session kick failed", "node_id", prev.NodeID, "error", err)
+		s.log.Warn("publish session kick failed", "peer_node_id", prev.NodeID, "error", err)
 	}
 }
 
@@ -340,8 +345,11 @@ func (s *Session) readLoop(pending []byte) {
 				}
 				continue
 			}
+			// 记录当前帧序号，dispatch 内部转发到远端节点时作为 req_id。
+			s.currentSeq.Store(frame.Seq)
 			if err := s.dispatch(frame); err != nil {
-				s.log.Warn("malformed message", "kind", frame.Kind, "error", err)
+				s.log.Warn("malformed message",
+					"req_id", frame.Seq, "kind", frame.Kind, "error", err)
 				s.sendWireError(daerapi.ErrorCode_ERROR_CODE_MALFORMED_FRAME, "malformed message", frame.Seq)
 				return
 			}

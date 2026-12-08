@@ -15,8 +15,8 @@ import (
 
 // UserRepo 是 Meta 需要的用户读写能力，由 pkg/database.Store 实现。
 type UserRepo interface {
-	UpsertUserByOpenID(ctx context.Context, userID, openID, unionID, nickname, avatarURL string) (database.User, bool, error)
-	UpsertUserByDevice(ctx context.Context, userID, deviceID string) (database.User, bool, error)
+	UpsertUserByOpenID(ctx context.Context, openID, unionID, nickname, avatarURL string) (database.User, bool, error)
+	UpsertUserByDevice(ctx context.Context, deviceID string) (database.User, bool, error)
 }
 
 // RefreshRepo 是刷新令牌的持久化能力。
@@ -150,12 +150,8 @@ func (s *Service) WechatLogin(ctx context.Context, req WechatLoginRequest) (*Log
 		}
 	}
 
-	userID, err := newUUID()
-	if err != nil {
-		return nil, apperr.Errorf(apperr.CodeInternal, "generate user id: %v", err)
-	}
 	user, created, err := s.deps.Users.UpsertUserByOpenID(ctx,
-		userID, openID, unionID, sanitizeNickname(req.Nickname), sanitizeAvatar(req.AvatarURL))
+		openID, unionID, sanitizeNickname(req.Nickname), sanitizeAvatar(req.AvatarURL))
 	if err != nil {
 		return nil, apperr.Errorf(apperr.CodeInternal, "upsert user: %v", err)
 	}
@@ -173,11 +169,7 @@ func (s *Service) DeviceLogin(ctx context.Context, deviceID string) (*LoginResul
 		return nil, apperr.New(apperr.CodeInvalidArgument, "device_id must be 8-128 chars of [A-Za-z0-9_-]")
 	}
 
-	userID, err := newUUID()
-	if err != nil {
-		return nil, apperr.Errorf(apperr.CodeInternal, "generate user id: %v", err)
-	}
-	user, created, err := s.deps.Users.UpsertUserByDevice(ctx, userID, deviceID)
+	user, created, err := s.deps.Users.UpsertUserByDevice(ctx, deviceID)
 	if err != nil {
 		return nil, apperr.Errorf(apperr.CodeInternal, "upsert user: %v", err)
 	}

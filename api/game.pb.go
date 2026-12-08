@@ -1441,13 +1441,13 @@ type GameState struct {
 	//	claiming  等待其他玩家响应（胡/碰/招/吃/过）
 	//	finished  本局结束，等待结算/准备
 	Phase           string             `protobuf:"bytes,2,opt,name=phase,proto3" json:"phase,omitempty"`
-	CurrentSeat     int32              `protobuf:"varint,3,opt,name=current_seat,json=currentSeat,proto3" json:"current_seat,omitempty"`               // 当前行动玩家；claiming 时结合 last_discard_seat 判断响应关系。
+	CurrentSeat     *int32             `protobuf:"varint,3,opt,name=current_seat,json=currentSeat,proto3,oneof" json:"current_seat,omitempty"`         // 当前行动玩家；claiming 时结合 last_discard_seat 判断响应关系。
 	DealerSeat      int32              `protobuf:"varint,4,opt,name=dealer_seat,json=dealerSeat,proto3" json:"dealer_seat,omitempty"`                  // 本局庄家座位。
 	WallRemain      int32              `protobuf:"varint,5,opt,name=wall_remain,json=wallRemain,proto3" json:"wall_remain,omitempty"`                  // 牌墙剩余张数。
 	LastDiscard     []*Card            `protobuf:"bytes,6,rep,name=last_discard,json=lastDiscard,proto3" json:"last_discard,omitempty"`                // 当前待响应牌：翻牌或打出的牌；没有时为 0 张。
 	LastDiscardSeat int32              `protobuf:"varint,7,opt,name=last_discard_seat,json=lastDiscardSeat,proto3" json:"last_discard_seat,omitempty"` // 当前待响应牌的来源座位；没有时为 -1。
 	Players         []*GamePlayerState `protobuf:"bytes,8,rep,name=players,proto3" json:"players,omitempty"`                                           // 全部玩家公开状态，按座位排列。
-	SelfSeat        int32              `protobuf:"varint,9,opt,name=self_seat,json=selfSeat,proto3" json:"self_seat,omitempty"`                        // 接收者自己的座位号。
+	SelfSeat        *int32             `protobuf:"varint,9,opt,name=self_seat,json=selfSeat,proto3,oneof" json:"self_seat,omitempty"`                  // 接收者自己的座位号。
 	SelfHand        []*Card            `protobuf:"bytes,10,rep,name=self_hand,json=selfHand,proto3" json:"self_hand,omitempty"`                        // 接收者自己的手牌（已排序）。
 	// 截止时间（Unix 毫秒）：
 	//
@@ -1526,8 +1526,8 @@ func (x *GameState) GetPhase() string {
 }
 
 func (x *GameState) GetCurrentSeat() int32 {
-	if x != nil {
-		return x.CurrentSeat
+	if x != nil && x.CurrentSeat != nil {
+		return *x.CurrentSeat
 	}
 	return 0
 }
@@ -1568,8 +1568,8 @@ func (x *GameState) GetPlayers() []*GamePlayerState {
 }
 
 func (x *GameState) GetSelfSeat() int32 {
-	if x != nil {
-		return x.SelfSeat
+	if x != nil && x.SelfSeat != nil {
+		return *x.SelfSeat
 	}
 	return 0
 }
@@ -2031,19 +2031,19 @@ const file_api_proto_game_proto_rawDesc = "" +
 	"\x05cards\x18\x03 \x03(\v2\x0e.daer.api.CardR\x05cards\x123\n" +
 	"\rcompare_cards\x18\x04 \x03(\v2\x0e.daer.api.CardR\fcompareCards\x12\x16\n" +
 	"\x06reason\x18\x05 \x01(\tR\x06reason\x12\x14\n" +
-	"\x05score\x18\x06 \x01(\x05R\x05score\"\xdf\b\n" +
+	"\x05score\x18\x06 \x01(\x05R\x05score\"\x88\t\n" +
 	"\tGameState\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x14\n" +
-	"\x05phase\x18\x02 \x01(\tR\x05phase\x12!\n" +
-	"\fcurrent_seat\x18\x03 \x01(\x05R\vcurrentSeat\x12\x1f\n" +
+	"\x05phase\x18\x02 \x01(\tR\x05phase\x12&\n" +
+	"\fcurrent_seat\x18\x03 \x01(\x05H\x00R\vcurrentSeat\x88\x01\x01\x12\x1f\n" +
 	"\vdealer_seat\x18\x04 \x01(\x05R\n" +
 	"dealerSeat\x12\x1f\n" +
 	"\vwall_remain\x18\x05 \x01(\x05R\n" +
 	"wallRemain\x121\n" +
 	"\flast_discard\x18\x06 \x03(\v2\x0e.daer.api.CardR\vlastDiscard\x12*\n" +
 	"\x11last_discard_seat\x18\a \x01(\x05R\x0flastDiscardSeat\x123\n" +
-	"\aplayers\x18\b \x03(\v2\x19.daer.api.GamePlayerStateR\aplayers\x12\x1b\n" +
-	"\tself_seat\x18\t \x01(\x05R\bselfSeat\x12+\n" +
+	"\aplayers\x18\b \x03(\v2\x19.daer.api.GamePlayerStateR\aplayers\x12 \n" +
+	"\tself_seat\x18\t \x01(\x05H\x01R\bselfSeat\x88\x01\x01\x12+\n" +
 	"\tself_hand\x18\n" +
 	" \x03(\v2\x0e.daer.api.CardR\bselfHand\x12*\n" +
 	"\x11claim_deadline_ms\x18\v \x01(\x03R\x0fclaimDeadlineMs\x12)\n" +
@@ -2062,7 +2062,10 @@ const file_api_proto_game_proto_rawDesc = "" +
 	"\x10protocol_version\x18\x16 \x01(\x05R\x0fprotocolVersion\x12)\n" +
 	"\x05table\x18\x17 \x01(\v2\x13.daer.api.GameTableR\x05table\x12/\n" +
 	"\x14self_can_declare_bao\x18\x18 \x01(\bR\x11selfCanDeclareBao\x12.\n" +
-	"\x13declare_deadline_ms\x18\x19 \x01(\x03R\x11declareDeadlineMs\"\xbc\x06\n" +
+	"\x13declare_deadline_ms\x18\x19 \x01(\x03R\x11declareDeadlineMsB\x0f\n" +
+	"\r_current_seatB\f\n" +
+	"\n" +
+	"_self_seat\"\xbc\x06\n" +
 	"\n" +
 	"GameResult\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x16\n" +
@@ -2216,6 +2219,7 @@ func file_api_proto_game_proto_init() {
 	if File_api_proto_game_proto != nil {
 		return
 	}
+	file_api_proto_game_proto_msgTypes[20].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
