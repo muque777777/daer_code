@@ -49,9 +49,10 @@ type Session struct {
 	sessionID string
 	// connID 标识具体一条连接；同一 access token 重连时 sessionID 不变，但 connID 每次不同。
 	connID string
-	// nickMu 保护 nickname：资料变更通知会在连接存活期间改写展示昵称。
+	// nickMu 保护 nickname/avatar：资料变更通知会在连接存活期间改写展示资料。
 	nickMu   sync.RWMutex
 	nickname string
+	avatar   string
 	cfg      Config
 	router   Router
 	dir      *sessionDirectory
@@ -101,6 +102,7 @@ func newSession(conn *websocket.Conn, ticket cache.Ticket, cfg Config, router Ro
 		sessionID:   ticket.SessionID,
 		connID:      newConnID(ticket.SessionID),
 		nickname:    ticket.Nickname,
+		avatar:      ticket.AvatarURL,
 		cfg:         cfg,
 		router:      router,
 		dir:         dir,
@@ -129,6 +131,13 @@ func (s *Session) Nickname() string {
 	s.nickMu.RLock()
 	defer s.nickMu.RUnlock()
 	return s.nickname
+}
+
+// Avatar 返回当前连接的展示头像 URL，可能为空。
+func (s *Session) Avatar() string {
+	s.nickMu.RLock()
+	defer s.nickMu.RUnlock()
+	return s.avatar
 }
 
 // setNickname 在资料变更后刷新展示昵称，后续 Join 指令携带新值。

@@ -32,6 +32,8 @@ type Command struct {
 	SessionID string
 	// Nickname 是票据携带的展示昵称；房间属主节点据此渲染成员，避免再查库。
 	Nickname string
+	// AvatarURL 是票据携带的展示头像 URL，房间属主节点据此渲染成员。
+	AvatarURL string
 	// ClientMsgID 是客户端幂等键，房间层按房间去重。
 	ClientMsgID string
 	RoomID      string

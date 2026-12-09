@@ -24,6 +24,14 @@ func connNickname(conn Conn) string {
 	return ""
 }
 
+// connAvatar 读取连接携带的头像 URL；未实现该方法的连接返回空串。
+func connAvatar(conn Conn) string {
+	if a, ok := conn.(interface{ Avatar() string }); ok {
+		return a.Avatar()
+	}
+	return ""
+}
+
 // newRoundID 生成一局唯一的 ID，用于历史落库与结算关联。
 func newRoundID() string {
 	var buf [12]byte

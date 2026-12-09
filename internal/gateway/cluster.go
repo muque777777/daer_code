@@ -524,7 +524,7 @@ func (r *ClusterRouter) Execute(ctx context.Context, cmd cluster.Command) (strin
 			Message:   "node has no local room manager",
 		}
 	}
-	conn := &remoteConn{router: r, node: r.node, userID: cmd.UserID, sessionID: cmd.SessionID, nickname: cmd.Nickname, nodeID: cmd.From}
+	conn := &remoteConn{router: r, node: r.node, userID: cmd.UserID, sessionID: cmd.SessionID, nickname: cmd.Nickname, avatar: cmd.AvatarURL, nodeID: cmd.From}
 	var (
 		roomID string
 		err    error
@@ -606,7 +606,7 @@ func (r *ClusterRouter) dispatch(ctx context.Context, userID string, cmd cluster
 
 // localCommand 在本地房间执行无 Conn 契约变化的指令；Ack 不返回错误。
 func (r *ClusterRouter) localCommand(ctx context.Context, cmd cluster.Command) error {
-	conn := identityConn{userID: cmd.UserID, sessionID: cmd.SessionID, nickname: cmd.Nickname}
+	conn := identityConn{userID: cmd.UserID, sessionID: cmd.SessionID, nickname: cmd.Nickname, avatar: cmd.AvatarURL}
 	switch cmd.Op {
 	case cluster.OpReady:
 		return r.local.Ready(ctx, conn, cmd.Ready, cmd.ClientMsgID)
@@ -720,6 +720,7 @@ func (r *ClusterRouter) command(op string, conn room.Conn, roomID string) cluste
 		UserID:    conn.UserID(),
 		SessionID: conn.SessionID(),
 		Nickname:  nicknameOf(conn),
+		AvatarURL: avatarOf(conn),
 		RoomID:    roomID,
 	}
 	if c, ok := conn.(interface{ ReqID() uint32 }); ok {
@@ -734,6 +735,16 @@ type nicknamer interface{ Nickname() string }
 func nicknameOf(conn room.Conn) string {
 	if n, ok := conn.(nicknamer); ok {
 		return n.Nickname()
+	}
+	return ""
+}
+
+// avatarer 由携带展示头像的连接实现，如 gateway.Session。
+type avatarer interface{ Avatar() string }
+
+func avatarOf(conn room.Conn) string {
+	if a, ok := conn.(avatarer); ok {
+		return a.Avatar()
 	}
 	return ""
 }
@@ -831,6 +842,7 @@ type identityConn struct {
 	userID    string
 	sessionID string
 	nickname  string
+	avatar    string
 }
 
 func (c identityConn) UserID() string { return c.userID }
@@ -838,6 +850,8 @@ func (c identityConn) UserID() string { return c.userID }
 func (c identityConn) SessionID() string { return c.sessionID }
 
 func (c identityConn) Nickname() string { return c.nickname }
+
+func (c identityConn) Avatar() string { return c.avatar }
 
 func (c identityConn) SendFrame(protocol.Kind, uint16, uint32, []byte) error { return nil }
 
@@ -848,6 +862,7 @@ type remoteConn struct {
 	userID    string
 	sessionID string
 	nickname  string
+	avatar    string
 	nodeID    string
 }
 
@@ -856,6 +871,8 @@ func (c *remoteConn) UserID() string { return c.userID }
 func (c *remoteConn) SessionID() string { return c.sessionID }
 
 func (c *remoteConn) Nickname() string { return c.nickname }
+
+func (c *remoteConn) Avatar() string { return c.avatar }
 
 func (c *remoteConn) SendFrame(kind protocol.Kind, epoch uint16, seq uint32, payload []byte) error {
 	frame := cluster.Frame{

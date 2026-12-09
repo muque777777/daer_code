@@ -319,7 +319,7 @@ func TestServeBroadcastsGoAwayOnShutdown(t *testing.T) {
 
 func TestWebSocketHandshakeAndRoomFlow(t *testing.T) {
 	tickets := &fakeTickets{tickets: map[string]cache.Ticket{
-		"t1": {UserID: "user-1", SessionID: "sess-1"},
+		"t1": {UserID: "user-1", SessionID: "sess-1", AvatarURL: "https://example.com/avatar-1.png"},
 		"t2": {UserID: "user-2", SessionID: "sess-2"},
 		"t3": {UserID: "user-3", SessionID: "sess-3"},
 	}}
@@ -385,6 +385,10 @@ func TestWebSocketHandshakeAndRoomFlow(t *testing.T) {
 	roomID := snapshot.GetSnapshot().GetRoom().GetRoomId()
 	if len(roomID) != 6 {
 		t.Fatalf("unexpected room id %q", roomID)
+	}
+	players := snapshot.GetSnapshot().GetRoom().GetPlayers()
+	if len(players) != 1 || players[0].GetAvatarUrl() != "https://example.com/avatar-1.png" {
+		t.Fatalf("room state missing ticket avatar: %v", players)
 	}
 
 	c2 := dialWS(t, baseURL, "t2")

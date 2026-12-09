@@ -49,20 +49,22 @@ type roomSnapshot struct {
 }
 
 type memberSnapshot struct {
-	UserID   string
-	Nickname string
-	Seat     int
-	Ready    bool
+	UserID    string
+	Nickname  string
+	AvatarURL string
+	Seat      int
+	Ready     bool
 }
 
 func (r *Room) buildSnapshot() roomSnapshot {
 	members := make([]memberSnapshot, 0, len(r.members))
 	for _, m := range r.members {
 		members = append(members, memberSnapshot{
-			UserID:   m.userID,
-			Nickname: m.nickname,
-			Seat:     m.seat,
-			Ready:    m.ready,
+			UserID:    m.userID,
+			Nickname:  m.nickname,
+			AvatarURL: m.avatarURL,
+			Seat:      m.seat,
+			Ready:     m.ready,
 		})
 	}
 	snapshot := roomSnapshot{
@@ -267,10 +269,11 @@ func restoreRoom(snapshot roomSnapshot, opts Options) (*Room, error) {
 		}
 		seats[persisted.Seat] = true
 		room.members[persisted.UserID] = &member{
-			userID:   persisted.UserID,
-			nickname: persisted.Nickname,
-			seat:     persisted.Seat,
-			ready:    persisted.Ready,
+			userID:    persisted.UserID,
+			nickname:  persisted.Nickname,
+			avatarURL: persisted.AvatarURL,
+			seat:      persisted.Seat,
+			ready:     persisted.Ready,
 		}
 	}
 

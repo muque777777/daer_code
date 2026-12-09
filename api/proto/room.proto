@@ -228,6 +228,8 @@ message RoomPlayer {
   // 掉线处理截止时间（Unix 毫秒）；0 表示在线。
   // waiting/between_rounds 时为移出房间时间，playing 时为开始托管时间。
   int64 offline_deadline_ms = 8;
+  // 头像 URL，可能为空；前端展示时用昵称首字兜底。
+  string avatar_url = 9;
 }
 
 // DissolveVote 牌局进行中的解散投票状态。

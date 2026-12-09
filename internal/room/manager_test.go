@@ -25,6 +25,7 @@ type capturedFrame struct {
 type fakeConn struct {
 	userID    string
 	sessionID string
+	avatar    string
 
 	mu     sync.Mutex
 	frames []capturedFrame
@@ -37,6 +38,8 @@ func newFakeConn(userID, sessionID string) *fakeConn {
 func (c *fakeConn) UserID() string { return c.userID }
 
 func (c *fakeConn) SessionID() string { return c.sessionID }
+
+func (c *fakeConn) Avatar() string { return c.avatar }
 
 func (c *fakeConn) SendFrame(kind protocol.Kind, epoch uint16, seq uint32, payload []byte) error {
 	ev := &daerapi.RoomEvent{}
@@ -761,6 +764,57 @@ func TestRefreshProfileUpdatesMemberNickname(t *testing.T) {
 	// 不在本节点房间的用户静默忽略，不返回错误。
 	if err := manager.RefreshProfile(ctx, "ghost", "x"); err != nil {
 		t.Fatalf("RefreshProfile for absent user = %v, want nil", err)
+	}
+}
+
+// TestJoinCarriesPlayerAvatar 进房与重连时都应使用当前连接携带的头像。
+func TestJoinCarriesPlayerAvatar(t *testing.T) {
+	manager := NewManager(Options{TickInterval: 10 * time.Millisecond})
+	ctx := context.Background()
+
+	owner := newFakeConn("10000001", "s-owner")
+	owner.avatar = "https://example.com/owner.png"
+	guest := newFakeConn("10000002", "s-guest")
+	guest.avatar = "https://example.com/guest.png"
+
+	if err := manager.Create(ctx, owner, &daerapi.CreateRoomRequest{Rules: testRules()}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	roomID := manager.RoomOf("10000001")
+	if err := manager.Join(ctx, guest, roomID, 0, 0); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+
+	if !waitFor(t, time.Second, func() bool {
+		return owner.find(func(ev *daerapi.RoomEvent) bool {
+			for _, p := range ev.GetRoom().GetPlayers() {
+				if p.GetUserId() == "10000002" && p.GetAvatarUrl() == "https://example.com/guest.png" {
+					return true
+				}
+			}
+			return false
+		}) != nil
+	}) {
+		t.Fatal("room state did not carry joined player's avatar")
+	}
+
+	// 同一玩家重连：用新连接携带的头像替换。
+	reconnected := newFakeConn("10000002", "s-guest-2")
+	reconnected.avatar = "https://example.com/guest-new.png"
+	if err := manager.Join(ctx, reconnected, roomID, 0, 0); err != nil {
+		t.Fatalf("reconnect: %v", err)
+	}
+	if !waitFor(t, time.Second, func() bool {
+		return owner.find(func(ev *daerapi.RoomEvent) bool {
+			for _, p := range ev.GetRoom().GetPlayers() {
+				if p.GetUserId() == "10000002" && p.GetAvatarUrl() == "https://example.com/guest-new.png" {
+					return true
+				}
+			}
+			return false
+		}) != nil
+	}) {
+		t.Fatal("room state did not refresh avatar after reconnect")
 	}
 }
 

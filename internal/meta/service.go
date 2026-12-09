@@ -200,12 +200,14 @@ func (s *Service) IssueTicket(ctx context.Context, accessToken string) (*TicketR
 	// 保证资料更新后重连或换端立即拿到新昵称；签票已按 IP+device 限流，开销可忽略。
 	// 同一处查询同时拦截已封禁账号，阻止其重新建立 WebSocket。
 	nickname := ""
+	avatarURL := ""
 	if reader, ok := s.deps.Users.(UserReader); ok {
 		if user, getErr := reader.GetUser(ctx, claims.UserID); getErr == nil {
 			if banErr := bannedError(user, s.deps.Now()); banErr != nil {
 				return nil, banErr
 			}
 			nickname = user.Nickname
+			avatarURL = user.AvatarURL
 			// 资料未完善（昵称为空）不允许建立 WebSocket，避免无效会话进入在线统计。
 			if strings.TrimSpace(nickname) == "" {
 				return nil, apperr.New(apperr.CodePermissionDenied,
@@ -214,7 +216,7 @@ func (s *Service) IssueTicket(ctx context.Context, accessToken string) (*TicketR
 		}
 	}
 	ticket, err := s.deps.Tickets.Issue(ctx,
-		cache.Ticket{UserID: claims.UserID, SessionID: claims.SessionID, Nickname: nickname}, s.deps.TicketTTL)
+		cache.Ticket{UserID: claims.UserID, SessionID: claims.SessionID, Nickname: nickname, AvatarURL: avatarURL}, s.deps.TicketTTL)
 	if err != nil {
 		return nil, apperr.Errorf(apperr.CodeInternal, "issue ws ticket: %v", err)
 	}

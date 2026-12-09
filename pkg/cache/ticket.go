@@ -24,6 +24,7 @@ type Ticket struct {
 	UserID    string `json:"uid"`
 	SessionID string `json:"sid"`
 	Nickname  string `json:"nick,omitempty"`
+	AvatarURL string `json:"avatar,omitempty"`
 }
 
 // TicketStore 在 Redis 中保存一次性票据，消费即删除，保证只能用一次。

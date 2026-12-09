@@ -31,8 +31,9 @@ func (r *Room) roomStateProto() *daerapi.RoomState {
 			offlineDeadlineMs = deadline.UnixMilli()
 		}
 		players = append(players, &daerapi.RoomPlayer{
-			UserId:   m.userID,
-			Nickname: m.nickname,
+			UserId:    m.userID,
+			Nickname:  m.nickname,
+			AvatarUrl: m.avatarURL,
 			// 未上报坐标或未处于冲突中时视为已完成确认。
 			LocationConfirmed: !m.located || !r.locationInvolvedLocked(m.userID) || m.confirmed,
 			Ready:             m.ready,

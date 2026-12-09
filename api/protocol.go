@@ -12,4 +12,5 @@ package api
 //	   GameResult.hands 停止填充（字段编号保留，兼容旧客户端）。
 //	4  开局声明阶段同时处理爆牌与起手垅示众：declaring 阶段下发 self_quad_cards，
 //	   庄家首牌前所有垅必须示众；双垅在声明结束时补摸 1 张。
-const ProtocolVersion int32 = 4
+//	5  RoomPlayer 增加 avatar_url，进房/重连时下发玩家头像。
+const ProtocolVersion int32 = 5

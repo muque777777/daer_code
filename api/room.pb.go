@@ -1450,8 +1450,10 @@ type RoomPlayer struct {
 	// 掉线处理截止时间（Unix 毫秒）；0 表示在线。
 	// waiting/between_rounds 时为移出房间时间，playing 时为开始托管时间。
 	OfflineDeadlineMs int64 `protobuf:"varint,8,opt,name=offline_deadline_ms,json=offlineDeadlineMs,proto3" json:"offline_deadline_ms,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// 头像 URL，可能为空；前端展示时用昵称首字兜底。
+	AvatarUrl     string `protobuf:"bytes,9,opt,name=avatar_url,json=avatarUrl,proto3" json:"avatar_url,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RoomPlayer) Reset() {
@@ -1538,6 +1540,13 @@ func (x *RoomPlayer) GetOfflineDeadlineMs() int64 {
 		return x.OfflineDeadlineMs
 	}
 	return 0
+}
+
+func (x *RoomPlayer) GetAvatarUrl() string {
+	if x != nil {
+		return x.AvatarUrl
+	}
+	return ""
 }
 
 // DissolveVote 牌局进行中的解散投票状态。
@@ -2346,7 +2355,7 @@ type RoomClosed struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	RoomId string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"`
 	// dissolved=房主解散；voted=投票解散；owner_offline=房主掉线超时；
-	// timeout=30 分钟无行动或全员离线自动解散。
+	// timeout=30 分钟无行动或全员离线自动解散；banned=行牌/局间有玩家被封禁。
 	Reason string `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
 	// 本场战绩；超时/掉线解散时用于客户端展示最终比分。
 	Summary       *SessionSummary `protobuf:"bytes,3,opt,name=summary,proto3" json:"summary,omitempty"`
@@ -2496,7 +2505,7 @@ const file_api_proto_room_proto_rawDesc = "" +
 	"\bhas_game\x18\x04 \x01(\bR\ahasGame\x12\x1d\n" +
 	"\n" +
 	"has_result\x18\x05 \x01(\bR\thasResult\x12)\n" +
-	"\x10protocol_version\x18\x06 \x01(\x05R\x0fprotocolVersion\"\x8e\x02\n" +
+	"\x10protocol_version\x18\x06 \x01(\x05R\x0fprotocolVersion\"\xad\x02\n" +
 	"\n" +
 	"RoomPlayer\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x1a\n" +
@@ -2506,7 +2515,9 @@ const file_api_proto_room_proto_rawDesc = "" +
 	"\x04seat\x18\x05 \x01(\x05H\x00R\x04seat\x88\x01\x01\x12-\n" +
 	"\x12location_confirmed\x18\x06 \x01(\bR\x11locationConfirmed\x12\x18\n" +
 	"\atrustee\x18\a \x01(\bR\atrustee\x12.\n" +
-	"\x13offline_deadline_ms\x18\b \x01(\x03R\x11offlineDeadlineMsB\a\n" +
+	"\x13offline_deadline_ms\x18\b \x01(\x03R\x11offlineDeadlineMs\x12\x1d\n" +
+	"\n" +
+	"avatar_url\x18\t \x01(\tR\tavatarUrlB\a\n" +
 	"\x05_seat\"{\n" +
 	"\fDissolveVote\x12%\n" +
 	"\x0einitiator_seat\x18\x01 \x01(\x05R\rinitiatorSeat\x12\x1f\n" +

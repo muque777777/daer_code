@@ -125,6 +125,7 @@ type member struct {
 	userID    string
 	sessionID string
 	nickname  string
+	avatarURL string
 	seat      int
 	ready     bool
 	conn      Conn
@@ -270,6 +271,7 @@ func newRoom(id string, epoch uint16, owner Conn, req *daerapi.CreateRoomRequest
 		userID:    owner.UserID(),
 		sessionID: owner.SessionID(),
 		nickname:  connNickname(owner),
+		avatarURL: connAvatar(owner),
 		seat:      0,
 		conn:      owner,
 		confirmed: true,
@@ -490,6 +492,7 @@ func (r *Room) joinLocked(conn Conn, lat, lng float64) error {
 		m.conn = conn
 		m.sessionID = conn.SessionID()
 		m.nickname = connNickname(conn)
+		m.avatarURL = connAvatar(conn)
 		m.offlineSince = time.Time{}
 		m.trustee = false
 		r.lastActionAt = r.opts.Now()
@@ -515,7 +518,7 @@ func (r *Room) joinLocked(conn Conn, lat, lng float64) error {
 	if seat < 0 {
 		return ErrRoomFull
 	}
-	m := &member{userID: userID, sessionID: conn.SessionID(), nickname: connNickname(conn), seat: seat, conn: conn, confirmed: true}
+	m := &member{userID: userID, sessionID: conn.SessionID(), nickname: connNickname(conn), avatarURL: connAvatar(conn), seat: seat, conn: conn, confirmed: true}
 	r.members[userID] = m
 	r.log.Info("player joined",
 		"user_id", userID, "seat", seat, "session_id", conn.SessionID())
