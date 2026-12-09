@@ -362,6 +362,31 @@ func (m *Manager) Disconnect(conn Conn) {
 	r.disconnect(conn.UserID(), conn.SessionID())
 }
 
+// ForceEndForBan 终止被封禁玩家所在的行牌/局间房间，返回是否触发解散。
+// 等待中的房间不处理；重复调用由 dissolveLocked 的幂等保护。
+func (m *Manager) ForceEndForBan(userID string) bool {
+	r := m.roomFor(userID, "")
+	if r == nil {
+		return false
+	}
+	ended := false
+	err := r.do(func() {
+		ended = r.endForBanLocked(userID)
+	})
+	return err == nil && ended
+}
+
+// MemberIDs 返回当前占用房间座位的用户 ID（含离线托管、待重连）。
+func (m *Manager) MemberIDs() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	userIDs := make([]string, 0, len(m.userRoom))
+	for userID := range m.userRoom {
+		userIDs = append(userIDs, userID)
+	}
+	return userIDs
+}
+
 // Shutdown 停止全部房间 actor，但保留 Redis 快照，供下次启动恢复。
 // 与解散不同，Shutdown 不写 tombstone、不删除快照。
 func (m *Manager) Shutdown() {

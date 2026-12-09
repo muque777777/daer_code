@@ -334,7 +334,7 @@ message RoomEvent {
 message RoomClosed {
   string room_id = 1;
   // dissolved=房主解散；voted=投票解散；owner_offline=房主掉线超时；
-  // timeout=30 分钟无行动或全员离线自动解散。
+  // timeout=30 分钟无行动或全员离线自动解散；banned=行牌/局间有玩家被封禁。
   string reason = 2;
   // 本场战绩；超时/掉线解散时用于客户端展示最终比分。
   SessionSummary summary = 3;

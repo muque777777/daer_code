@@ -446,6 +446,118 @@ func TestBetweenRoundsOfflineKeepsSeat(t *testing.T) {
 	}
 }
 
+// TestForceEndForBanDuringPlay 行牌中封禁成员应立即终止整场，并按中断局结算。
+func TestForceEndForBanDuringPlay(t *testing.T) {
+	manager := NewManager(snapshotOptions(nil))
+	roomID, conns := startThreePlayerGame(t, manager)
+
+	if !manager.ForceEndForBan("user-2") {
+		t.Fatal("ForceEndForBan should end a playing room")
+	}
+	if !waitFor(t, 2*time.Second, func() bool { return !manager.Owns(roomID) }) {
+		t.Fatal("banned room was not dissolved")
+	}
+	closed := conns[0].find(func(ev *daerapi.RoomEvent) bool { return ev.GetClosed() != nil })
+	if closed == nil {
+		t.Fatal("room closed event not broadcast")
+	}
+	if got := closed.GetClosed().GetReason(); got != CloseReasonBanned {
+		t.Fatalf("closed reason = %q, want %q", got, CloseReasonBanned)
+	}
+	summary := closed.GetClosed().GetSummary()
+	if summary == nil {
+		t.Fatal("banned dissolve should carry session summary")
+	}
+	if !summary.GetAborted() || summary.GetCompletedRounds() != 0 {
+		t.Fatalf("unexpected summary: aborted=%v completed=%d", summary.GetAborted(), summary.GetCompletedRounds())
+	}
+	if got := len(summary.GetScores()); got != 3 {
+		t.Fatalf("summary scores = %d, want 3", got)
+	}
+}
+
+// TestForceEndForBanBetweenRounds 局间封禁成员同样终止整场，已结算局数保留。
+func TestForceEndForBanBetweenRounds(t *testing.T) {
+	manager := NewManager(snapshotOptions(nil))
+	roomID, conns := startThreePlayerGame(t, manager)
+	enterBetweenRounds(t, manager, roomID, conns[0].userID)
+
+	if !manager.ForceEndForBan("user-3") {
+		t.Fatal("ForceEndForBan should end a between-rounds room")
+	}
+	if !waitFor(t, 2*time.Second, func() bool { return !manager.Owns(roomID) }) {
+		t.Fatal("banned room was not dissolved")
+	}
+	closed := conns[0].find(func(ev *daerapi.RoomEvent) bool { return ev.GetClosed() != nil })
+	if closed == nil {
+		t.Fatal("room closed event not broadcast")
+	}
+	if got := closed.GetClosed().GetReason(); got != CloseReasonBanned {
+		t.Fatalf("closed reason = %q, want %q", got, CloseReasonBanned)
+	}
+	summary := closed.GetClosed().GetSummary()
+	if summary == nil {
+		t.Fatal("banned dissolve should carry session summary")
+	}
+	if summary.GetAborted() || summary.GetCompletedRounds() != 1 {
+		t.Fatalf("unexpected summary: aborted=%v completed=%d", summary.GetAborted(), summary.GetCompletedRounds())
+	}
+}
+
+// TestForceEndForBanWaitingRoomKeepsAlive 等待中的房间不因封禁解散，只依赖离线宽限移除座位。
+func TestForceEndForBanWaitingRoomKeepsAlive(t *testing.T) {
+	manager := NewManager(snapshotOptions(nil))
+	ctx := context.Background()
+
+	owner := newFakeConn("user-1", "sess-1")
+	guest := newFakeConn("user-2", "sess-2")
+	if err := manager.Create(ctx, owner, &daerapi.CreateRoomRequest{Rules: testRules()}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	roomID := owner.find(func(ev *daerapi.RoomEvent) bool {
+		return ev.GetSnapshot() != nil
+	}).GetSnapshot().GetRoom().GetRoomId()
+	if err := manager.Join(ctx, guest, roomID, 0, 0); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+
+	if manager.ForceEndForBan("user-2") {
+		t.Fatal("waiting room should not be dissolved by a ban")
+	}
+	if !manager.Owns(roomID) {
+		t.Fatal("waiting room should stay alive")
+	}
+	if owner.find(func(ev *daerapi.RoomEvent) bool { return ev.GetClosed() != nil }) != nil {
+		t.Fatal("waiting room should not broadcast room closed")
+	}
+}
+
+// TestForceEndForBanIsIdempotent 重复触发封禁终止只广播一次 RoomClosed。
+func TestForceEndForBanIsIdempotent(t *testing.T) {
+	manager := NewManager(snapshotOptions(nil))
+	roomID, conns := startThreePlayerGame(t, manager)
+
+	if !manager.ForceEndForBan("user-2") {
+		t.Fatal("first ForceEndForBan should end the room")
+	}
+	if manager.ForceEndForBan("user-2") {
+		t.Fatal("second ForceEndForBan should be a no-op")
+	}
+
+	closed := 0
+	for _, frame := range conns[0].events() {
+		if frame.ev.GetClosed() != nil {
+			closed++
+		}
+	}
+	if closed != 1 {
+		t.Fatalf("room closed events = %d, want 1", closed)
+	}
+	if !waitFor(t, 2*time.Second, func() bool { return !manager.Owns(roomID) }) {
+		t.Fatal("room should be dissolved")
+	}
+}
+
 func TestManagerRoomFlow(t *testing.T) {
 	manager := NewManager(Options{
 		TickInterval:   10 * time.Millisecond,

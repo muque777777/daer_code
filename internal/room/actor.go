@@ -849,6 +849,21 @@ func (r *Room) voteDissolve(userID string, agree bool) error {
 	return nil
 }
 
+// endForBanLocked 在被封禁玩家仍占用行牌/局间座位时终止整场。
+// 等待阶段不解散房间，交由离线宽限移除座位，避免影响其他玩家继续等待。
+func (r *Room) endForBanLocked(userID string) bool {
+	if r.status != StatusPlaying && r.status != StatusBetweenRounds {
+		return false
+	}
+	if _, ok := r.members[userID]; !ok {
+		return false
+	}
+	r.log.Info("room ended for banned player",
+		"room_id", r.id, "user_id", userID, "status", r.status)
+	r.dissolveLocked(CloseReasonBanned)
+	return true
+}
+
 func (r *Room) dissolveLocked(reason string) {
 	if r.status == StatusDissolved {
 		return

@@ -55,6 +55,8 @@ type Server struct {
 	payMock bool
 	routes  map[string]handler
 	limiter *userRateLimiter
+	// bans 为 nil 时跳过请求级封禁检查。
+	bans *banGuard
 }
 
 // Config 是 Server 的依赖。
@@ -73,6 +75,9 @@ func NewServer(cfg Config) *Server {
 	}
 	s := &Server{signer: cfg.Signer, store: cfg.Store, log: log, profiles: cfg.Profiles, payMock: cfg.PayMock,
 		limiter: newUserRateLimiter(rpcRateLimit, rpcRateWindow)}
+	if cfg.Store != nil {
+		s.bans = newBanGuard(cfg.Store)
+	}
 	s.routes = map[string]handler{
 		"user_get_profile":    s.handleGetProfile,
 		"user_update_profile": s.handleUpdateProfile,
@@ -124,6 +129,16 @@ func (s *Server) Handler() http.Handler {
 			w.Header().Set("Retry-After", "5")
 			writeError(w, apperr.New(apperr.CodeRateLimited, "too many requests, please retry later"))
 			return
+		}
+		if s.bans != nil {
+			banned, banErr := s.bans.isBanned(r.Context(), claims.UserID)
+			if banErr != nil {
+				// 封禁检查失败不阻断正常请求，登录与签票入口仍以数据库为准。
+				s.log.Warn("rpc ban check failed", "user_id", claims.UserID, "error", banErr)
+			} else if banned {
+				writeError(w, apperr.New(apperr.CodeUserBanned, "account is banned"))
+				return
+			}
 		}
 
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBody))

@@ -293,6 +293,9 @@ func runGateway(ctx context.Context, log *slog.Logger, tickets *cache.TicketStor
 	server.SetProfileNotifier(profiles)
 	server.SetBanNotifier(bans)
 	server.SetBanChecker(store)
+	if manager != nil {
+		watchRoomBans(ctx, log, manager, store, bans)
+	}
 
 	node.SetExecutor(router)
 	if err := node.Start(ctx); err != nil {
@@ -409,9 +412,11 @@ func runRoom(ctx context.Context, log *slog.Logger) error {
 	}
 	log.Info("room node listening for cluster commands")
 
+	bans := cache.NewBanNotifier(redisCfg.Address, redisCfg.Password, redisCfg.DB)
+	defer bans.Close()
+	watchRoomBans(ctx, log, manager, store, bans)
+
 	if adminAddr := os.Getenv("DAER_ADMIN_ADDR"); adminAddr != "" {
-		bans := cache.NewBanNotifier(redisCfg.Address, redisCfg.Password, redisCfg.DB)
-		defer bans.Close()
 		adminServer, err := admin.New(admin.Config{
 			Token:      os.Getenv("DAER_ADMIN_TOKEN"),
 			Store:      store,
@@ -529,6 +534,44 @@ func newRoomManager(log *slog.Logger, node *cluster.Node, backend *cluster.Redis
 		},
 		History: history,
 	})
+}
+
+// watchRoomBans 订阅封禁广播，并在 Redis 不可用时定期回源数据库，
+// 终止被封禁玩家所在的行牌/局间房间。
+func watchRoomBans(ctx context.Context, log *slog.Logger, manager *room.Manager,
+	store *database.Store, bans *cache.BanNotifier) {
+	go bans.SubscribeBans(ctx, func(notice cache.BanNotice) {
+		if manager.ForceEndForBan(notice.UserID) {
+			log.Info("room ended for banned player", "user_id", notice.UserID)
+		}
+	})
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				userIDs := manager.MemberIDs()
+				if len(userIDs) == 0 {
+					continue
+				}
+				checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				banned, err := store.BannedUserIDs(checkCtx, userIDs)
+				cancel()
+				if err != nil {
+					log.Warn("room ban sweep failed", "error", err)
+					continue
+				}
+				for _, userID := range banned {
+					if manager.ForceEndForBan(userID) {
+						log.Info("room ended by ban sweep", "user_id", userID)
+					}
+				}
+			}
+		}
+	}()
 }
 
 // roomNodesFromEnv 解析 DAER_ROOM_NODES（逗号分隔）；为空表示由网关本机承载房间。

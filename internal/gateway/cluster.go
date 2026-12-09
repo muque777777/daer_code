@@ -103,6 +103,22 @@ func (d *sessionDirectory) allByUser(userID string) []*Session {
 	return sessions
 }
 
+// userIDs 返回本节点当前在线的去重账号 ID，供封禁兜底扫描。
+func (d *sessionDirectory) userIDs() []string {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	seen := make(map[string]struct{}, len(d.sessions))
+	userIDs := make([]string, 0, len(d.sessions))
+	for _, session := range d.sessions {
+		if _, ok := seen[session.userID]; ok {
+			continue
+		}
+		seen[session.userID] = struct{}{}
+		userIDs = append(userIDs, session.userID)
+	}
+	return userIDs
+}
+
 // get 返回本节点指定 sessionID 的会话；已断开时返回 nil。
 func (d *sessionDirectory) get(sessionID string) *Session {
 	d.mu.RLock()

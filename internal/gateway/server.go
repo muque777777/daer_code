@@ -27,10 +27,14 @@ type TicketConsumer interface {
 	Consume(ctx context.Context, token string) (cache.Ticket, error)
 }
 
-// BanChecker 在升级前复核账号封禁状态，阻止封禁前签发的票据继续建连。
+// BanChecker 在升级前复核账号封禁状态，并定期兜底扫描在线账号。
 type BanChecker interface {
 	IsUserBanned(ctx context.Context, userID string) (bool, error)
+	BannedUserIDs(ctx context.Context, userIDs []string) ([]string, error)
 }
+
+// banSweepInterval 是 Redis 广播失效时的兜底扫描周期。
+const banSweepInterval = 30 * time.Second
 
 // Router 把网关收到的房间/行牌指令路由到房间层；由 room.Manager 实现。
 type Router interface {
@@ -142,6 +146,9 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 	if s.bans != nil {
 		go s.bans.SubscribeBans(ctx, s.handleBan)
+	}
+	if s.banCheck != nil {
+		go s.runBanSweep(ctx)
 	}
 	server := &http.Server{
 		Addr:              s.cfg.Addr,
@@ -273,6 +280,38 @@ func (s *Server) handleKick(notice cache.KickNotice) {
 		reason = "session replaced"
 	}
 	go sess.kick(code, reason)
+}
+
+// runBanSweep 定期回源数据库，兜底 Redis 广播丢失或不可用的情况。
+func (s *Server) runBanSweep(ctx context.Context) {
+	ticker := time.NewTicker(banSweepInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.sweepBanned(ctx)
+		}
+	}
+}
+
+func (s *Server) sweepBanned(ctx context.Context) {
+	userIDs := s.dir.userIDs()
+	if len(userIDs) == 0 {
+		return
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	banned, err := s.banCheck.BannedUserIDs(checkCtx, userIDs)
+	cancel()
+	if err != nil {
+		s.log.Warn("ban sweep failed", "error", err)
+		return
+	}
+	for _, userID := range banned {
+		s.log.Info("ban sweep kicked session", "user_id", userID)
+		s.handleBan(cache.BanNotice{UserID: userID, Reason: "periodic ban check"})
+	}
 }
 
 // handleBan 处理全节点封禁广播，关闭本节点该账号的全部连接。
