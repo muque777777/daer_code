@@ -92,6 +92,7 @@ type envelope struct {
 	UserID     string  `json:"user_id,omitempty"`
 	SessionID  string  `json:"session_id,omitempty"`
 	Nickname   string  `json:"nickname,omitempty"`
+	AvatarURL  string  `json:"avatar_url,omitempty"`
 	ClientMsg  string  `json:"client_msg_id,omitempty"`
 	RoomID     string  `json:"room_id,omitempty"`
 	Lat        float64 `json:"lat,omitempty"`
