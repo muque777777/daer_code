@@ -413,3 +413,11 @@ func (stubAdminStore) ListAdminRoundsPage(context.Context, database.AdminRoundFi
 func (stubAdminStore) GetAdminRound(context.Context, string) (*database.AdminRoundDetail, error) {
 	return nil, nil
 }
+
+func (stubAdminStore) ListAdminSessionsPage(context.Context, database.AdminSessionFilter) ([]database.AdminSessionSummary, int, error) {
+	return nil, 0, nil
+}
+
+func (stubAdminStore) GetAdminSession(context.Context, string) (*database.AdminSessionDetail, error) {
+	return nil, nil
+}

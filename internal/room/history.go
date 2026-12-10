@@ -2,8 +2,10 @@ package room
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
+	daerapi "github.com/muque777777/daer_code/api"
 	"github.com/muque777777/daer_code/internal/game"
 	"github.com/muque777777/daer_code/internal/protoconv"
 	"github.com/muque777777/daer_code/pkg/database"
@@ -21,6 +23,7 @@ const (
 // HistoryStore 持久化一局牌的结算与行牌记录；由 pkg/database.Store 实现。
 type HistoryStore interface {
 	SaveRound(ctx context.Context, record database.RoundRecord, players []database.RoundPlayer, actions []database.RoundAction) error
+	SaveSession(ctx context.Context, record database.SessionRecord, players []database.SessionPlayer) error
 }
 
 // saveRoundHistory 在本局结算后异步落库；调用方保证每局只调用一次。
@@ -48,7 +51,8 @@ func (r *Room) buildRoundHistory(reason string, res *game.RoundResult, aborted b
 	finishedAt := r.opts.Now()
 	record := database.RoundRecord{
 		RoundID: r.roundID, RoomID: r.id, CompetitionID: r.competitionID, GameMode: r.gameMode,
-		RoundNo: r.round, RoundsTotal: r.rounds, DealerSeat: engine.DealerSeat(),
+		SessionID: r.sessionID,
+		RoundNo:   r.round, RoundsTotal: r.rounds, DealerSeat: engine.DealerSeat(),
 		Reason: reason, WinnerSeat: -1, DiscarderSeat: -1,
 		FinalRound: r.finalRound, StartedAt: r.roundStartedAt, FinishedAt: finishedAt,
 	}
@@ -123,6 +127,61 @@ func (r *Room) persistHistory(record database.RoundRecord, players []database.Ro
 			}
 			log.Warn("failed to save round history, retrying",
 				"round_id", record.RoundID, "attempt", attempt, "error", err)
+			time.Sleep(delay)
+			delay *= 2
+		}
+	}()
+}
+
+// saveSessionHistory 在场结算后异步落库；调用方保证每场只调用一次。
+func (r *Room) saveSessionHistory(result *daerapi.SessionResult) {
+	if r.history == nil || result == nil {
+		return
+	}
+	record := database.SessionRecord{
+		SessionID:       result.GetSessionId(),
+		RoomID:          result.GetRoomId(),
+		CompetitionID:   r.competitionID,
+		GameMode:        r.gameMode,
+		RoundsTotal:     int(result.GetTotalRounds()),
+		CompletedRounds: int(result.GetCompletedRounds()),
+		Aborted:         result.GetAborted(),
+		EndReason:       result.GetEndReason(),
+		StartedAt:       time.Unix(result.GetStartedAt(), 0),
+		FinishedAt:      time.Unix(result.GetFinishedAt(), 0),
+	}
+	players := make([]database.SessionPlayer, 0, len(result.GetScores()))
+	for _, score := range result.GetScores() {
+		rank := int32(0)
+		if seat := int(score.GetSeat()); seat >= 0 && seat < len(result.GetRanks()) {
+			rank = result.GetRanks()[seat]
+		}
+		players = append(players, database.SessionPlayer{
+			Seat: int(score.GetSeat()), UserID: score.GetUserId(),
+			TotalDelta: int(score.GetDelta()), Rank: int(rank),
+		})
+	}
+	persistSession(r.history, r.log, record, players)
+}
+
+// persistSession 异步落库并做有限次指数退避重试，避免数据库抖动阻塞房间 actor。
+func persistSession(store HistoryStore, log *slog.Logger, record database.SessionRecord, players []database.SessionPlayer) {
+	go func() {
+		delay := historyRetryBaseDelay
+		for attempt := 1; ; attempt++ {
+			ctx, cancel := context.WithTimeout(context.Background(), historySaveTimeout)
+			err := store.SaveSession(ctx, record, players)
+			cancel()
+			if err == nil {
+				return
+			}
+			if attempt >= historySaveAttempts {
+				log.Error("dropping session history after retries",
+					"session_id", record.SessionID, "attempts", attempt, "error", err)
+				return
+			}
+			log.Warn("failed to save session history, retrying",
+				"session_id", record.SessionID, "attempt", attempt, "error", err)
 			time.Sleep(delay)
 			delay *= 2
 		}

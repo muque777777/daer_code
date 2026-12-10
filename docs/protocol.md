@@ -214,6 +214,7 @@ while (true) {
 | `snapshot` | `RoomSnapshot` | 私发 | 进房、重连、resync 兜底 |
 | `closed` | `RoomClosed` | 公共 | 终态；带 `summary` 本场战绩，`reason` 见下 |
 | `vote_result` | `DissolveVoteResult` | 公共 | 一轮解散投票结束；`passed=false` 时带 `rejector_seat` |
+| `session_result` | `SessionResult` | 公共 | 场结算：打满设定局数或中途终止时广播 |
 
 `RoomState` 新增投票与掉线字段：
 
@@ -230,11 +231,32 @@ while (true) {
 - `voted`：牌局进行中全员同意解散投票，或仅剩 1 名在线玩家直接解散；
 - `owner_offline`：未开局时房主掉线超过 10 秒被移出，房间随之解散；牌局进行中房主掉线只转托管；
 - `timeout`：超过 30 分钟无有效行动或全员离线超时，服务端自动解散；
-- `finished`：兼容旧客户端的保留取值，服务端已不再下发；打满设定局数后房间回到 `waiting` 待准备阶段，所有人重新准备后在同一房间直接开始下一场。
+- `finished`：兼容旧客户端的保留取值，服务端不再下发；打满设定局数后房间回到 `waiting` 待准备阶段，所有人重新准备后在同一房间直接开始下一场。
 
-`closed.summary` 为 `SessionSummary`：`completed_rounds` / `total_rounds` / `aborted` 与每位玩家的累计 `delta`。
+`closed.summary` 为 `SessionSummary`：`session_id` / `completed_rounds` / `total_rounds` / `aborted` 与每位玩家的累计 `delta`。
 行牌中解散时当前局不计分，`aborted=true` 且 `completed_rounds` 只统计已结算局；局间解散 `aborted=false`，
 `completed_rounds` 为已结算局数。
+
+### 7.5 场结算（`session_result`）
+
+场 = 房间内从第 1 局打满设定局数的一段连续牌局。打满后房间**不关闭**，服务端按
+`GameState(finished) → GameResult(final_round) → session_result → RoomState(waiting)` 的顺序广播，
+随后清空本场累计分，所有人重新准备即可开始下一场。
+
+| 字段 | 说明 |
+|---|---|
+| `room_id` / `session_id` | 房间号与本场唯一 ID（下一场重新生成） |
+| `completed_rounds` / `total_rounds` | 已结算局数 / 本场设定局数 |
+| `scores` | 每位玩家的本场累计净得分 |
+| `aborted` / `end_reason` | 是否未打满即终止；`completed` / `dissolved` / `voted` / `banned` / `timeout` / `owner_offline` / `insufficient_players` |
+| `started_at` / `finished_at` | 本场起止时间（Unix 秒） |
+| `ranks` | 名次，下标为座位号，1 起，并列同名次，0 表示未参与 |
+
+- 行牌中解散/封禁/超时时服务端只落库场记录并随 `RoomClosed.summary` 下发，不再单独广播
+  `session_result`，避免重复弹窗。
+- `RoomSnapshot` 新增 `has_last_session` / `last_session`：场结束后保留最近一场场结算直到下一场开始，
+  供进房、重连与刷新恢复。
+- 协议版本 6；旧客户端会忽略 `session_result` 与快照新字段，行为不变。
 
 进入终态后房间快照会被删除，客户端不得再对该 `room_id` 发起 Join 或 Resume。
 

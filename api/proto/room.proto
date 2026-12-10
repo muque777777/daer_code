@@ -209,8 +209,10 @@ message RoomSnapshot {
   GameResult result = 3; // 最近一次结算；has_result=false 时无意义。
   bool has_game = 4;    // 是否存在进行中的牌局快照。
   bool has_result = 5;  // 是否包含最近一次结算。
-  // 协议版本号，见 api.ProtocolVersion（当前为 4）。
+  // 协议版本号，见 api.ProtocolVersion（当前为 6）。
   int32 protocol_version = 6;
+  SessionResult last_session = 8; // 最近一场的场结算；has_last_session=false 时无意义。
+  bool has_last_session = 9;      // 是否包含最近一场的场结算（场结束后保留到下一场开始）。
 }
 
 // RoomPlayer 房间内的玩家。
@@ -287,6 +289,24 @@ message SessionSummary {
   int32 total_rounds = 2;     // 本场设定局数。
   repeated PlayerScore scores = 3;
   bool aborted = 4;           // true=行牌中解散，当前局未结算；局间解散为 false。
+  string session_id = 5;      // 本场唯一 ID，可用于关联场结算与历史记录。
+}
+
+// SessionResult 场结算：一场打满或中途终止时的汇总。
+// 场结束后随 RoomEvent.session_result 广播，房间保持等待态可继续开下一场。
+message SessionResult {
+  string room_id = 1;
+  string session_id = 2;           // 本场唯一 ID。
+  int32 completed_rounds = 3;      // 已结算局数。
+  int32 total_rounds = 4;          // 本场设定局数。
+  repeated PlayerScore scores = 5; // 本场各玩家累计净得分。
+  bool aborted = 6;                // true=未打满即终止（解散/封禁/超时/人数不足）。
+  // completed=打满；dissolved/voted/banned/timeout/owner_offline/insufficient_players=中止原因。
+  string end_reason = 7;
+  int64 started_at = 8;            // 本场开始时间（Unix 秒）。
+  int64 finished_at = 9;           // 本场结束时间（Unix 秒）。
+  repeated int32 ranks = 10;       // 名次，下标为座位号；1 起，并列同名次，0 表示未参与。
+  int32 protocol_version = 11;     // 协议版本号，见 api.ProtocolVersion（当前为 6）。
 }
 
 // GameStartEvent 所有玩家准备后，自动开始本场第一局或下一局。
@@ -329,6 +349,7 @@ message RoomEvent {
     RoomSnapshot snapshot = 7;                 // 全量快照，进房、重连、resync 失败时下发。
     RoomClosed closed = 8;                     // 房间结束或解散。
     DissolveVoteResult vote_result = 9;        // 解散投票结束（通过或拒绝）。
+    SessionResult session_result = 10;         // 场结算：一场打满或中途终止时广播。
   }
 }
 

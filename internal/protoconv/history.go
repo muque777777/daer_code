@@ -18,6 +18,25 @@ func RoundSummaryToProto(s database.RoundSummary) *daerapi.GameHistoryRound {
 	}
 }
 
+// SessionSummaryToProto 把场摘要转换为协议。
+func SessionSummaryToProto(s database.SessionSummary) *daerapi.GameSessionSummary {
+	return &daerapi.GameSessionSummary{
+		SessionId: s.SessionID, RoomId: s.RoomID, CompetitionId: s.CompetitionID, GameMode: s.GameMode,
+		RoundsTotal: int32(s.RoundsTotal), CompletedRounds: int32(s.CompletedRounds),
+		Aborted: s.Aborted, EndReason: s.EndReason, MySeat: int32(s.MySeat),
+		MyTotal: int32(s.MyTotal), Rank: int32(s.Rank),
+		StartedAt: s.StartedAt.Unix(), FinishedAt: s.FinishedAt.Unix(),
+	}
+}
+
+// SessionPlayerToProto 把场参与者战绩转换为协议。
+func SessionPlayerToProto(p database.SessionPlayer) *daerapi.GameSessionPlayer {
+	return &daerapi.GameSessionPlayer{
+		Seat: int32(p.Seat), UserId: p.UserID, Nickname: p.Nickname,
+		TotalDelta: int32(p.TotalDelta), Rank: int32(p.Rank),
+	}
+}
+
 // historyCard 是行牌记录中卡牌的 JSON 结构。
 type historyCard struct {
 	Suit int `json:"suit"`

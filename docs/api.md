@@ -36,9 +36,9 @@ Nakama 的 RPC 请求体只能是字符串，因此本项目的 protobuf 消息�
 | 术语 | 含义 |
 | --- | --- |
 | 局（round） | 从发牌开始到胡牌或黄牌结束的一次完整行牌，对应唯一的 `round_id`，也是牌局历史的最小记录单位。 |
-| 场（session） | 房间创建时由 `rounds` 设定的一组局；打满设定的局数即一场结束，房间随后回到 `waiting` 准备阶段。 |
+| 场（session） | 房间创建时由 `rounds` 设定的一组局；打满设定的局数即一场结束，服务端广播场结算（`session_result`）并落库，房间随后回到 `waiting` 准备阶段。 |
 | 局间准备 | 每一局结束后房间进入 `between_rounds`，所有玩家需重新准备（可随时取消）才能开启本场下一局。 |
-| 房间（room） | 可连续进行多场：一场结束后保留在场玩家，重新准备即可开始下一场。 |
+| 房间（room） | 可连续进行多场：一场结束后保留在场玩家，重新准备即可开始下一场；最近一场场结算保留到下一场开始，供重连与回看。 |
 | 提前结束 | 一场因 30 分钟无行动自动解散或房主主动解散而未打满设定局数时，视为该场提前结束，仍计为一场；其中已结束的局照常进入历史。解散时若仍有牌局在行牌中，该局会以 `reason=aborted` 落库（不计得失分），避免行牌记录丢失。 |
 
 > 接口字段 `round`、`current_round`、`round_id` 均指“局”；`rounds` 指“一场设定的局数”；`total_deltas` / `match_total_deltas` 为“本场累计净得分”。
@@ -91,6 +91,8 @@ POST /v2/rpc/auth_wechat_login  (免登录，HTTP)
 | `room_dissolve` | 房主主动解散房间 | 是 |
 | `game_history_list` | 分页查询当前用户的牌局历史 | 是 |
 | `game_history_get` | 查询单局结算与完整行牌记录 | 是 |
+| `game_history_session_list` | 分页查询当前用户的场历史（一场 = 房间内打满设定局数的一段牌局） | 是 |
+| `game_history_session_get` | 查询单场汇总、参与者战绩与所属各局摘要 | 是 |
 | `competition_create` | 创建比赛，拥有者自动成为成员 | 是 |
 | `competition_end` | 拥有者结束比赛（仅标记，不删除数据） | 是 |
 | `competition_apply` | 申请加入比赛 | 是 |
@@ -542,6 +544,57 @@ message GameHistoryGetResponse {
   repeated GameHistoryAction actions = 8;
 }
 ```
+
+---
+
+### 4.9.1 game_history_session_list
+
+分页查询当前用户参与过的场，按结束时间倒序。参数与 `game_history_list` 一致，同样限制最近 30 天。
+仅返回调用者参与的场；指定 `competition_id` 时要求调用者是该比赛的有效成员。
+
+**请求：GameSessionListRequest**
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `limit` | int32 | 否 | 每页数量，默认 20，最大 50 |
+| `cursor` | string | 否 | 上一页 `next_cursor` |
+| `start_ms` / `end_ms` | int64 | 否 | 结束时间范围（Unix 毫秒） |
+| `competition_id` | string | 否 | 按比赛筛选 |
+
+**响应：GameSessionListResponse**
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `sessions` | repeated GameSessionSummary | 场摘要列表 |
+| `next_cursor` | string | 下一页游标；空表示没有更多 |
+
+**GameSessionSummary 主要字段**：`session_id`、`room_id`、`competition_id`、`game_mode`、
+`rounds_total`、`completed_rounds`、`aborted`、`end_reason`、`my_seat`、`my_total`、`rank`、
+`started_at`、`finished_at`。`end_reason` 取值与场结算事件一致（`completed` / `dissolved` / `voted` /
+`banned` / `timeout` / `owner_offline` / `insufficient_players`）。
+
+---
+
+### 4.9.2 game_history_session_get
+
+查询单场完整战绩。仅该场参与者可见，非参与者返回 `ROUND_NOT_FOUND`。
+
+**请求：GameSessionGetRequest**
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `session_id` | string | 是 | 来自场结算事件或场历史列表 |
+
+**响应：GameSessionGetResponse**
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `summary` | GameSessionSummary | 与列表相同的摘要（含调用者本人战绩） |
+| `players` | repeated GameSessionPlayer | 各座位用户、本场得分与名次 |
+| `rounds` | repeated GameHistoryRound | 该场各局摘要，按局号升序 |
+
+场记录由服务端在每场结束时异步落库（`daer_sessions` / `daer_session_players`），局记录通过
+`daer_rounds.session_id` 关联；同一场重复保存按 `session_id` 幂等。
 
 ---
 

@@ -114,6 +114,7 @@ var migrations = []migration{
 	compactSchemaMigration,
 	roundHistoryPartitionMigration,
 	userBanMigration,
+	sessionSchemaMigration,
 }
 
 // compactSchemaMigration 按目标体量（注册千万、日活五十万、同时在线五万）精简字段：
@@ -192,6 +193,39 @@ var roundActionsDropLegacyMigration = migration{version: 9, statements: []string
 // schemaMigrationLockKey 是执行迁移时使用的 PostgreSQL advisory lock key。
 const schemaMigrationLockKey int64 = 77700101
 
+// sessionSchemaMigration 增加场（一场 = 房间内打满设定局数的一段牌局）汇总表，
+// 并把 session_id 关联到局表，使历史与后台可以按场查询。
+var sessionSchemaMigration = migration{version: 16, statements: []string{
+	`CREATE TABLE IF NOT EXISTS daer_sessions (
+		session_id TEXT PRIMARY KEY,
+		room_id TEXT NOT NULL,
+		competition_id TEXT NOT NULL DEFAULT '',
+		game_mode TEXT NOT NULL DEFAULT '',
+		rounds_total SMALLINT NOT NULL,
+		completed_rounds SMALLINT NOT NULL,
+		aborted BOOLEAN NOT NULL DEFAULT FALSE,
+		end_reason TEXT NOT NULL DEFAULT '',
+		started_at TIMESTAMPTZ NOT NULL,
+		finished_at TIMESTAMPTZ NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_daer_sessions_finished ON daer_sessions (finished_at DESC)`,
+	`CREATE INDEX IF NOT EXISTS idx_daer_sessions_competition
+		ON daer_sessions (competition_id, finished_at) WHERE competition_id <> ''`,
+	`CREATE TABLE IF NOT EXISTS daer_session_players (
+		session_id TEXT NOT NULL REFERENCES daer_sessions(session_id) ON DELETE CASCADE,
+		seat SMALLINT NOT NULL,
+		user_id INTEGER NOT NULL,
+		total_delta INTEGER NOT NULL DEFAULT 0,
+		rank_no SMALLINT NOT NULL DEFAULT 0,
+		PRIMARY KEY (session_id, seat)
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_daer_session_players_user
+		ON daer_session_players (user_id, session_id)`,
+	`ALTER TABLE daer_rounds ADD COLUMN IF NOT EXISTS session_id TEXT NOT NULL DEFAULT ''`,
+	`CREATE INDEX IF NOT EXISTS idx_daer_rounds_session
+		ON daer_rounds (session_id) WHERE session_id <> ''`,
+}}
+
 // EnsureSchema 按版本顺序执行 schema 迁移：只执行未记录的版本，
 // 通过 advisory lock 保证多节点并发启动时不会重复执行。
 func EnsureSchema(ctx context.Context, db *sql.DB) error {
@@ -261,6 +295,7 @@ func appliedMigrationVersions(ctx context.Context, tx *sql.Tx) (map[int]bool, er
 type RoundRecord struct {
 	RoundID       string    `json:"round_id"`
 	RoomID        string    `json:"room_id"`
+	SessionID     string    `json:"session_id"`
 	CompetitionID string    `json:"competition_id"`
 	GameMode      string    `json:"game_mode"`
 	RoundNo       int       `json:"round_no"`
@@ -326,6 +361,53 @@ type RoundDetail struct {
 	Actions    []RoundAction
 }
 
+// SessionRecord 是一场牌的整体汇总；场 = 房间内从第 1 局打满设定局数的一段连续牌局。
+type SessionRecord struct {
+	SessionID       string    `json:"session_id"`
+	RoomID          string    `json:"room_id"`
+	CompetitionID   string    `json:"competition_id"`
+	GameMode        string    `json:"game_mode"`
+	RoundsTotal     int       `json:"rounds_total"`
+	CompletedRounds int       `json:"completed_rounds"`
+	Aborted         bool      `json:"aborted"`
+	EndReason       string    `json:"end_reason"`
+	StartedAt       time.Time `json:"started_at"`
+	FinishedAt      time.Time `json:"finished_at"`
+}
+
+// SessionPlayer 是一场牌中单个玩家的总战绩。
+type SessionPlayer struct {
+	Seat       int    `json:"seat"`
+	UserID     string `json:"user_id"`
+	Nickname   string `json:"nickname"`
+	TotalDelta int    `json:"total_delta"`
+	Rank       int    `json:"rank"`
+}
+
+// SessionSummary 是场历史列表中的一场摘要，含查看者本人的战绩。
+type SessionSummary struct {
+	SessionID       string
+	RoomID          string
+	CompetitionID   string
+	GameMode        string
+	RoundsTotal     int
+	CompletedRounds int
+	Aborted         bool
+	EndReason       string
+	MySeat          int
+	MyTotal         int
+	Rank            int
+	StartedAt       time.Time
+	FinishedAt      time.Time
+}
+
+// SessionDetail 是单场完整详情：场汇总、参与者与所属各局摘要。
+type SessionDetail struct {
+	SessionSummary
+	Players []SessionPlayer
+	Rounds  []RoundSummary
+}
+
 // Store 提供牌局历史读写。
 type Store struct {
 	db        *sql.DB
@@ -367,12 +449,12 @@ func (s *Store) SaveRound(ctx context.Context, rec RoundRecord, players []RoundP
 	defer func() { _ = tx.Rollback() }()
 
 	result, err := tx.ExecContext(ctx, `INSERT INTO daer_rounds (
-		round_id, room_id, competition_id, game_mode, round_no, rounds_total, dealer_seat, reason,
+		round_id, room_id, session_id, competition_id, game_mode, round_no, rounds_total, dealer_seat, reason,
 		winner_seat, discarder_seat, hu_shu, special, bao_type, final_round, started_at, finished_at,
 		actions_count
-	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
 	ON CONFLICT (round_id, finished_at) DO NOTHING`,
-		rec.RoundID, rec.RoomID, rec.CompetitionID, rec.GameMode, rec.RoundNo, rec.RoundsTotal, rec.DealerSeat, rec.Reason,
+		rec.RoundID, rec.RoomID, rec.SessionID, rec.CompetitionID, rec.GameMode, rec.RoundNo, rec.RoundsTotal, rec.DealerSeat, rec.Reason,
 		rec.WinnerSeat, rec.DiscarderSeat, rec.HuShu, rec.Special, rec.BaoType, rec.FinalRound,
 		rec.StartedAt, rec.FinishedAt, actionCount)
 	if err != nil {
@@ -392,6 +474,58 @@ func (s *Store) SaveRound(ctx context.Context, rec RoundRecord, players []RoundP
 			(round_id, finished_at, actions_blob) VALUES ($1, $2, $3)
 			ON CONFLICT (round_id, finished_at) DO NOTHING`,
 			rec.RoundID, rec.FinishedAt, blob); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// SaveSession 保存一场牌的汇总与玩家战绩；重复保存同一 session_id 时保持幂等。
+func (s *Store) SaveSession(ctx context.Context, rec SessionRecord, players []SessionPlayer) error {
+	if rec.SessionID == "" {
+		return errors.New("empty session id")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	result, err := tx.ExecContext(ctx, `INSERT INTO daer_sessions (
+		session_id, room_id, competition_id, game_mode, rounds_total, completed_rounds,
+		aborted, end_reason, started_at, finished_at
+	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+	ON CONFLICT (session_id) DO NOTHING`,
+		rec.SessionID, rec.RoomID, rec.CompetitionID, rec.GameMode, rec.RoundsTotal, rec.CompletedRounds,
+		rec.Aborted, rec.EndReason, rec.StartedAt, rec.FinishedAt)
+	if err != nil {
+		return err
+	}
+	if affected, err := result.RowsAffected(); err != nil {
+		return err
+	} else if affected == 0 {
+		return tx.Commit()
+	}
+
+	for start := 0; start < len(players); start += historyInsertBatchSize {
+		end := start + historyInsertBatchSize
+		if end > len(players) {
+			end = len(players)
+		}
+		batch := players[start:end]
+		values := make([]string, 0, len(batch))
+		args := make([]interface{}, 0, len(batch)*5)
+		for i, p := range batch {
+			base := i * 5
+			values = append(values, fmt.Sprintf("($%d,$%d,$%d,$%d,$%d)",
+				base+1, base+2, base+3, base+4, base+5))
+			args = append(args, rec.SessionID, p.Seat, p.UserID, p.TotalDelta, p.Rank)
+		}
+		query := `INSERT INTO daer_session_players (
+			session_id, seat, user_id, total_delta, rank_no
+		) VALUES ` + strings.Join(values, ",") + `
+		ON CONFLICT (session_id, seat) DO NOTHING`
+		if _, err = tx.ExecContext(ctx, query, args...); err != nil {
 			return err
 		}
 	}
@@ -531,6 +665,145 @@ func (s *Store) GetRound(ctx context.Context, roundID, userID string) (*RoundDet
 	detail.Players = players
 	detail.Actions = actions
 	return &detail, nil
+}
+
+const sessionSummaryColumns = `s.session_id, s.room_id, s.competition_id, s.game_mode, s.rounds_total,
+	s.completed_rounds, s.aborted, s.end_reason, s.started_at, s.finished_at, p.seat, p.total_delta, p.rank_no`
+
+// ListSessionsByUser 按结束时间倒序查询用户参与过的场，limit 上限 50。
+func (s *Store) ListSessionsByUser(ctx context.Context, userID string, limit int, cursor string, filter HistoryFilter) ([]SessionSummary, string, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 50 {
+		limit = 50
+	}
+
+	query := `SELECT ` + sessionSummaryColumns + `
+		FROM daer_session_players p
+		JOIN daer_sessions s ON s.session_id = p.session_id
+		WHERE p.user_id = $1`
+	args := []interface{}{userID}
+	if !filter.Start.IsZero() {
+		args = append(args, filter.Start)
+		query += fmt.Sprintf(` AND s.finished_at >= $%d`, len(args))
+	}
+	if !filter.End.IsZero() {
+		args = append(args, filter.End)
+		query += fmt.Sprintf(` AND s.finished_at <= $%d`, len(args))
+	}
+	if filter.CompetitionID != "" {
+		args = append(args, filter.CompetitionID)
+		query += fmt.Sprintf(` AND s.competition_id = $%d`, len(args))
+	}
+	if cursor != "" {
+		finishedAt, sessionID, ok := decodeCursor(cursor)
+		if !ok {
+			return nil, "", ErrInvalidCursor
+		}
+		args = append(args, finishedAt, sessionID)
+		query += fmt.Sprintf(` AND (s.finished_at, s.session_id) < ($%d, $%d)`, len(args)-1, len(args))
+	}
+	args = append(args, limit+1)
+	query += fmt.Sprintf(` ORDER BY s.finished_at DESC, s.session_id DESC LIMIT $%d`, len(args))
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, "", err
+	}
+	defer rows.Close()
+
+	var summaries []SessionSummary
+	for rows.Next() {
+		var item SessionSummary
+		if err = rows.Scan(&item.SessionID, &item.RoomID, &item.CompetitionID, &item.GameMode,
+			&item.RoundsTotal, &item.CompletedRounds, &item.Aborted, &item.EndReason,
+			&item.StartedAt, &item.FinishedAt, &item.MySeat, &item.MyTotal, &item.Rank); err != nil {
+			return nil, "", err
+		}
+		summaries = append(summaries, item)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, "", err
+	}
+
+	var nextCursor string
+	if len(summaries) > limit {
+		summaries = summaries[:limit]
+		last := summaries[len(summaries)-1]
+		nextCursor = encodeCursor(last.FinishedAt, last.SessionID)
+	}
+	return summaries, nextCursor, nil
+}
+
+// GetSession 查询单场详情；仅参与者可见。
+func (s *Store) GetSession(ctx context.Context, sessionID, userID string) (*SessionDetail, error) {
+	var detail SessionDetail
+	err := s.db.QueryRowContext(ctx, `SELECT `+sessionSummaryColumns+`
+		FROM daer_session_players p
+		JOIN daer_sessions s ON s.session_id = p.session_id
+		WHERE s.session_id = $1 AND p.user_id = $2`, sessionID, userID).Scan(
+		&detail.SessionID, &detail.RoomID, &detail.CompetitionID, &detail.GameMode,
+		&detail.RoundsTotal, &detail.CompletedRounds, &detail.Aborted, &detail.EndReason,
+		&detail.StartedAt, &detail.FinishedAt, &detail.MySeat, &detail.MyTotal, &detail.Rank)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	rows, err := s.db.QueryContext(ctx, `SELECT p.seat, p.user_id, COALESCE(u.nickname, ''), p.total_delta, p.rank_no
+		FROM daer_session_players p
+		LEFT JOIN daer_users u ON u.user_id = p.user_id
+		WHERE p.session_id = $1
+		ORDER BY p.rank_no, p.seat`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p SessionPlayer
+		if err = rows.Scan(&p.Seat, &p.UserID, &p.Nickname, &p.TotalDelta, &p.Rank); err != nil {
+			return nil, err
+		}
+		detail.Players = append(detail.Players, p)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+
+	rounds, err := s.sessionRounds(ctx, sessionID, userID)
+	if err != nil {
+		return nil, err
+	}
+	detail.Rounds = rounds
+	return &detail, nil
+}
+
+// sessionRounds 返回某场各局摘要（含查看者本人得分），按局序号升序。
+func (s *Store) sessionRounds(ctx context.Context, sessionID, userID string) ([]RoundSummary, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+roundSummaryColumns+`
+		FROM daer_round_players p
+		JOIN daer_rounds r ON r.round_id = p.round_id AND r.finished_at = p.finished_at
+		WHERE r.session_id = $1 AND p.user_id = $2
+		ORDER BY r.round_no`, sessionID, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var summaries []RoundSummary
+	for rows.Next() {
+		var item RoundSummary
+		if err = rows.Scan(&item.RoundID, &item.RoomID, &item.CompetitionID, &item.GameMode, &item.RoundNo, &item.RoundsTotal,
+			&item.Reason, &item.WinnerSeat, &item.FinalRound, &item.FinishedAt,
+			&item.MySeat, &item.MyDelta, &item.MyMatchTot); err != nil {
+			return nil, err
+		}
+		summaries = append(summaries, item)
+	}
+	return summaries, rows.Err()
 }
 
 func (s *Store) roundPlayers(ctx context.Context, roundID string, finishedAt time.Time) ([]RoundPlayer, error) {

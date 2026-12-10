@@ -18,9 +18,11 @@ import (
 const testToken = "test-admin-token"
 
 type fakeStore struct {
-	user   database.User
-	rounds []database.AdminRoundSummary
-	detail *database.AdminRoundDetail
+	user     database.User
+	rounds   []database.AdminRoundSummary
+	detail   *database.AdminRoundDetail
+	sessions []database.AdminSessionSummary
+	session  *database.AdminSessionDetail
 }
 
 func (f *fakeStore) GetUser(_ context.Context, userID string) (database.User, error) {
@@ -49,6 +51,20 @@ func (f *fakeStore) GetAdminRound(_ context.Context, roundID string) (*database.
 		return nil, database.ErrNotFound
 	}
 	return f.detail, nil
+}
+
+func (f *fakeStore) ListAdminSessionsPage(_ context.Context, filter database.AdminSessionFilter) ([]database.AdminSessionSummary, int, error) {
+	if filter.UserID != "" && filter.UserID != f.user.UserID {
+		return nil, 0, nil
+	}
+	return f.sessions, len(f.sessions), nil
+}
+
+func (f *fakeStore) GetAdminSession(_ context.Context, sessionID string) (*database.AdminSessionDetail, error) {
+	if f.session == nil || f.session.SessionID != sessionID {
+		return nil, database.ErrNotFound
+	}
+	return f.session, nil
 }
 
 type fakeRooms struct {

@@ -520,19 +520,18 @@ type GameHistoryAction struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Seq   int32                  `protobuf:"varint,1,opt,name=seq,proto3" json:"seq,omitempty"` // 行牌序号，从 1 递增。
 	// 记录类型：
-	//
-	//	start       开局（seat=庄家，detail 为底牌张数说明）
-	//	draw        摸牌（cards=摸到的牌；detail="补牌" 表示招/垅补牌）
-	//	discard     打牌（cards=打出的牌）
-	//	keep        旧客户端保留翻牌记录；当前服务端不再产生
-	//	quad        声明招/垅（cards=4 张；detail="招" 或 "垅"）
-	//	peng        碰（cards=3 张；source_seat=被碰牌来源）
-	//	zhao        招（cards=4 张；source_seat=被招牌来源）
-	//	chi         吃（cards=3 张；source_seat=被吃牌来源）
-	//	chi + detail="比牌"：比牌整列（cards=3 张；source_seat=-1）
-	//	pass        过牌/放弃响应（翻牌过牌时 cards=该翻牌，detail="翻牌"）
-	//	hu          胡牌（cards=赢家牌面；detail="self_draw" 或 "discard"）
-	//	draw_result 黄庄/血战查叫结果（detail 包含下叫座位说明）
+	//   start       开局（seat=庄家，detail 为底牌张数说明）
+	//   draw        摸牌（cards=摸到的牌；detail="补牌" 表示招/垅补牌）
+	//   discard     打牌（cards=打出的牌）
+	//   keep        旧客户端保留翻牌记录；当前服务端不再产生
+	//   quad        声明招/垅（cards=4 张；detail="招" 或 "垅"）
+	//   peng        碰（cards=3 张；source_seat=被碰牌来源）
+	//   zhao        招（cards=4 张；source_seat=被招牌来源）
+	//   chi         吃（cards=3 张；source_seat=被吃牌来源）
+	//   chi + detail="比牌"：比牌整列（cards=3 张；source_seat=-1）
+	//   pass        过牌/放弃响应（翻牌过牌时 cards=该翻牌，detail="翻牌"）
+	//   hu          胡牌（cards=赢家牌面；detail="self_draw" 或 "discard"）
+	//   draw_result 黄庄/血战查叫结果（detail 包含下叫座位说明）
 	Type          string  `protobuf:"bytes,2,opt,name=type,proto3" json:"type,omitempty"`
 	Seat          int32   `protobuf:"varint,3,opt,name=seat,proto3" json:"seat,omitempty"`                               // 该动作所属座位；黄庄结果为 -1。
 	SourceSeat    int32   `protobuf:"varint,4,opt,name=source_seat,json=sourceSeat,proto3" json:"source_seat,omitempty"` // 碰/吃/胡的来源座位；无来源或比牌整列为 -1。
@@ -614,6 +613,460 @@ func (x *GameHistoryAction) GetDetail() string {
 	return ""
 }
 
+// GameSessionListRequest 查询当前用户的场历史列表。
+type GameSessionListRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Limit         int32                  `protobuf:"varint,1,opt,name=limit,proto3" json:"limit,omitempty"`                                     // 每页数量：<=0 默认 20，最大 50。
+	Cursor        string                 `protobuf:"bytes,2,opt,name=cursor,proto3" json:"cursor,omitempty"`                                    // 上一页返回的 next_cursor；首次留空。
+	StartMs       int64                  `protobuf:"varint,3,opt,name=start_ms,json=startMs,proto3" json:"start_ms,omitempty"`                  // 起始时间（毫秒）；缺省或早于 30 天前按 30 天前处理。
+	EndMs         int64                  `protobuf:"varint,4,opt,name=end_ms,json=endMs,proto3" json:"end_ms,omitempty"`                        // 结束时间（毫秒）；缺省为当前时间。
+	CompetitionId string                 `protobuf:"bytes,5,opt,name=competition_id,json=competitionId,proto3" json:"competition_id,omitempty"` // 可选，按比赛筛选。
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GameSessionListRequest) Reset() {
+	*x = GameSessionListRequest{}
+	mi := &file_api_proto_history_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GameSessionListRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GameSessionListRequest) ProtoMessage() {}
+
+func (x *GameSessionListRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_history_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GameSessionListRequest.ProtoReflect.Descriptor instead.
+func (*GameSessionListRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_history_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *GameSessionListRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+func (x *GameSessionListRequest) GetCursor() string {
+	if x != nil {
+		return x.Cursor
+	}
+	return ""
+}
+
+func (x *GameSessionListRequest) GetStartMs() int64 {
+	if x != nil {
+		return x.StartMs
+	}
+	return 0
+}
+
+func (x *GameSessionListRequest) GetEndMs() int64 {
+	if x != nil {
+		return x.EndMs
+	}
+	return 0
+}
+
+func (x *GameSessionListRequest) GetCompetitionId() string {
+	if x != nil {
+		return x.CompetitionId
+	}
+	return ""
+}
+
+// GameSessionListResponse 场历史列表。
+type GameSessionListResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Sessions      []*GameSessionSummary  `protobuf:"bytes,1,rep,name=sessions,proto3" json:"sessions,omitempty"`                       // 按结束时间倒序。
+	NextCursor    string                 `protobuf:"bytes,2,opt,name=next_cursor,json=nextCursor,proto3" json:"next_cursor,omitempty"` // 下一页游标；空表示没有更多。
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GameSessionListResponse) Reset() {
+	*x = GameSessionListResponse{}
+	mi := &file_api_proto_history_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GameSessionListResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GameSessionListResponse) ProtoMessage() {}
+
+func (x *GameSessionListResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_history_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GameSessionListResponse.ProtoReflect.Descriptor instead.
+func (*GameSessionListResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_history_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *GameSessionListResponse) GetSessions() []*GameSessionSummary {
+	if x != nil {
+		return x.Sessions
+	}
+	return nil
+}
+
+func (x *GameSessionListResponse) GetNextCursor() string {
+	if x != nil {
+		return x.NextCursor
+	}
+	return ""
+}
+
+// GameSessionSummary 一场牌在历史列表中的摘要（含查看者本人的战绩）。
+type GameSessionSummary struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	SessionId       string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`                    // 本场唯一 ID，可用于 game_history_session_get。
+	RoomId          string                 `protobuf:"bytes,2,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"`                             // 房间号。
+	CompetitionId   string                 `protobuf:"bytes,3,opt,name=competition_id,json=competitionId,proto3" json:"competition_id,omitempty"`        // 所属比赛 ID；空字符串表示不归属比赛。
+	GameMode        string                 `protobuf:"bytes,4,opt,name=game_mode,json=gameMode,proto3" json:"game_mode,omitempty"`                       // 玩法标识。
+	RoundsTotal     int32                  `protobuf:"varint,5,opt,name=rounds_total,json=roundsTotal,proto3" json:"rounds_total,omitempty"`             // 本场设定局数。
+	CompletedRounds int32                  `protobuf:"varint,6,opt,name=completed_rounds,json=completedRounds,proto3" json:"completed_rounds,omitempty"` // 已结算局数。
+	Aborted         bool                   `protobuf:"varint,7,opt,name=aborted,proto3" json:"aborted,omitempty"`                                        // true=未打满即终止。
+	EndReason       string                 `protobuf:"bytes,8,opt,name=end_reason,json=endReason,proto3" json:"end_reason,omitempty"`                    // completed/dissolved/voted/banned/timeout/owner_offline/insufficient_players。
+	MySeat          int32                  `protobuf:"varint,9,opt,name=my_seat,json=mySeat,proto3" json:"my_seat,omitempty"`                            // 查看者座位。
+	MyTotal         int32                  `protobuf:"varint,10,opt,name=my_total,json=myTotal,proto3" json:"my_total,omitempty"`                        // 查看者本场累计净得分。
+	Rank            int32                  `protobuf:"varint,11,opt,name=rank,proto3" json:"rank,omitempty"`                                             // 查看者名次，1 起；0 表示未参与。
+	StartedAt       int64                  `protobuf:"varint,12,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`                  // 本场开始时间（Unix 秒）。
+	FinishedAt      int64                  `protobuf:"varint,13,opt,name=finished_at,json=finishedAt,proto3" json:"finished_at,omitempty"`               // 本场结束时间（Unix 秒）。
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *GameSessionSummary) Reset() {
+	*x = GameSessionSummary{}
+	mi := &file_api_proto_history_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GameSessionSummary) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GameSessionSummary) ProtoMessage() {}
+
+func (x *GameSessionSummary) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_history_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GameSessionSummary.ProtoReflect.Descriptor instead.
+func (*GameSessionSummary) Descriptor() ([]byte, []int) {
+	return file_api_proto_history_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *GameSessionSummary) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *GameSessionSummary) GetRoomId() string {
+	if x != nil {
+		return x.RoomId
+	}
+	return ""
+}
+
+func (x *GameSessionSummary) GetCompetitionId() string {
+	if x != nil {
+		return x.CompetitionId
+	}
+	return ""
+}
+
+func (x *GameSessionSummary) GetGameMode() string {
+	if x != nil {
+		return x.GameMode
+	}
+	return ""
+}
+
+func (x *GameSessionSummary) GetRoundsTotal() int32 {
+	if x != nil {
+		return x.RoundsTotal
+	}
+	return 0
+}
+
+func (x *GameSessionSummary) GetCompletedRounds() int32 {
+	if x != nil {
+		return x.CompletedRounds
+	}
+	return 0
+}
+
+func (x *GameSessionSummary) GetAborted() bool {
+	if x != nil {
+		return x.Aborted
+	}
+	return false
+}
+
+func (x *GameSessionSummary) GetEndReason() string {
+	if x != nil {
+		return x.EndReason
+	}
+	return ""
+}
+
+func (x *GameSessionSummary) GetMySeat() int32 {
+	if x != nil {
+		return x.MySeat
+	}
+	return 0
+}
+
+func (x *GameSessionSummary) GetMyTotal() int32 {
+	if x != nil {
+		return x.MyTotal
+	}
+	return 0
+}
+
+func (x *GameSessionSummary) GetRank() int32 {
+	if x != nil {
+		return x.Rank
+	}
+	return 0
+}
+
+func (x *GameSessionSummary) GetStartedAt() int64 {
+	if x != nil {
+		return x.StartedAt
+	}
+	return 0
+}
+
+func (x *GameSessionSummary) GetFinishedAt() int64 {
+	if x != nil {
+		return x.FinishedAt
+	}
+	return 0
+}
+
+// GameSessionGetRequest 查询单场详情。
+type GameSessionGetRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"` // 必填，来自场结算或历史列表。
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GameSessionGetRequest) Reset() {
+	*x = GameSessionGetRequest{}
+	mi := &file_api_proto_history_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GameSessionGetRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GameSessionGetRequest) ProtoMessage() {}
+
+func (x *GameSessionGetRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_history_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GameSessionGetRequest.ProtoReflect.Descriptor instead.
+func (*GameSessionGetRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_history_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *GameSessionGetRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+// GameSessionGetResponse 单场完整战绩与所属各局摘要。
+type GameSessionGetResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Summary       *GameSessionSummary    `protobuf:"bytes,1,opt,name=summary,proto3" json:"summary,omitempty"`
+	Players       []*GameSessionPlayer   `protobuf:"bytes,2,rep,name=players,proto3" json:"players,omitempty"` // 按座位排序。
+	Rounds        []*GameHistoryRound    `protobuf:"bytes,3,rep,name=rounds,proto3" json:"rounds,omitempty"`   // 该场各局摘要，按 round 升序。
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GameSessionGetResponse) Reset() {
+	*x = GameSessionGetResponse{}
+	mi := &file_api_proto_history_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GameSessionGetResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GameSessionGetResponse) ProtoMessage() {}
+
+func (x *GameSessionGetResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_history_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GameSessionGetResponse.ProtoReflect.Descriptor instead.
+func (*GameSessionGetResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_history_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *GameSessionGetResponse) GetSummary() *GameSessionSummary {
+	if x != nil {
+		return x.Summary
+	}
+	return nil
+}
+
+func (x *GameSessionGetResponse) GetPlayers() []*GameSessionPlayer {
+	if x != nil {
+		return x.Players
+	}
+	return nil
+}
+
+func (x *GameSessionGetResponse) GetRounds() []*GameHistoryRound {
+	if x != nil {
+		return x.Rounds
+	}
+	return nil
+}
+
+// GameSessionPlayer 一场中单个玩家的总战绩。
+type GameSessionPlayer struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Seat          int32                  `protobuf:"varint,1,opt,name=seat,proto3" json:"seat,omitempty"`
+	UserId        string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	Nickname      string                 `protobuf:"bytes,3,opt,name=nickname,proto3" json:"nickname,omitempty"`
+	TotalDelta    int32                  `protobuf:"varint,4,opt,name=total_delta,json=totalDelta,proto3" json:"total_delta,omitempty"`
+	Rank          int32                  `protobuf:"varint,5,opt,name=rank,proto3" json:"rank,omitempty"` // 名次，1 起；并列同名次。
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GameSessionPlayer) Reset() {
+	*x = GameSessionPlayer{}
+	mi := &file_api_proto_history_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GameSessionPlayer) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GameSessionPlayer) ProtoMessage() {}
+
+func (x *GameSessionPlayer) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_history_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GameSessionPlayer.ProtoReflect.Descriptor instead.
+func (*GameSessionPlayer) Descriptor() ([]byte, []int) {
+	return file_api_proto_history_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *GameSessionPlayer) GetSeat() int32 {
+	if x != nil {
+		return x.Seat
+	}
+	return 0
+}
+
+func (x *GameSessionPlayer) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *GameSessionPlayer) GetNickname() string {
+	if x != nil {
+		return x.Nickname
+	}
+	return ""
+}
+
+func (x *GameSessionPlayer) GetTotalDelta() int32 {
+	if x != nil {
+		return x.TotalDelta
+	}
+	return 0
+}
+
+func (x *GameSessionPlayer) GetRank() int32 {
+	if x != nil {
+		return x.Rank
+	}
+	return 0
+}
+
 var File_api_proto_history_proto protoreflect.FileDescriptor
 
 const file_api_proto_history_proto_rawDesc = "" +
@@ -674,7 +1127,50 @@ const file_api_proto_history_proto_rawDesc = "" +
 	"\vsource_seat\x18\x04 \x01(\x05R\n" +
 	"sourceSeat\x12$\n" +
 	"\x05cards\x18\x05 \x03(\v2\x0e.daer.api.CardR\x05cards\x12\x16\n" +
-	"\x06detail\x18\x06 \x01(\tR\x06detailB*Z(github.com/muque777777/daer_code/api;apib\x06proto3"
+	"\x06detail\x18\x06 \x01(\tR\x06detail\"\x9f\x01\n" +
+	"\x16GameSessionListRequest\x12\x14\n" +
+	"\x05limit\x18\x01 \x01(\x05R\x05limit\x12\x16\n" +
+	"\x06cursor\x18\x02 \x01(\tR\x06cursor\x12\x19\n" +
+	"\bstart_ms\x18\x03 \x01(\x03R\astartMs\x12\x15\n" +
+	"\x06end_ms\x18\x04 \x01(\x03R\x05endMs\x12%\n" +
+	"\x0ecompetition_id\x18\x05 \x01(\tR\rcompetitionId\"t\n" +
+	"\x17GameSessionListResponse\x128\n" +
+	"\bsessions\x18\x01 \x03(\v2\x1c.daer.api.GameSessionSummaryR\bsessions\x12\x1f\n" +
+	"\vnext_cursor\x18\x02 \x01(\tR\n" +
+	"nextCursor\"\x9f\x03\n" +
+	"\x12GameSessionSummary\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x17\n" +
+	"\aroom_id\x18\x02 \x01(\tR\x06roomId\x12%\n" +
+	"\x0ecompetition_id\x18\x03 \x01(\tR\rcompetitionId\x12\x1b\n" +
+	"\tgame_mode\x18\x04 \x01(\tR\bgameMode\x12!\n" +
+	"\frounds_total\x18\x05 \x01(\x05R\vroundsTotal\x12)\n" +
+	"\x10completed_rounds\x18\x06 \x01(\x05R\x0fcompletedRounds\x12\x18\n" +
+	"\aaborted\x18\a \x01(\bR\aaborted\x12\x1d\n" +
+	"\n" +
+	"end_reason\x18\b \x01(\tR\tendReason\x12\x17\n" +
+	"\amy_seat\x18\t \x01(\x05R\x06mySeat\x12\x19\n" +
+	"\bmy_total\x18\n" +
+	" \x01(\x05R\amyTotal\x12\x12\n" +
+	"\x04rank\x18\v \x01(\x05R\x04rank\x12\x1d\n" +
+	"\n" +
+	"started_at\x18\f \x01(\x03R\tstartedAt\x12\x1f\n" +
+	"\vfinished_at\x18\r \x01(\x03R\n" +
+	"finishedAt\"6\n" +
+	"\x15GameSessionGetRequest\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\"\xbb\x01\n" +
+	"\x16GameSessionGetResponse\x126\n" +
+	"\asummary\x18\x01 \x01(\v2\x1c.daer.api.GameSessionSummaryR\asummary\x125\n" +
+	"\aplayers\x18\x02 \x03(\v2\x1b.daer.api.GameSessionPlayerR\aplayers\x122\n" +
+	"\x06rounds\x18\x03 \x03(\v2\x1a.daer.api.GameHistoryRoundR\x06rounds\"\x91\x01\n" +
+	"\x11GameSessionPlayer\x12\x12\n" +
+	"\x04seat\x18\x01 \x01(\x05R\x04seat\x12\x17\n" +
+	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x1a\n" +
+	"\bnickname\x18\x03 \x01(\tR\bnickname\x12\x1f\n" +
+	"\vtotal_delta\x18\x04 \x01(\x05R\n" +
+	"totalDelta\x12\x12\n" +
+	"\x04rank\x18\x05 \x01(\x05R\x04rankB*Z(github.com/muque777777/daer_code/api;apib\x06proto3"
 
 var (
 	file_api_proto_history_proto_rawDescOnce sync.Once
@@ -688,7 +1184,7 @@ func file_api_proto_history_proto_rawDescGZIP() []byte {
 	return file_api_proto_history_proto_rawDescData
 }
 
-var file_api_proto_history_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_api_proto_history_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_api_proto_history_proto_goTypes = []any{
 	(*GameHistoryListRequest)(nil),  // 0: daer.api.GameHistoryListRequest
 	(*GameHistoryListResponse)(nil), // 1: daer.api.GameHistoryListResponse
@@ -697,19 +1193,29 @@ var file_api_proto_history_proto_goTypes = []any{
 	(*GameHistoryGetResponse)(nil),  // 4: daer.api.GameHistoryGetResponse
 	(*GameHistoryPlayer)(nil),       // 5: daer.api.GameHistoryPlayer
 	(*GameHistoryAction)(nil),       // 6: daer.api.GameHistoryAction
-	(*Card)(nil),                    // 7: daer.api.Card
+	(*GameSessionListRequest)(nil),  // 7: daer.api.GameSessionListRequest
+	(*GameSessionListResponse)(nil), // 8: daer.api.GameSessionListResponse
+	(*GameSessionSummary)(nil),      // 9: daer.api.GameSessionSummary
+	(*GameSessionGetRequest)(nil),   // 10: daer.api.GameSessionGetRequest
+	(*GameSessionGetResponse)(nil),  // 11: daer.api.GameSessionGetResponse
+	(*GameSessionPlayer)(nil),       // 12: daer.api.GameSessionPlayer
+	(*Card)(nil),                    // 13: daer.api.Card
 }
 var file_api_proto_history_proto_depIdxs = []int32{
-	2, // 0: daer.api.GameHistoryListResponse.rounds:type_name -> daer.api.GameHistoryRound
-	2, // 1: daer.api.GameHistoryGetResponse.summary:type_name -> daer.api.GameHistoryRound
-	5, // 2: daer.api.GameHistoryGetResponse.players:type_name -> daer.api.GameHistoryPlayer
-	6, // 3: daer.api.GameHistoryGetResponse.actions:type_name -> daer.api.GameHistoryAction
-	7, // 4: daer.api.GameHistoryAction.cards:type_name -> daer.api.Card
-	5, // [5:5] is the sub-list for method output_type
-	5, // [5:5] is the sub-list for method input_type
-	5, // [5:5] is the sub-list for extension type_name
-	5, // [5:5] is the sub-list for extension extendee
-	0, // [0:5] is the sub-list for field type_name
+	2,  // 0: daer.api.GameHistoryListResponse.rounds:type_name -> daer.api.GameHistoryRound
+	2,  // 1: daer.api.GameHistoryGetResponse.summary:type_name -> daer.api.GameHistoryRound
+	5,  // 2: daer.api.GameHistoryGetResponse.players:type_name -> daer.api.GameHistoryPlayer
+	6,  // 3: daer.api.GameHistoryGetResponse.actions:type_name -> daer.api.GameHistoryAction
+	13, // 4: daer.api.GameHistoryAction.cards:type_name -> daer.api.Card
+	9,  // 5: daer.api.GameSessionListResponse.sessions:type_name -> daer.api.GameSessionSummary
+	9,  // 6: daer.api.GameSessionGetResponse.summary:type_name -> daer.api.GameSessionSummary
+	12, // 7: daer.api.GameSessionGetResponse.players:type_name -> daer.api.GameSessionPlayer
+	2,  // 8: daer.api.GameSessionGetResponse.rounds:type_name -> daer.api.GameHistoryRound
+	9,  // [9:9] is the sub-list for method output_type
+	9,  // [9:9] is the sub-list for method input_type
+	9,  // [9:9] is the sub-list for extension type_name
+	9,  // [9:9] is the sub-list for extension extendee
+	0,  // [0:9] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_history_proto_init() }
@@ -724,7 +1230,7 @@ func file_api_proto_history_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_history_proto_rawDesc), len(file_api_proto_history_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   7,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

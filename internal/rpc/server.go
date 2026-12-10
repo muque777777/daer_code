@@ -85,6 +85,9 @@ func NewServer(cfg Config) *Server {
 		"game_history_list": s.handleHistoryList,
 		"game_history_get":  s.handleHistoryGet,
 
+		"game_history_session_list": s.handleSessionList,
+		"game_history_session_get":  s.handleSessionGet,
+
 		"competition_list":          s.handleCompetitionList,
 		"competition_create":        s.handleCompetitionCreate,
 		"competition_apply":         s.handleCompetitionApply,

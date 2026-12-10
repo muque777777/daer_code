@@ -12,10 +12,11 @@ import (
 )
 
 type fakeHistory struct {
-	mu      sync.Mutex
-	records []database.RoundRecord
-	players [][]database.RoundPlayer
-	actions [][]database.RoundAction
+	mu       sync.Mutex
+	records  []database.RoundRecord
+	players  [][]database.RoundPlayer
+	actions  [][]database.RoundAction
+	sessions []database.SessionRecord
 }
 
 func (f *fakeHistory) SaveRound(_ context.Context, record database.RoundRecord, players []database.RoundPlayer, actions []database.RoundAction) error {
@@ -24,6 +25,13 @@ func (f *fakeHistory) SaveRound(_ context.Context, record database.RoundRecord, 
 	f.records = append(f.records, record)
 	f.players = append(f.players, append([]database.RoundPlayer(nil), players...))
 	f.actions = append(f.actions, append([]database.RoundAction(nil), actions...))
+	return nil
+}
+
+func (f *fakeHistory) SaveSession(_ context.Context, record database.SessionRecord, _ []database.SessionPlayer) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sessions = append(f.sessions, record)
 	return nil
 }
 
@@ -42,6 +50,23 @@ func (f *fakeHistory) wait(t *testing.T, timeout time.Duration) (database.RoundR
 	}
 	t.Fatal("round history was not saved")
 	return database.RoundRecord{}, nil, nil
+}
+
+func (f *fakeHistory) waitSession(t *testing.T, timeout time.Duration) database.SessionRecord {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		f.mu.Lock()
+		if len(f.sessions) > 0 {
+			record := f.sessions[0]
+			f.mu.Unlock()
+			return record
+		}
+		f.mu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("session history was not saved")
+	return database.SessionRecord{}
 }
 
 // startThreePlayerGame 创建房间、加入三人并推进到行牌阶段。
@@ -168,5 +193,94 @@ func TestSettlementHistoryUsesRoundAndMatchTotals(t *testing.T) {
 	}
 	if len(actions) == 0 {
 		t.Fatal("settlement should keep action log")
+	}
+}
+
+// TestCompletedSessionBroadcastsSettlementAndSavesHistory 打满一场后广播场结算并落库。
+func TestCompletedSessionBroadcastsSettlementAndSavesHistory(t *testing.T) {
+	store := &fakeHistory{}
+	manager := historyManager(store)
+	roomID, conns := startThreePlayerGame(t, manager)
+	room := manager.roomFor(conns[0].userID, roomID)
+	mark := conns[0].count()
+
+	var totalRounds int
+	if err := room.do(func() {
+		totalRounds = room.rounds
+		room.sessionID = "session-1"
+		room.sessionStartedAt = time.Now().Add(-time.Minute)
+		room.round = room.rounds
+		room.totalDeltas = []int{10, -4, -6}
+		room.roundSettled = true
+		room.status = StatusPlaying
+		room.settleSessionLocked("completed", true)
+		room.resetSession()
+		room.broadcastRoomState()
+	}); err != nil {
+		t.Fatalf("settle session: %v", err)
+	}
+
+	event := conns[0].findAfter(mark, func(ev *daerapi.RoomEvent) bool {
+		return ev.GetSessionResult() != nil
+	})
+	if event == nil {
+		t.Fatal("session result was not broadcast")
+	}
+	result := event.GetSessionResult()
+	if got := result.GetSessionId(); got != "session-1" {
+		t.Fatalf("session id = %q, want session-1", got)
+	}
+	if result.GetAborted() {
+		t.Fatal("completed session should not be aborted")
+	}
+	if got := result.GetCompletedRounds(); got != int32(totalRounds) {
+		t.Fatalf("completed rounds = %d, want %d", got, totalRounds)
+	}
+	if got := len(result.GetScores()); got != 3 {
+		t.Fatalf("scores = %d, want 3", got)
+	}
+	if got := result.GetRanks(); len(got) != 3 || got[0] != 1 || got[1] != 2 || got[2] != 3 {
+		t.Fatalf("ranks = %v, want [1 2 3]", got)
+	}
+
+	record := store.waitSession(t, 2*time.Second)
+	if record.SessionID != "session-1" || record.Aborted || record.EndReason != "completed" {
+		t.Fatalf("unexpected session record: %+v", record)
+	}
+	if record.CompletedRounds != record.RoundsTotal || record.RoundsTotal == 0 {
+		t.Fatalf("unexpected session rounds: completed=%d total=%d", record.CompletedRounds, record.RoundsTotal)
+	}
+}
+
+// TestVoteDissolveSavesAbortedSession 行牌中投票解散时按中断场落库，并与 RoomClosed 摘要一致。
+func TestVoteDissolveSavesAbortedSession(t *testing.T) {
+	store := &fakeHistory{}
+	manager := historyManager(store)
+	roomID, conns := startThreePlayerGame(t, manager)
+	ctx := context.Background()
+
+	for _, conn := range conns {
+		if err := manager.VoteDissolve(ctx, conn, roomID, true, ""); err != nil {
+			t.Fatalf("vote dissolve %s: %v", conn.userID, err)
+		}
+	}
+	closed := conns[0].find(func(ev *daerapi.RoomEvent) bool { return ev.GetClosed() != nil })
+	if closed == nil {
+		t.Fatal("room closed event not broadcast")
+	}
+	summary := closed.GetClosed().GetSummary()
+	if summary == nil || summary.GetSessionId() == "" {
+		t.Fatalf("closed summary should carry session id, got %+v", summary)
+	}
+
+	record := store.waitSession(t, 2*time.Second)
+	if !record.Aborted || record.EndReason != "voted" {
+		t.Fatalf("unexpected aborted session record: %+v", record)
+	}
+	if record.SessionID != summary.GetSessionId() {
+		t.Fatalf("session id mismatch: record=%q summary=%q", record.SessionID, summary.GetSessionId())
+	}
+	if record.CompletedRounds != int(summary.GetCompletedRounds()) {
+		t.Fatalf("completed rounds mismatch: record=%d summary=%d", record.CompletedRounds, summary.GetCompletedRounds())
 	}
 }

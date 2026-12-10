@@ -103,3 +103,67 @@ message GameHistoryAction {
   repeated Card cards = 5; // 该动作涉及的牌；含义随 type 变化，见上方说明。
   string detail = 6;       // 补充说明；前端可直接展示，也可按 type 自行渲染。
 }
+
+// ============================================================================
+// 场历史
+//
+// 对应 RPC：
+//   game_history_session_list -> GameSessionListRequest  / GameSessionListResponse
+//   game_history_session_get  -> GameSessionGetRequest   / GameSessionGetResponse
+//
+// 权限与牌局历史一致：列表只返回当前用户参与的场；详情只有参与者可查看；
+// 指定 competition_id 时调用者必须是该比赛的有效成员。
+// ============================================================================
+
+// GameSessionListRequest 查询当前用户的场历史列表。
+message GameSessionListRequest {
+  int32 limit = 1;    // 每页数量：<=0 默认 20，最大 50。
+  string cursor = 2;  // 上一页返回的 next_cursor；首次留空。
+  int64 start_ms = 3; // 起始时间（毫秒）；缺省或早于 30 天前按 30 天前处理。
+  int64 end_ms = 4;   // 结束时间（毫秒）；缺省为当前时间。
+  string competition_id = 5; // 可选，按比赛筛选。
+}
+
+// GameSessionListResponse 场历史列表。
+message GameSessionListResponse {
+  repeated GameSessionSummary sessions = 1; // 按结束时间倒序。
+  string next_cursor = 2;                   // 下一页游标；空表示没有更多。
+}
+
+// GameSessionSummary 一场牌在历史列表中的摘要（含查看者本人的战绩）。
+message GameSessionSummary {
+  string session_id = 1;      // 本场唯一 ID，可用于 game_history_session_get。
+  string room_id = 2;         // 房间号。
+  string competition_id = 3;  // 所属比赛 ID；空字符串表示不归属比赛。
+  string game_mode = 4;       // 玩法标识。
+  int32 rounds_total = 5;     // 本场设定局数。
+  int32 completed_rounds = 6; // 已结算局数。
+  bool aborted = 7;           // true=未打满即终止。
+  string end_reason = 8;      // completed/dissolved/voted/banned/timeout/owner_offline/insufficient_players。
+  int32 my_seat = 9;          // 查看者座位。
+  int32 my_total = 10;        // 查看者本场累计净得分。
+  int32 rank = 11;            // 查看者名次，1 起；0 表示未参与。
+  int64 started_at = 12;      // 本场开始时间（Unix 秒）。
+  int64 finished_at = 13;     // 本场结束时间（Unix 秒）。
+}
+
+// GameSessionGetRequest 查询单场详情。
+message GameSessionGetRequest {
+  string session_id = 1; // 必填，来自场结算或历史列表。
+}
+
+// GameSessionGetResponse 单场完整战绩与所属各局摘要。
+message GameSessionGetResponse {
+  GameSessionSummary summary = 1;
+  repeated GameSessionPlayer players = 2; // 按座位排序。
+  repeated GameHistoryRound rounds = 3;   // 该场各局摘要，按 round 升序。
+}
+
+// GameSessionPlayer 一场中单个玩家的总战绩。
+message GameSessionPlayer {
+  int32 seat = 1;
+  string user_id = 2;
+  string nickname = 3;
+  int32 total_delta = 4;
+  int32 rank = 5; // 名次，1 起；并列同名次。
+}

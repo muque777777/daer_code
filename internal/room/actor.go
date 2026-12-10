@@ -173,6 +173,13 @@ type Room struct {
 	lastResult   int
 	roundID      string
 
+	// 场（一场 = 房间内打满设定局数的一段牌局）的状态。
+	sessionID        string
+	sessionStartedAt time.Time
+	sessionSettled   bool
+	// lastSession 保留最近一场的场结算，供重连/进房快照恢复；下一场开始时清空。
+	lastSession *daerapi.SessionResult
+
 	history        HistoryStore
 	roundStartedAt time.Time
 	roundPersisted bool
@@ -744,6 +751,13 @@ func (r *Room) startGame() error {
 	r.roundID = newRoundID()
 	r.roundStartedAt = r.opts.Now()
 	r.roundPersisted = false
+	if r.round == 1 {
+		// 新一场开始：场 ID 与开始时间在这里生成，上一场结算保留到此刻才清空。
+		r.sessionID = newRoundID()
+		r.sessionStartedAt = r.roundStartedAt
+		r.sessionSettled = false
+		r.lastSession = nil
+	}
 	r.lastActionAt = r.opts.Now()
 	r.log.Info("round started", "round", r.round, "dealer", r.nextDeal, "round_id", r.roundID)
 
@@ -871,6 +885,8 @@ func (r *Room) dissolveLocked(reason string) {
 	if r.status == StatusDissolved {
 		return
 	}
+	// 先结算当前场（不广播场结算事件，终态由 RoomClosed.summary 统一承载）。
+	r.settleSessionLocked(reason, false)
 	summary := r.buildSessionSummaryLocked(r.status)
 	r.log.Info("room dissolved", "reason", reason)
 	r.status = StatusDissolved
@@ -1026,18 +1042,7 @@ func (r *Room) removeMemberLocked(userID string) {
 
 // buildSessionSummaryLocked 在清空成员前生成本场战绩。
 func (r *Room) buildSessionSummaryLocked(prevStatus string) *daerapi.SessionSummary {
-	completed := r.round
-	aborted := false
-	switch prevStatus {
-	case StatusPlaying:
-		completed = r.round - 1
-		if completed < 0 {
-			completed = 0
-		}
-		aborted = true
-	case StatusWaiting:
-		completed = 0
-	}
+	completed, aborted := r.sessionProgressLocked(prevStatus)
 	members := r.membersBySeat()
 	scores := make([]*daerapi.PlayerScore, 0, len(members))
 	for _, m := range members {
@@ -1057,7 +1062,109 @@ func (r *Room) buildSessionSummaryLocked(prevStatus string) *daerapi.SessionSumm
 		TotalRounds:     int32(r.rounds),
 		Scores:          scores,
 		Aborted:         aborted,
+		SessionId:       r.sessionID,
 	}
+}
+
+// sessionProgressLocked 返回本场已结算局数与是否中断；行牌中当前局未结算则不计入。
+func (r *Room) sessionProgressLocked(status string) (int, bool) {
+	switch status {
+	case StatusPlaying:
+		if r.roundSettled {
+			return r.round, false
+		}
+		completed := r.round - 1
+		if completed < 0 {
+			completed = 0
+		}
+		return completed, true
+	case StatusWaiting:
+		return 0, false
+	default:
+		return r.round, false
+	}
+}
+
+// settleSessionLocked 在场结束或终止时生成场结算：广播（可选）、保留最近一场并异步落库。
+// 同一场只处理一次；本场尚未开始（sessionID 为空）时直接返回。
+func (r *Room) settleSessionLocked(endReason string, broadcast bool) {
+	if r.sessionSettled || r.sessionID == "" {
+		return
+	}
+	completed, aborted := r.sessionProgressLocked(r.status)
+	if endReason == "completed" {
+		aborted = false
+	}
+	if endReason == "insufficient_players" {
+		aborted = true
+	}
+	finishedAt := r.opts.Now()
+	result := &daerapi.SessionResult{
+		RoomId:          r.id,
+		SessionId:       r.sessionID,
+		CompletedRounds: int32(completed),
+		TotalRounds:     int32(r.rounds),
+		Aborted:         aborted,
+		EndReason:       endReason,
+		StartedAt:       r.sessionStartedAt.Unix(),
+		FinishedAt:      finishedAt.Unix(),
+		Ranks:           r.sessionRanksLocked(),
+		ProtocolVersion: daerapi.ProtocolVersion,
+	}
+	for _, m := range r.membersBySeat() {
+		delta := 0
+		if m.seat >= 0 && m.seat < len(r.totalDeltas) {
+			delta = r.totalDeltas[m.seat]
+		}
+		result.Scores = append(result.Scores, &daerapi.PlayerScore{
+			Seat: int32(m.seat), UserId: m.userID, Nickname: m.nickname, Delta: int32(delta),
+		})
+	}
+	r.sessionSettled = true
+	r.lastSession = result
+	r.log.Info("session settled", "session_id", r.sessionID, "reason", endReason,
+		"completed", completed, "aborted", aborted)
+	if broadcast {
+		r.broadcast(protocol.KindRoom, &daerapi.RoomEvent{
+			Body: &daerapi.RoomEvent_SessionResult{SessionResult: result},
+		})
+	}
+	r.saveSessionHistory(result)
+	r.dirty = true
+}
+
+// sessionRanksLocked 按本场累计净得分计算名次（1 起，并列同名次），下标为座位号。
+func (r *Room) sessionRanksLocked() []int32 {
+	ranks := make([]int32, len(r.totalDeltas))
+	type entry struct {
+		seat  int
+		delta int
+	}
+	entries := make([]entry, 0, len(r.members))
+	for _, m := range r.membersBySeat() {
+		delta := 0
+		if m.seat >= 0 && m.seat < len(r.totalDeltas) {
+			delta = r.totalDeltas[m.seat]
+		}
+		entries = append(entries, entry{seat: m.seat, delta: delta})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].delta == entries[j].delta {
+			return entries[i].seat < entries[j].seat
+		}
+		return entries[i].delta > entries[j].delta
+	})
+	rank, prev := 0, 0
+	for i, e := range entries {
+		if i == 0 || e.delta != prev {
+			rank = i + 1
+			prev = e.delta
+		}
+		if e.seat >= 0 && e.seat < len(ranks) {
+			ranks[e.seat] = int32(rank)
+		}
+	}
+	return ranks
 }
 
 // resetOfflineTimersLocked 在房间状态切换时重置离线宽限，避免上一阶段的计时直接生效。
@@ -1355,8 +1462,13 @@ func (r *Room) finishRound() {
 	r.log.Info("round finished",
 		"round", r.round, "round_id", r.roundID, "continued", r.canContinue())
 	if !r.canContinue() {
-		// 本场已打完（或人数不足）：留在原房间回到准备阶段，
+		// 本场已打完（或人数不足）：先广播场结算，再留在原房间回到准备阶段；
 		// 所有人重新准备后直接开始下一场，无需退出大厅重新建房。
+		endReason := "completed"
+		if r.round < r.rounds {
+			endReason = "insufficient_players"
+		}
+		r.settleSessionLocked(endReason, true)
 		r.resetSession()
 	} else {
 		r.status = StatusBetweenRounds
@@ -1377,6 +1489,9 @@ func (r *Room) resetSession() {
 	r.finalRound = false
 	r.roundSettled = false
 	r.lastResult = 0
+	r.sessionID = ""
+	r.sessionStartedAt = time.Time{}
+	r.sessionSettled = false
 	for seat := range r.totalDeltas {
 		r.totalDeltas[seat] = 0
 	}

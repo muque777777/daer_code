@@ -59,6 +59,79 @@ func (s *Server) handleHistoryList(ctx context.Context, userID string, body []by
 	return resp, nil
 }
 
+// handleSessionList 查询当前用户的场历史列表。
+func (s *Server) handleSessionList(ctx context.Context, userID string, body []byte) (protoMessage, error) {
+	var req daerapi.GameSessionListRequest
+	if err := decode(body, &req); err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	end := now
+	if req.GetEndMs() > 0 {
+		end = time.UnixMilli(req.GetEndMs())
+		if end.After(now) {
+			end = now
+		}
+	}
+	start := end.Add(-historyWindow)
+	if req.GetStartMs() > 0 {
+		candidate := time.UnixMilli(req.GetStartMs())
+		if candidate.After(start) {
+			start = candidate
+		}
+	}
+	if !start.Before(end) {
+		start = end.Add(-historyWindow)
+	}
+	if req.GetCompetitionId() != "" {
+		ok, err := s.store.IsCompetitionMember(ctx, req.GetCompetitionId(), userID)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, apperr.New(apperr.CodeCompetitionMemberRequired, "not a member of the competition")
+		}
+	}
+
+	items, next, err := s.store.ListSessionsByUser(ctx, userID, int(req.GetLimit()), req.GetCursor(), database.HistoryFilter{
+		Start: start, End: end, CompetitionID: req.GetCompetitionId(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	resp := &daerapi.GameSessionListResponse{NextCursor: next}
+	for _, item := range items {
+		resp.Sessions = append(resp.Sessions, protoconv.SessionSummaryToProto(item))
+	}
+	return resp, nil
+}
+
+// handleSessionGet 查询单场详情；仅参与者可见。
+func (s *Server) handleSessionGet(ctx context.Context, userID string, body []byte) (protoMessage, error) {
+	var req daerapi.GameSessionGetRequest
+	if err := decode(body, &req); err != nil {
+		return nil, err
+	}
+	if req.GetSessionId() == "" {
+		return nil, apperr.New(apperr.CodeInvalidArgument, "session_id is required")
+	}
+	detail, err := s.store.GetSession(ctx, req.GetSessionId(), userID)
+	if errors.Is(err, database.ErrNotFound) {
+		return nil, apperr.New(apperr.CodeRoundNotFound, "session not found")
+	}
+	if err != nil {
+		return nil, err
+	}
+	resp := &daerapi.GameSessionGetResponse{Summary: protoconv.SessionSummaryToProto(detail.SessionSummary)}
+	for _, p := range detail.Players {
+		resp.Players = append(resp.Players, protoconv.SessionPlayerToProto(p))
+	}
+	for _, r := range detail.Rounds {
+		resp.Rounds = append(resp.Rounds, protoconv.RoundSummaryToProto(r))
+	}
+	return resp, nil
+}
+
 func (s *Server) handleHistoryGet(ctx context.Context, userID string, body []byte) (protoMessage, error) {
 	var req daerapi.GameHistoryGetRequest
 	if err := decode(body, &req); err != nil {

@@ -251,6 +251,10 @@ func (r *Room) snapshotProto(m *member) *daerapi.RoomSnapshot {
 			}
 		}
 	}
+	if r.lastSession != nil {
+		snapshot.HasLastSession = true
+		snapshot.LastSession = r.lastSession
+	}
 	return snapshot
 }
 

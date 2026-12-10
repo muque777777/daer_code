@@ -9,6 +9,185 @@ import (
 	"time"
 )
 
+// AdminSessionFilter 是管理后台场查询条件；时间按场结束时间过滤。
+type AdminSessionFilter struct {
+	UserID    string
+	RoomID    string
+	GameMode  string
+	EndReason string
+	From      time.Time
+	To        time.Time
+	Page      int
+	PageSize  int
+}
+
+// AdminSessionPlayer 是管理后台展示的场参与者战绩。
+type AdminSessionPlayer struct {
+	Seat       int    `json:"seat"`
+	UserID     string `json:"user_id"`
+	Nickname   string `json:"nickname"`
+	TotalDelta int    `json:"total_delta"`
+	Rank       int    `json:"rank"`
+}
+
+// AdminSessionSummary 是管理后台场列表中的一场摘要。
+type AdminSessionSummary struct {
+	SessionID       string               `json:"session_id"`
+	RoomID          string               `json:"room_id"`
+	CompetitionID   string               `json:"competition_id"`
+	GameMode        string               `json:"game_mode"`
+	RoundsTotal     int                  `json:"rounds_total"`
+	CompletedRounds int                  `json:"completed_rounds"`
+	Aborted         bool                 `json:"aborted"`
+	EndReason       string               `json:"end_reason"`
+	StartedAt       time.Time            `json:"started_at"`
+	FinishedAt      time.Time            `json:"finished_at"`
+	PlayerCount     int                  `json:"player_count"`
+	Players         []AdminSessionPlayer `json:"players"`
+}
+
+// AdminSessionRound 是场详情中的一局摘要；点击可按 round_id 查看单局详情。
+type AdminSessionRound struct {
+	RoundID    string    `json:"round_id"`
+	RoundNo    int       `json:"round_no"`
+	Reason     string    `json:"reason"`
+	WinnerSeat int       `json:"winner_seat"`
+	FinalRound bool      `json:"final_round"`
+	FinishedAt time.Time `json:"finished_at"`
+}
+
+// AdminSessionDetail 是管理后台单场详情。
+type AdminSessionDetail struct {
+	AdminSessionSummary
+	Rounds []AdminSessionRound `json:"rounds"`
+}
+
+// ListAdminSessionsPage 分页查询场记录，按结束时间倒序。
+func (s *Store) ListAdminSessionsPage(ctx context.Context, filter AdminSessionFilter) ([]AdminSessionSummary, int, error) {
+	page, pageSize := normalizePage(filter.Page, filter.PageSize)
+	where := []string{"1=1"}
+	args := []interface{}{}
+	if filter.UserID != "" {
+		args = append(args, filter.UserID)
+		where = append(where, fmt.Sprintf(`EXISTS (
+			SELECT 1 FROM daer_session_players x WHERE x.session_id = s.session_id AND x.user_id = $%d
+		)`, len(args)))
+	}
+	if filter.RoomID != "" {
+		args = append(args, filter.RoomID)
+		where = append(where, fmt.Sprintf("s.room_id = $%d", len(args)))
+	}
+	if filter.GameMode != "" {
+		args = append(args, filter.GameMode)
+		where = append(where, fmt.Sprintf("s.game_mode = $%d", len(args)))
+	}
+	if filter.EndReason != "" {
+		args = append(args, filter.EndReason)
+		where = append(where, fmt.Sprintf("s.end_reason = $%d", len(args)))
+	}
+	if !filter.From.IsZero() {
+		args = append(args, filter.From)
+		where = append(where, fmt.Sprintf("s.finished_at >= $%d", len(args)))
+	}
+	if !filter.To.IsZero() {
+		args = append(args, filter.To)
+		where = append(where, fmt.Sprintf("s.finished_at <= $%d", len(args)))
+	}
+	clause := " WHERE " + strings.Join(where, " AND ")
+
+	var total int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM daer_sessions s`+clause, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	args = append(args, pageSize, (page-1)*pageSize)
+	rows, err := s.db.QueryContext(ctx, `SELECT s.session_id, s.room_id, s.competition_id, s.game_mode,
+			s.rounds_total, s.completed_rounds, s.aborted, s.end_reason, s.started_at, s.finished_at,
+			(SELECT COUNT(*) FROM daer_session_players x WHERE x.session_id = s.session_id)
+		FROM daer_sessions s`+clause+fmt.Sprintf(`
+		ORDER BY s.finished_at DESC, s.session_id DESC
+		LIMIT $%d OFFSET $%d`, len(args)-1, len(args)), args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	var items []AdminSessionSummary
+	for rows.Next() {
+		var item AdminSessionSummary
+		if err = rows.Scan(&item.SessionID, &item.RoomID, &item.CompetitionID, &item.GameMode,
+			&item.RoundsTotal, &item.CompletedRounds, &item.Aborted, &item.EndReason,
+			&item.StartedAt, &item.FinishedAt, &item.PlayerCount); err != nil {
+			return nil, 0, err
+		}
+		players, err := s.sessionPlayers(ctx, item.SessionID)
+		if err != nil {
+			return nil, 0, err
+		}
+		item.Players = players
+		items = append(items, item)
+	}
+	return items, total, rows.Err()
+}
+
+// GetAdminSession 查询单场详情（不需要参与者身份，供管理后台使用）。
+func (s *Store) GetAdminSession(ctx context.Context, sessionID string) (*AdminSessionDetail, error) {
+	var detail AdminSessionDetail
+	err := s.db.QueryRowContext(ctx, `SELECT session_id, room_id, competition_id, game_mode,
+			rounds_total, completed_rounds, aborted, end_reason, started_at, finished_at
+		FROM daer_sessions WHERE session_id = $1`, sessionID).Scan(
+		&detail.SessionID, &detail.RoomID, &detail.CompetitionID, &detail.GameMode,
+		&detail.RoundsTotal, &detail.CompletedRounds, &detail.Aborted, &detail.EndReason,
+		&detail.StartedAt, &detail.FinishedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if detail.Players, err = s.sessionPlayers(ctx, sessionID); err != nil {
+		return nil, err
+	}
+	detail.PlayerCount = len(detail.Players)
+
+	rows, err := s.db.QueryContext(ctx, `SELECT round_id, round_no, reason, winner_seat, final_round, finished_at
+		FROM daer_rounds WHERE session_id = $1 ORDER BY round_no`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item AdminSessionRound
+		if err = rows.Scan(&item.RoundID, &item.RoundNo, &item.Reason, &item.WinnerSeat, &item.FinalRound, &item.FinishedAt); err != nil {
+			return nil, err
+		}
+		detail.Rounds = append(detail.Rounds, item)
+	}
+	return &detail, rows.Err()
+}
+
+// sessionPlayers 返回一场的全部玩家战绩，按名次与座位排序。
+func (s *Store) sessionPlayers(ctx context.Context, sessionID string) ([]AdminSessionPlayer, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT p.seat, p.user_id, COALESCE(u.nickname, ''), p.total_delta, p.rank_no
+		FROM daer_session_players p
+		LEFT JOIN daer_users u ON u.user_id = p.user_id
+		WHERE p.session_id = $1
+		ORDER BY p.rank_no, p.seat`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var players []AdminSessionPlayer
+	for rows.Next() {
+		var p AdminSessionPlayer
+		if err = rows.Scan(&p.Seat, &p.UserID, &p.Nickname, &p.TotalDelta, &p.Rank); err != nil {
+			return nil, err
+		}
+		players = append(players, p)
+	}
+	return players, rows.Err()
+}
+
 // AdminRoundFilter 是管理端牌局列表的筛选条件；空值表示不筛选。
 type AdminRoundFilter struct {
 	UserID   string

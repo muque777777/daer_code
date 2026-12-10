@@ -40,6 +40,8 @@ type Store interface {
 	SearchUsersPage(ctx context.Context, keyword string, page, pageSize int) ([]database.User, int, error)
 	ListAdminRoundsPage(ctx context.Context, filter database.AdminRoundFilter) ([]database.AdminRoundSummary, int, error)
 	GetAdminRound(ctx context.Context, roundID string) (*database.AdminRoundDetail, error)
+	ListAdminSessionsPage(ctx context.Context, filter database.AdminSessionFilter) ([]database.AdminSessionSummary, int, error)
+	GetAdminSession(ctx context.Context, sessionID string) (*database.AdminSessionDetail, error)
 }
 
 // MetricsStore 持久化并查询时序指标。
@@ -147,6 +149,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/users/{id}/unban", s.auth(withQueryTimeout(s.handleUnbanUser)))
 	mux.HandleFunc("GET /api/rounds", s.auth(withQueryTimeout(s.handleRounds)))
 	mux.HandleFunc("GET /api/rounds/{id}", s.auth(withQueryTimeout(s.handleRoundDetail)))
+	mux.HandleFunc("GET /api/game-sessions", s.auth(withQueryTimeout(s.handleGameSessions)))
+	mux.HandleFunc("GET /api/game-sessions/{id}", s.auth(withQueryTimeout(s.handleGameSessionDetail)))
 	mux.HandleFunc("GET /api/timeseries", s.auth(withQueryTimeout(s.handleTimeseries)))
 	mux.HandleFunc("GET /api/recharge/trend", s.auth(withQueryTimeout(s.handleRechargeTrend)))
 	mux.HandleFunc("GET /api/recharge/orders", s.auth(withQueryTimeout(s.handleRechargeOrders)))
@@ -538,6 +542,49 @@ func (s *Server) handleRoundDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		s.logError("get round", err)
+		writeError(w, http.StatusInternalServerError, "query failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, detail)
+}
+
+func (s *Server) handleGameSessions(w http.ResponseWriter, r *http.Request) {
+	page, pageSize := pageQuery(r)
+	filter := database.AdminSessionFilter{
+		UserID:    r.URL.Query().Get("user_id"),
+		RoomID:    r.URL.Query().Get("room_id"),
+		GameMode:  r.URL.Query().Get("game_mode"),
+		EndReason: r.URL.Query().Get("end_reason"),
+		From:      timeQuery(r, "from"),
+		To:        timeQuery(r, "to"),
+		Page:      page,
+		PageSize:  pageSize,
+	}
+	sessions, total, err := s.cfg.Store.ListAdminSessionsPage(r.Context(), filter)
+	if err != nil {
+		s.logError("list game sessions", err)
+		writeError(w, http.StatusInternalServerError, "query failed")
+		return
+	}
+	if sessions == nil {
+		sessions = []database.AdminSessionSummary{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sessions":  sessions,
+		"total":     total,
+		"page":      page,
+		"page_size": pageSize,
+	})
+}
+
+func (s *Server) handleGameSessionDetail(w http.ResponseWriter, r *http.Request) {
+	detail, err := s.cfg.Store.GetAdminSession(r.Context(), r.PathValue("id"))
+	if errors.Is(err, database.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "session not found")
+		return
+	}
+	if err != nil {
+		s.logError("get game session", err)
 		writeError(w, http.StatusInternalServerError, "query failed")
 		return
 	}

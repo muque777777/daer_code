@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	daerapi "github.com/muque777777/daer_code/api"
 	"github.com/muque777777/daer_code/internal/game"
 )
 
@@ -44,8 +45,13 @@ type roomSnapshot struct {
 	RoundStartedAt time.Time
 	RoundPersisted bool
 	LastActionAt   time.Time
-	Members        []memberSnapshot
-	Engine         *game.PersistState
+	// 场结算状态：重启后仍能恢复最近一场战绩与进行中的场 ID。
+	SessionID        string
+	SessionStartedAt time.Time
+	SessionSettled   bool
+	LastSession      *daerapi.SessionResult
+	Members          []memberSnapshot
+	Engine           *game.PersistState
 }
 
 type memberSnapshot struct {
@@ -68,28 +74,32 @@ func (r *Room) buildSnapshot() roomSnapshot {
 		})
 	}
 	snapshot := roomSnapshot{
-		Version:        snapshotVersion,
-		RoomID:         r.id,
-		OwnerID:        r.ownerID,
-		GameMode:       r.gameMode,
-		CompetitionID:  r.competitionID,
-		Rules:          r.rules,
-		Rounds:         r.rounds,
-		MaxPlayers:     r.maxPlayers,
-		Status:         r.status,
-		Epoch:          r.epoch,
-		Seq:            r.seq,
-		Round:          r.round,
-		NextDeal:       r.nextDeal,
-		TotalDeltas:    append([]int(nil), r.totalDeltas...),
-		RoundSettled:   r.roundSettled,
-		FinalRound:     r.finalRound,
-		LastResult:     r.lastResult,
-		RoundID:        r.roundID,
-		RoundStartedAt: r.roundStartedAt,
-		RoundPersisted: r.roundPersisted,
-		LastActionAt:   r.lastActionAt,
-		Members:        members,
+		Version:          snapshotVersion,
+		RoomID:           r.id,
+		OwnerID:          r.ownerID,
+		GameMode:         r.gameMode,
+		CompetitionID:    r.competitionID,
+		Rules:            r.rules,
+		Rounds:           r.rounds,
+		MaxPlayers:       r.maxPlayers,
+		Status:           r.status,
+		Epoch:            r.epoch,
+		Seq:              r.seq,
+		Round:            r.round,
+		NextDeal:         r.nextDeal,
+		TotalDeltas:      append([]int(nil), r.totalDeltas...),
+		RoundSettled:     r.roundSettled,
+		FinalRound:       r.finalRound,
+		LastResult:       r.lastResult,
+		RoundID:          r.roundID,
+		RoundStartedAt:   r.roundStartedAt,
+		RoundPersisted:   r.roundPersisted,
+		LastActionAt:     r.lastActionAt,
+		SessionID:        r.sessionID,
+		SessionStartedAt: r.sessionStartedAt,
+		SessionSettled:   r.sessionSettled,
+		LastSession:      r.lastSession,
+		Members:          members,
 	}
 	if r.engine != nil {
 		state := r.engine.ExportState()
@@ -224,41 +234,45 @@ func restoreRoom(snapshot roomSnapshot, opts Options) (*Room, error) {
 		lastActionAt = now
 	}
 	room := &Room{
-		id:              snapshot.RoomID,
-		ownerID:         snapshot.OwnerID,
-		gameMode:        snapshot.GameMode,
-		competitionID:   snapshot.CompetitionID,
-		rules:           snapshot.Rules,
-		rounds:          snapshot.Rounds,
-		maxPlayers:      snapshot.MaxPlayers,
-		status:          snapshot.Status,
-		epoch:           epoch,
-		members:         make(map[string]*member, len(snapshot.Members)),
-		round:           snapshot.Round,
-		nextDeal:        snapshot.NextDeal,
-		totalDeltas:     make([]int, snapshot.MaxPlayers),
-		roundSettled:    snapshot.RoundSettled,
-		finalRound:      snapshot.FinalRound,
-		lastResult:      snapshot.LastResult,
-		roundID:         snapshot.RoundID,
-		roundStartedAt:  snapshot.RoundStartedAt,
-		roundPersisted:  snapshot.RoundPersisted,
-		history:         opts.History,
-		lastActionAt:    lastActionAt,
-		lastPersistAt:   now,
-		recoveringUntil: now.Add(opts.RecoveryGrace),
-		cmds:            make(chan func(), 128),
-		quit:            make(chan struct{}),
-		snapCh:          make(chan []byte, 1),
-		snapStop:        make(chan struct{}),
-		snapDone:        make(chan struct{}),
-		opts:            opts,
-		log:             opts.Log.With("room_id", snapshot.RoomID),
-		store:           opts.Snapshots,
-		persistEvery:    opts.SnapshotInterval,
-		replayLimit:     opts.ReplayBufferSize,
-		acks:            make(map[int]uint32),
-		dedup:           make(map[string]time.Time),
+		id:               snapshot.RoomID,
+		ownerID:          snapshot.OwnerID,
+		gameMode:         snapshot.GameMode,
+		competitionID:    snapshot.CompetitionID,
+		rules:            snapshot.Rules,
+		rounds:           snapshot.Rounds,
+		maxPlayers:       snapshot.MaxPlayers,
+		status:           snapshot.Status,
+		epoch:            epoch,
+		members:          make(map[string]*member, len(snapshot.Members)),
+		round:            snapshot.Round,
+		nextDeal:         snapshot.NextDeal,
+		totalDeltas:      make([]int, snapshot.MaxPlayers),
+		roundSettled:     snapshot.RoundSettled,
+		finalRound:       snapshot.FinalRound,
+		lastResult:       snapshot.LastResult,
+		roundID:          snapshot.RoundID,
+		roundStartedAt:   snapshot.RoundStartedAt,
+		roundPersisted:   snapshot.RoundPersisted,
+		sessionID:        snapshot.SessionID,
+		sessionStartedAt: snapshot.SessionStartedAt,
+		sessionSettled:   snapshot.SessionSettled,
+		lastSession:      snapshot.LastSession,
+		history:          opts.History,
+		lastActionAt:     lastActionAt,
+		lastPersistAt:    now,
+		recoveringUntil:  now.Add(opts.RecoveryGrace),
+		cmds:             make(chan func(), 128),
+		quit:             make(chan struct{}),
+		snapCh:           make(chan []byte, 1),
+		snapStop:         make(chan struct{}),
+		snapDone:         make(chan struct{}),
+		opts:             opts,
+		log:              opts.Log.With("room_id", snapshot.RoomID),
+		store:            opts.Snapshots,
+		persistEvery:     opts.SnapshotInterval,
+		replayLimit:      opts.ReplayBufferSize,
+		acks:             make(map[int]uint32),
+		dedup:            make(map[string]time.Time),
 	}
 	copy(room.totalDeltas, snapshot.TotalDeltas)
 
