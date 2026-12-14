@@ -32,6 +32,14 @@ func connAvatar(conn Conn) string {
 	return ""
 }
 
+// connClientIP 读取连接携带的客户端 IP；未实现该方法的连接返回空串。
+func connClientIP(conn Conn) string {
+	if c, ok := conn.(interface{ ClientIP() string }); ok {
+		return c.ClientIP()
+	}
+	return ""
+}
+
 // newRoundID 生成一局唯一的 ID，用于历史落库与结算关联。
 func newRoundID() string {
 	var buf [12]byte

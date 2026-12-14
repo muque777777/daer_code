@@ -34,31 +34,37 @@ func (r *Room) roomStateProto() *daerapi.RoomState {
 			UserId:    m.userID,
 			Nickname:  m.nickname,
 			AvatarUrl: m.avatarURL,
-			// 未上报坐标或未处于冲突中时视为已完成确认。
-			LocationConfirmed: !m.located || !r.locationInvolvedLocked(m.userID) || m.confirmed,
+			// 未上报坐标、匹配房或未处于冲突中时视为已完成确认。
+			LocationConfirmed: r.isMatch || !m.located || !r.locationInvolvedLocked(m.userID) || m.confirmed,
 			Ready:             m.ready,
 			Seat:              proto.Int32(int32(m.seat)),
-			Trustee:           m.trustee,
+			Trustee:           m.trusteeActive(),
+			TrusteeMode:       m.trusteeMode,
 			OfflineDeadlineMs: offlineDeadlineMs,
 		})
 	}
 
 	conflicts := make([]*daerapi.LocationConflict, 0, len(r.locationPairs))
 	involved := make(map[string]bool, len(r.locationPairs)*2)
-	for _, p := range r.locationPairs {
-		conflicts = append(conflicts, &daerapi.LocationConflict{UserIdA: p.a, UserIdB: p.b})
-		involved[p.a] = true
-		involved[p.b] = true
+	// 匹配房不做防作弊，不输出任何位置冲突数据。
+	if !r.isMatch {
+		for _, p := range r.locationPairs {
+			conflicts = append(conflicts, &daerapi.LocationConflict{UserIdA: p.a, UserIdB: p.b})
+			involved[p.a] = true
+			involved[p.b] = true
+		}
 	}
 	conflictLocations := make([]*daerapi.PlayerLocation, 0, len(involved))
 	allLocations := make([]*daerapi.PlayerLocation, 0, len(members))
-	for _, m := range members {
-		if !m.located {
-			continue
-		}
-		allLocations = append(allLocations, &daerapi.PlayerLocation{UserId: m.userID, Lat: m.lat, Lng: m.lng})
-		if involved[m.userID] {
-			conflictLocations = append(conflictLocations, &daerapi.PlayerLocation{UserId: m.userID, Lat: m.lat, Lng: m.lng})
+	if !r.isMatch {
+		for _, m := range members {
+			if !m.located {
+				continue
+			}
+			allLocations = append(allLocations, &daerapi.PlayerLocation{UserId: m.userID, Lat: m.lat, Lng: m.lng})
+			if involved[m.userID] {
+				conflictLocations = append(conflictLocations, &daerapi.PlayerLocation{UserId: m.userID, Lat: m.lat, Lng: m.lng})
+			}
 		}
 	}
 
@@ -97,6 +103,8 @@ func (r *Room) roomStateProto() *daerapi.RoomState {
 		Locations:              allLocations,
 		ProtocolVersion:        daerapi.ProtocolVersion,
 		DissolveVote:           dissolveVote,
+		Matchmaking:            r.isMatch,
+		Training:               r.training,
 	}
 	if !r.voteCooldownUntil.IsZero() {
 		state.VoteCooldownUntilMs = r.voteCooldownUntil.UnixMilli()

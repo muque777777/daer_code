@@ -53,6 +53,8 @@ type Session struct {
 	nickMu   sync.RWMutex
 	nickname string
 	avatar   string
+	// clientIP 是握手时的真实客户端 IP，供房间层风控使用；不做展示。
+	clientIP string
 	cfg      Config
 	router   Router
 	dir      *sessionDirectory
@@ -139,6 +141,12 @@ func (s *Session) Avatar() string {
 	defer s.nickMu.RUnlock()
 	return s.avatar
 }
+
+// ClientIP 返回握手时的客户端 IP，供房间层风控使用。
+func (s *Session) ClientIP() string { return s.clientIP }
+
+// setClientIP 在握手完成后记录客户端 IP。
+func (s *Session) setClientIP(ip string) { s.clientIP = ip }
 
 // setNickname 在资料变更后刷新展示昵称，后续 Join 指令携带新值。
 func (s *Session) setNickname(nickname string) {
@@ -449,6 +457,18 @@ func (s *Session) dispatchRoom(frame protocol.Frame) error {
 			return errMalformedFrame
 		}
 		err = s.router.Create(s.ctx, s, body.Create)
+	case *daerapi.RoomCmd_Match:
+		if body.Match == nil {
+			return errMalformedFrame
+		}
+		err = s.router.Match(s.ctx, s, body.Match)
+	case *daerapi.RoomCmd_ChangeTable:
+		err = s.router.ChangeTable(s.ctx, s)
+	case *daerapi.RoomCmd_SetTrustee:
+		if body.SetTrustee == nil {
+			return errMalformedFrame
+		}
+		err = s.router.SetTrustee(s.ctx, s, body.SetTrustee, cmd.GetClientMsgId())
 	case *daerapi.RoomCmd_Join:
 		if body.Join == nil {
 			return errMalformedFrame

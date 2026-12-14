@@ -67,6 +67,10 @@ func (f *fakeStore) GetAdminSession(_ context.Context, sessionID string) (*datab
 	return f.session, nil
 }
 
+func (f *fakeStore) ListAntiCheatEvents(context.Context, int, int) ([]database.AntiCheatEvent, error) {
+	return nil, nil
+}
+
 type fakeRooms struct {
 	views []room.RoomView
 }

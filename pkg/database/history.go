@@ -115,6 +115,9 @@ var migrations = []migration{
 	roundHistoryPartitionMigration,
 	userBanMigration,
 	sessionSchemaMigration,
+	botSchemaMigration,
+	antiCheatSchemaMigration,
+	voiceSchemaMigration,
 }
 
 // compactSchemaMigration 按目标体量（注册千万、日活五十万、同时在线五万）精简字段：
@@ -317,6 +320,7 @@ type RoundPlayer struct {
 	Seat       int    `json:"seat"`
 	UserID     string `json:"user_id"`
 	Nickname   string `json:"nickname"`
+	AvatarURL  string `json:"avatar_url"`
 	Delta      int    `json:"delta"`
 	MatchTotal int    `json:"match_total"`
 	IsWinner   bool   `json:"is_winner"`
@@ -380,6 +384,7 @@ type SessionPlayer struct {
 	Seat       int    `json:"seat"`
 	UserID     string `json:"user_id"`
 	Nickname   string `json:"nickname"`
+	AvatarURL  string `json:"avatar_url"`
 	TotalDelta int    `json:"total_delta"`
 	Rank       int    `json:"rank"`
 }
@@ -753,7 +758,8 @@ func (s *Store) GetSession(ctx context.Context, sessionID, userID string) (*Sess
 		return nil, err
 	}
 
-	rows, err := s.db.QueryContext(ctx, `SELECT p.seat, p.user_id, COALESCE(u.nickname, ''), p.total_delta, p.rank_no
+	rows, err := s.db.QueryContext(ctx, `SELECT p.seat, p.user_id, COALESCE(u.nickname, ''), COALESCE(u.avatar_url, ''),
+		p.total_delta, p.rank_no
 		FROM daer_session_players p
 		LEFT JOIN daer_users u ON u.user_id = p.user_id
 		WHERE p.session_id = $1
@@ -764,7 +770,7 @@ func (s *Store) GetSession(ctx context.Context, sessionID, userID string) (*Sess
 	defer rows.Close()
 	for rows.Next() {
 		var p SessionPlayer
-		if err = rows.Scan(&p.Seat, &p.UserID, &p.Nickname, &p.TotalDelta, &p.Rank); err != nil {
+		if err = rows.Scan(&p.Seat, &p.UserID, &p.Nickname, &p.AvatarURL, &p.TotalDelta, &p.Rank); err != nil {
 			return nil, err
 		}
 		detail.Players = append(detail.Players, p)
@@ -807,7 +813,7 @@ func (s *Store) sessionRounds(ctx context.Context, sessionID, userID string) ([]
 }
 
 func (s *Store) roundPlayers(ctx context.Context, roundID string, finishedAt time.Time) ([]RoundPlayer, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT p.seat, p.user_id, COALESCE(u.nickname, ''),
+	rows, err := s.db.QueryContext(ctx, `SELECT p.seat, p.user_id, COALESCE(u.nickname, ''), COALESCE(u.avatar_url, ''),
 		p.delta, p.match_total
 		FROM daer_round_players p
 		LEFT JOIN daer_users u ON u.user_id = p.user_id
@@ -821,7 +827,7 @@ func (s *Store) roundPlayers(ctx context.Context, roundID string, finishedAt tim
 	var players []RoundPlayer
 	for rows.Next() {
 		var p RoundPlayer
-		if err = rows.Scan(&p.Seat, &p.UserID, &p.Nickname, &p.Delta, &p.MatchTotal); err != nil {
+		if err = rows.Scan(&p.Seat, &p.UserID, &p.Nickname, &p.AvatarURL, &p.Delta, &p.MatchTotal); err != nil {
 			return nil, err
 		}
 		players = append(players, p)

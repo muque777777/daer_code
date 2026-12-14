@@ -9,10 +9,15 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
-const defaultEndpoint = "https://api.weixin.qq.com/sns/jscode2session"
+const (
+	defaultEndpoint           = "https://api.weixin.qq.com/sns/jscode2session"
+	defaultTokenEndpoint      = "https://api.weixin.qq.com/cgi-bin/token"
+	defaultMediaCheckEndpoint = "https://api.weixin.qq.com/wxa/media_check_async"
+)
 
 // ErrConfigMissing 表示微信 AppID / AppSecret 未配置。
 var ErrConfigMissing = errors.New("wechat appid/appsecret not configured")
@@ -74,18 +79,26 @@ func IsConfigError(err error) bool {
 
 // Client 调用微信小程序服务端接口。
 type Client struct {
-	appID      string
-	appSecret  string
-	endpoint   string
-	httpClient *http.Client
+	appID              string
+	appSecret          string
+	endpoint           string
+	tokenEndpoint      string
+	mediaCheckEndpoint string
+	httpClient         *http.Client
+
+	tokenMu        sync.Mutex
+	token          string
+	tokenExpiresAt time.Time
 }
 
 func NewClient(appID, appSecret string) *Client {
 	return &Client{
-		appID:      strings.TrimSpace(appID),
-		appSecret:  strings.TrimSpace(appSecret),
-		endpoint:   defaultEndpoint,
-		httpClient: &http.Client{Timeout: 5 * time.Second},
+		appID:              strings.TrimSpace(appID),
+		appSecret:          strings.TrimSpace(appSecret),
+		endpoint:           defaultEndpoint,
+		tokenEndpoint:      defaultTokenEndpoint,
+		mediaCheckEndpoint: defaultMediaCheckEndpoint,
+		httpClient:         &http.Client{Timeout: 5 * time.Second},
 	}
 }
 

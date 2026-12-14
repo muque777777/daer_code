@@ -358,7 +358,7 @@ func enterBetweenRounds(t *testing.T, manager *Manager, roomID, userID string) {
 		room.round = 1
 		for _, m := range room.members {
 			m.ready = false
-			m.trustee = false
+			m.trusteeAuto = false
 		}
 		room.broadcastRoomState()
 	}); err != nil {

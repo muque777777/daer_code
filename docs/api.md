@@ -1087,7 +1087,8 @@ WebSocket 消息分两类：Nakama 原生传输层帧（负责连接、进房与
 | `103` | `ROOM_EVENT_SNAPSHOT` | 服务端 → 客户端 | `RoomSnapshot` | 进房 / 重连 | 仅私发给进入者，一次性恢复房间、牌局与结算 |
 | `200` | `GAME_EVENT_STATE` | 服务端 → 客户端 | `GameState` | 行牌状态变化 | 按玩家私发，仅含自己的 `self_hand` |
 | `201` | `GAME_EVENT_RESULT` | 服务端 → 客户端 | `GameResult` | 一局结束 / 血战中间胡 | 全房广播 |
-| `202` | `GAME_EVENT_VOICE` | 服务端 → 客户端 | `VoiceEvent` | 有人发送 `GAME_OP_VOICE` | 全房广播，含发送者座位、昵称、`voice_id` 与文本 |
+| `202` | `GAME_EVENT_VOICE` | 服务端 → 客户端 | `VoiceEvent` | 有人发送 `GAME_OP_VOICE` | 全房广播，含发送者座位、昵称、预设 `voice_id` 或录音 `voice_key` + `url` |
+| `203` | `GAME_EVENT_VOICE_REVOKED` | 服务端 → 客户端 | `VoiceRevokedEvent` | 录音语音被举报或审核不通过 | 全房广播，客户端应停止播放并移除该条语音 |
 
 > 行牌 opCode 从 `10` 起编号，避免与 `ROOM_OP_READY(1)` 冲突。完整行牌算法见 [`docs/行牌算法.md`](./行牌算法.md)。
 
@@ -1130,12 +1131,30 @@ WebSocket 消息分两类：Nakama 原生传输层帧（负责连接、进房与
 - 确认状态按「房间 + user_id」保存在房间内，跨局、跨场保留，因此同一房间相同用户进行第二场时无需再次确认；只有新建房间才重新开始。
 - 玩家离开后冲突自动重算；若冲突消失，`location_confirm_pending` 归零，无需再确认即可开局。
 
-**预设语音**
+**语音消息**
 
-- 任意房间阶段（`waiting` / `playing` / `between_rounds`）都可以发送 `GAME_OP_VOICE(20)`，payload 为 `VoiceRequest`；客户端只能提交预设编号，不接受自定义文本。
-- 服务端校验编号后向全房广播 `GAME_EVENT_VOICE(202)`，`VoiceEvent` 携带发送者座位、昵称、`voice_id` 与服务端预设文本；客户端按 `voice_id` 播放本地音频并展示字幕。
+- 任意房间阶段（`waiting` / `playing` / `between_rounds`）都可以发送 `GAME_OP_VOICE(20)`，payload 为 `VoiceRequest`。
+- 两种模式二选一：
+  - **预设语音**：`voice_id > 0`，由服务端下发文本，客户端播放本地音频；客户端不能提交自定义文本。
+  - **录音语音**：`voice_key` 为 `voice_upload` 返回的 ID，音频保留 24 小时，先发后审。
+- 服务端校验后向全房广播 `GAME_EVENT_VOICE(202)`；客户端按 `voice_id` 播放本地音频，或按 `url` 拉取录音。
 - 语音不推进牌局，也不刷新房间无行动计时，不能用于保持房间存活。
-- 内置预设如下（编号不可随意调整，需与客户端音频 `audio/voice-<id>.m4a` 一一对应）：
+
+**录音语音上传与举报**
+
+| RPC | 说明 |
+| --- | --- |
+| `POST /api/v1/rpc/voice_upload` | 裸 protobuf `VoiceUploadRequest`，返回 `VoiceUploadResponse`；成功后把 `voice_key` 通过 `GAME_OP_VOICE` 广播 |
+| `POST /api/v1/rpc/voice_report` | 裸 protobuf `VoiceReportRequest`；举报后立即撤回并删除音频 |
+
+- 上传接口需要 `Authorization: Bearer <access_token>`，与其他 RPC 一致。
+- 音频上限 256KB、时长上限 60 秒、每人每日 50 条（均可通过环境变量调整）。
+- 上传成功后服务端异步调用微信 `mediaCheckAsync`；审核结果 `risky` 或玩家举报时，服务端向房间广播 `GAME_EVENT_VOICE_REVOKED(203)` 并删除音频。
+- 播放地址为 `/api/v1/voice/media/{voice_key}?exp=..&sig=..`，带 HMAC 时效签名，默认 1 小时有效。
+
+**预设语音编号**
+
+内置预设如下（编号不可随意调整，需与客户端音频 `audio/voice-<id>.m4a` 一一对应）：
 
 | voice_id | 文本 |
 | --- | --- |
@@ -1150,15 +1169,26 @@ WebSocket 消息分两类：Nakama 原生传输层帧（负责连接、进房与
 
 ```proto
 message VoiceRequest { // op_code=20
-  int32 voice_id = 1; // 预设语音编号，1 起
+  int32 voice_id = 1;    // 预设语音编号，1 起
+  string voice_key = 2;  // 录音语音 ID；预设语音留空
+  int32 duration_ms = 3; // 录音时长（毫秒）
 }
 
 message VoiceEvent { // op_code=202
-  int32 seat = 1;      // 发送者座位号
-  string user_id = 2;  // 发送者 user_id
-  string nickname = 3; // 发送者昵称
-  int32 voice_id = 4;  // 预设语音编号
-  string text = 5;     // 预设语音文本
+  int32 seat = 1;        // 发送者座位号
+  string user_id = 2;    // 发送者 user_id
+  string nickname = 3;   // 发送者昵称
+  int32 voice_id = 4;    // 预设语音编号
+  string text = 5;       // 预设语音文本
+  string voice_key = 6;  // 录音语音 ID；预设语音为空
+  int32 duration_ms = 7; // 录音时长（毫秒）
+  string url = 8;        // 录音音频下载地址（带时效签名）
+}
+
+message VoiceRevokedEvent { // op_code=203
+  string voice_key = 1; // 被撤回的语音 ID
+  string user_id = 2;   // 发送者 user_id
+  string reason = 3;    // report / media_check_risky / expired
 }
 ```
 

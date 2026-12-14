@@ -421,3 +421,7 @@ func (stubAdminStore) ListAdminSessionsPage(context.Context, database.AdminSessi
 func (stubAdminStore) GetAdminSession(context.Context, string) (*database.AdminSessionDetail, error) {
 	return nil, nil
 }
+
+func (stubAdminStore) ListAntiCheatEvents(context.Context, int, int) ([]database.AntiCheatEvent, error) {
+	return nil, nil
+}

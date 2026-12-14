@@ -75,8 +75,28 @@ type Options struct {
 	OnMemberRemoved func(userID, roomID string)
 	// History 负责把每局结算与行牌记录落库；为空时关闭历史写入。
 	History HistoryStore
+	// RiskHistory 负责风控历史比对与提示落库；为空时只做本地 IP/位置评分。
+	RiskHistory RiskHistory
+	// VoiceValidate 在录音语音广播前校验 voice_key 的归属与状态；nil 时只做格式校验。
+	VoiceValidate func(ctx context.Context, userID, roomID, voiceKey string) error
+	// VoiceURL 生成录音语音的播放地址；nil 时 url 留空，客户端将无法播放。
+	VoiceURL func(voiceKey string) string
 	// Alert 用于房间 actor panic 等需要人工介入的事件；nil 时只写日志。
 	Alert *alert.Notifier
+	// NodeID 是本进程的集群节点 ID，写入匹配池供网关选择房间属主。
+	NodeID string
+	// MatchPool 用于发布匹配房摘要；为空时禁用匹配模式。
+	MatchPool MatchPool
+	// Bots 为机器人账号租约池；为空时禁用训练房与匹配房补位。
+	Bots BotPool
+	// DisableMatchBots 为真时匹配房不再补充机器人，训练房不受影响。
+	DisableMatchBots bool
+	// BotFillMin / BotFillMax 是最后一个真人进入后补位机器人的等待区间。
+	BotFillMin time.Duration
+	BotFillMax time.Duration
+	// BotActMin / BotActMax 是匹配房机器人的出牌思考区间；训练房固定 1 秒。
+	BotActMin time.Duration
+	BotActMax time.Duration
 }
 
 func (o *Options) applyDefaults() {
@@ -119,6 +139,18 @@ func (o *Options) applyDefaults() {
 	if o.ReplayBufferSize <= 0 {
 		o.ReplayBufferSize = defaultReplayBufferSize
 	}
+	if o.BotFillMin <= 0 {
+		o.BotFillMin = 15 * time.Second
+	}
+	if o.BotFillMax < o.BotFillMin {
+		o.BotFillMax = o.BotFillMin
+	}
+	if o.BotActMin <= 0 {
+		o.BotActMin = 500 * time.Millisecond
+	}
+	if o.BotActMax < o.BotActMin {
+		o.BotActMax = o.BotActMin
+	}
 }
 
 type member struct {
@@ -137,9 +169,35 @@ type member struct {
 	locationAt time.Time
 	// offlineSince 是本次掉线开始时间；零值表示在线。
 	offlineSince time.Time
-	// trustee 表示行牌中掉线超过宽限期，由服务端代打。
-	trustee bool
+	// trusteeMode 是玩家手动选择的服务端托管模式：空/normal/smart。
+	trusteeMode string
+	// trusteeAuto 表示因掉线被服务端自动托管（普通托管）；重连后清除。
+	trusteeAuto bool
+	// isBot 表示该座位由机器人池账号占用；机器人无连接但视为在线。
+	isBot bool
+	// botActAt 是机器人本次行动的到期时间；零值表示尚未开始思考。
+	botActAt time.Time
+	// clientIP 是握手时网关解析的客户端 IP，仅用于风控提示。
+	clientIP string
 }
+
+// trusteeActive 报告服务端是否应代该玩家出牌。
+func (m *member) trusteeActive() bool {
+	return m.trusteeMode != "" || m.trusteeAuto
+}
+
+// trusteeKind 返回实际生效的托管模式；自动托管固定为普通托管。
+func (m *member) trusteeKind() string {
+	if m.trusteeMode == trusteeModeSmart {
+		return trusteeModeSmart
+	}
+	return trusteeModeNormal
+}
+
+const (
+	trusteeModeNormal = "normal"
+	trusteeModeSmart  = "smart"
+)
 
 // dissolveVote 是行牌中的解散投票状态。
 type dissolveVote struct {
@@ -172,6 +230,18 @@ type Room struct {
 	finalRound   bool
 	lastResult   int
 	roundID      string
+
+	// 训练房：1 真人 + 2 机器人，机器人明示身份并跨场次常驻。
+	training bool
+	// 匹配房：无房主，固定 3 人；一场结束后保留房间重新准备。
+	isMatch          bool
+	matchFingerprint string
+	matchRequest     []byte
+	createdAt        time.Time
+	// lastMatchSync 是最近一次向匹配池写摘要的时间。
+	lastMatchSync time.Time
+	// botFillDeadline 是匹配房等待补位机器人的到期时间；零值表示不计时。
+	botFillDeadline time.Time
 
 	// 场（一场 = 房间内打满设定局数的一段牌局）的状态。
 	sessionID        string
@@ -214,6 +284,8 @@ type Room struct {
 	dedup map[string]time.Time
 	// locationPairs 是当前在线玩家之间的位置相近关系。
 	locationPairs []locationPair
+	// risk 缓存每对玩家的风控评分与历史比对结果，仅用于提示。
+	risk map[string]*riskEntry
 
 	cmds     chan func()
 	quit     chan struct{}
@@ -253,6 +325,7 @@ func newRoom(id string, epoch uint16, owner Conn, req *daerapi.CreateRoomRequest
 		rules:          rules,
 		rounds:         rounds,
 		maxPlayers:     defaultMaxPlayers,
+		training:       req.GetTraining(),
 		status:         StatusWaiting,
 		members:        make(map[string]*member),
 		totalDeltas:    make([]int, defaultMaxPlayers),
@@ -279,6 +352,7 @@ func newRoom(id string, epoch uint16, owner Conn, req *daerapi.CreateRoomRequest
 		sessionID: owner.SessionID(),
 		nickname:  connNickname(owner),
 		avatarURL: connAvatar(owner),
+		clientIP:  connClientIP(owner),
 		seat:      0,
 		conn:      owner,
 		confirmed: true,
@@ -500,14 +574,19 @@ func (r *Room) joinLocked(conn Conn, lat, lng float64) error {
 		m.sessionID = conn.SessionID()
 		m.nickname = connNickname(conn)
 		m.avatarURL = connAvatar(conn)
+		if ip := connClientIP(conn); ip != "" {
+			m.clientIP = ip
+		}
 		m.offlineSince = time.Time{}
-		m.trustee = false
+		m.trusteeAuto = false
 		r.lastActionAt = r.opts.Now()
 		if r.applyLocationLocked(m, lat, lng) {
 			r.refreshLocationLocked(true)
+			r.assessAntiCheatLocked()
 		}
 		r.broadcastRoomState()
 		r.sendSnapshot(m)
+		r.syncMatchLocked()
 		r.log.Debug("player reconnected",
 			"user_id", userID, "seat", m.seat, "session_id", conn.SessionID())
 		return nil
@@ -519,17 +598,21 @@ func (r *Room) joinLocked(conn Conn, lat, lng float64) error {
 		return ErrRoomStarted
 	}
 	if len(r.members) >= r.maxPlayers {
-		return ErrRoomFull
+		// 匹配房等待阶段允许真人顶替机器人，保持满员但不影响匹配体验。
+		if !r.isMatch || !r.evictBotLocked() {
+			return ErrRoomFull
+		}
 	}
 	seat := r.nextSeat()
 	if seat < 0 {
 		return ErrRoomFull
 	}
-	m := &member{userID: userID, sessionID: conn.SessionID(), nickname: connNickname(conn), avatarURL: connAvatar(conn), seat: seat, conn: conn, confirmed: true}
+	m := &member{userID: userID, sessionID: conn.SessionID(), nickname: connNickname(conn), avatarURL: connAvatar(conn), clientIP: connClientIP(conn), seat: seat, conn: conn, confirmed: true}
 	r.members[userID] = m
 	r.log.Info("player joined",
 		"user_id", userID, "seat", seat, "session_id", conn.SessionID())
-	if r.ownerID == "" {
+	// 匹配房没有房主：不记录 owner，避免前端展示房主与单方解散。
+	if r.ownerID == "" && !r.isMatch {
 		r.ownerID = userID
 	}
 	r.lastActionAt = r.opts.Now()
@@ -539,14 +622,21 @@ func (r *Room) joinLocked(conn Conn, lat, lng float64) error {
 	}
 	r.broadcastRoomState()
 	r.sendSnapshot(m)
+	// 真人进入后重新计时补位：让新玩家有机会等到真人而不是立刻塞入机器人。
+	r.scheduleBotFillLocked()
+	r.syncMatchLocked()
 	if joined {
-		r.broadcastLocationConflict()
+		r.assessAntiCheatLocked()
 	}
 	return nil
 }
 
 // applyLocationLocked 记录玩家坐标；非法坐标或异常跳变会被忽略。返回是否更新了坐标。
 func (r *Room) applyLocationLocked(m *member, lat, lng float64) bool {
+	// 匹配房不做防作弊：不采集坐标、不做位置相近判定。
+	if r.isMatch {
+		return false
+	}
 	if !validCoords(lat, lng) {
 		return false
 	}
@@ -567,6 +657,10 @@ func (r *Room) applyLocationLocked(m *member, lat, lng float64) bool {
 // refreshLocationLocked 重新计算位置相近关系；reset 为 true 时会清空涉及玩家的确认状态。
 // 返回当前是否存在新的冲突（用于决定是否广播提示）。
 func (r *Room) refreshLocationLocked(reset bool) bool {
+	// 匹配房不做防作弊，直接跳过位置相近计算。
+	if r.isMatch {
+		return false
+	}
 	members := r.membersBySeat()
 	pairs := make([]locationPair, 0)
 	involved := make(map[string]bool)
@@ -642,42 +736,6 @@ func (r *Room) locationPendingLocked() int {
 	return pending
 }
 
-// broadcastLocationConflict 向全房提示位置相近玩家（仅昵称与坐标）。
-func (r *Room) broadcastLocationConflict() {
-	if len(r.locationPairs) == 0 {
-		return
-	}
-	involved := make(map[string]*member)
-	for _, p := range r.locationPairs {
-		if m := r.members[p.a]; m != nil {
-			involved[p.a] = m
-		}
-		if m := r.members[p.b]; m != nil {
-			involved[p.b] = m
-		}
-	}
-	members := r.membersBySeat()
-	nicknames := make([]string, 0, len(involved))
-	locations := make([]*daerapi.PlayerLocation, 0, len(involved))
-	seen := make(map[string]bool)
-	for _, m := range members {
-		if _, ok := involved[m.userID]; !ok || seen[m.userID] {
-			continue
-		}
-		seen[m.userID] = true
-		nicknames = append(nicknames, m.nickname)
-		if m.located {
-			locations = append(locations, &daerapi.PlayerLocation{UserId: m.userID, Lat: m.lat, Lng: m.lng})
-		}
-	}
-	r.broadcast(protocol.KindRoom, &daerapi.RoomEvent{
-		Body: &daerapi.RoomEvent_LocationConflict{LocationConflict: &daerapi.LocationConflictEvent{
-			Nicknames: nicknames,
-			Players:   locations,
-		}},
-	})
-}
-
 // refreshProfileLocked 用最新昵称替换成员展示名；昵称未变化时不产生广播。
 func (r *Room) refreshProfileLocked(userID, nickname string) {
 	m := r.members[userID]
@@ -703,14 +761,39 @@ func (r *Room) setReady(userID string, ready bool) error {
 	m.ready = ready
 	r.lastActionAt = r.opts.Now()
 	r.broadcastRoomState()
+	r.syncMatchLocked()
 	if !r.allReady() {
 		return nil
 	}
-	// 存在位置相近但未确认的玩家时暂缓开局，待其确认后由 locationConfirm 推进。
-	if r.locationPendingLocked() > 0 {
-		return nil
-	}
+	// 位置相近只做提示，不再阻塞开局。
 	return r.startGame()
+}
+
+// setTrustee 设置玩家手动托管模式；托管后由服务端代打，直到关闭。
+func (r *Room) setTrustee(userID string, req *daerapi.SetTrusteeRequest) error {
+	m := r.members[userID]
+	if m == nil {
+		return ErrNotInRoom
+	}
+	if req.GetEnabled() {
+		mode := req.GetMode()
+		if mode == "" {
+			mode = trusteeModeNormal
+		}
+		if mode != trusteeModeNormal && mode != trusteeModeSmart {
+			return ErrInvalidTrusteeMode
+		}
+		m.trusteeMode = mode
+	} else {
+		m.trusteeMode = ""
+		m.trusteeAuto = false
+	}
+	r.dirty = true
+	r.broadcastRoomState()
+	if r.status == StatusPlaying && r.engine != nil {
+		r.applyTrusteeActions(r.opts.Now())
+	}
+	return nil
 }
 
 func (r *Room) startGame() error {
@@ -720,8 +803,10 @@ func (r *Room) startGame() error {
 	r.lastResult = 0
 	r.status = StatusPlaying
 	r.dissolveVote = nil
+	r.botFillDeadline = time.Time{}
 	for _, m := range r.members {
 		m.ready = false
+		m.botActAt = time.Time{}
 	}
 	now := r.opts.Now()
 	r.resetOfflineTimersLocked(now)
@@ -766,6 +851,7 @@ func (r *Room) startGame() error {
 		Body: &daerapi.RoomEvent_Start{Start: r.gameStartProto()},
 	})
 	r.broadcastGameState()
+	r.syncMatchLocked()
 	r.persist()
 	return nil
 }
@@ -784,13 +870,57 @@ func (r *Room) leaveLocked(userID string) error {
 	}
 	r.removeMemberLocked(userID)
 	r.lastActionAt = r.opts.Now()
+	if r.isMatch && r.realMemberCountLocked() == 0 {
+		r.dissolveLocked("dissolved")
+		return nil
+	}
+	// 真人离开后重新开始补位计时，避免空座无人补。
+	r.scheduleBotFillLocked()
 	r.broadcastRoomState()
+	r.syncMatchLocked()
+	return nil
+}
+
+// changeTableLocked 场结束后换桌：仅等待阶段且当前局为 0 时可离开当前牌桌。
+// 先给请求者私发 reason=left 的关闭通知，再移除座位；匹配房由网关重新匹配。
+func (r *Room) changeTableLocked(userID string) error {
+	m := r.members[userID]
+	if m == nil {
+		return ErrNotInRoom
+	}
+	if r.status != StatusWaiting || r.round != 0 {
+		return ErrCannotChangeTable
+	}
+	r.sendTo(m, protocol.KindRoom, &daerapi.RoomEvent{
+		Body: &daerapi.RoomEvent_Closed{Closed: &daerapi.RoomClosed{
+			RoomId: r.id,
+			Reason: "left",
+		}},
+	})
+	if userID == r.ownerID {
+		r.dissolveLocked("dissolved")
+		return nil
+	}
+	r.removeMemberLocked(userID)
+	if r.realMemberCountLocked() == 0 {
+		r.dissolveLocked("dissolved")
+		return nil
+	}
+	r.lastActionAt = r.opts.Now()
+	// 换桌离开后同样需要重新计时补位。
+	r.scheduleBotFillLocked()
+	r.broadcastRoomState()
+	r.syncMatchLocked()
 	return nil
 }
 
 func (r *Room) dissolve(userID string) error {
 	if r.members[userID] == nil {
 		return ErrNotInRoom
+	}
+	if r.isMatch {
+		// 匹配房无房主，不支持任何玩家解散。
+		return ErrNotOwner
 	}
 	if r.inSession() {
 		if userID != r.ownerID {
@@ -814,6 +944,10 @@ func (r *Room) voteDissolve(userID string, agree bool) error {
 	m := r.members[userID]
 	if m == nil {
 		return ErrNotInRoom
+	}
+	if r.isMatch {
+		// 匹配房无房主，不支持解散投票。
+		return ErrNotOwner
 	}
 	if !r.inSession() {
 		return ErrRoomNotReady
@@ -901,6 +1035,17 @@ func (r *Room) dissolveLocked(reason string) {
 		}},
 	})
 	r.saveAbortedRoundHistory()
+	r.removeMatchLocked()
+	// 房间解散时归还全部机器人租约，避免池内账号被长期占用。
+	botIDs := make([]string, 0)
+	for _, m := range r.members {
+		if m.isBot {
+			botIDs = append(botIDs, m.userID)
+		}
+	}
+	if len(botIDs) > 0 && r.opts.Bots != nil {
+		r.opts.Bots.Release(r.id, botIDs)
+	}
 	for _, m := range r.members {
 		m.conn = nil
 	}
@@ -927,11 +1072,15 @@ func (r *Room) disconnect(userID, sessionID string) {
 		now := r.opts.Now()
 		m.conn = nil
 		m.ready = false
-		m.trustee = false
 		if m.offlineSince.IsZero() {
 			m.offlineSince = now
 		}
+		// 匹配房行牌中断线立即转服务器普通托管，普通房间仍走 OfflineGrace。
+		if r.isMatch && r.inSession() {
+			m.trusteeAuto = true
+		}
 		r.broadcastRoomState()
+		r.syncMatchLocked()
 		if r.dissolveVote != nil {
 			r.evaluateDissolveVoteLocked(now)
 		}
@@ -1034,8 +1183,15 @@ func (r *Room) removeMemberLocked(userID string) {
 		delete(r.dissolveVote.agree, m.seat)
 	}
 	r.dirty = true
-	r.log.Info("player removed", "user_id", userID, "seat", m.seat, "status", r.status)
-	if r.opts.OnMemberRemoved != nil {
+	if m.isBot {
+		// 机器人离开房间立即归还租约，供其他房间复用。
+		if r.opts.Bots != nil {
+			r.opts.Bots.Release(r.id, []string{userID})
+		}
+	} else {
+		r.log.Info("player removed", "user_id", userID, "seat", m.seat, "status", r.status)
+	}
+	if !m.isBot && r.opts.OnMemberRemoved != nil {
 		r.opts.OnMemberRemoved(userID, r.id)
 	}
 }
@@ -1170,9 +1326,15 @@ func (r *Room) sessionRanksLocked() []int32 {
 // resetOfflineTimersLocked 在房间状态切换时重置离线宽限，避免上一阶段的计时直接生效。
 func (r *Room) resetOfflineTimersLocked(now time.Time) {
 	for _, m := range r.members {
-		m.trustee = false
+		if m.isBot {
+			continue
+		}
+		m.trusteeAuto = false
 		if m.conn == nil {
 			m.offlineSince = now
+			if r.isMatch && r.inSession() {
+				m.trusteeAuto = true
+			}
 		}
 	}
 }
@@ -1194,10 +1356,6 @@ func (r *Room) locationConfirm(userID string) error {
 	m.confirmed = true
 	r.lastActionAt = r.opts.Now()
 	r.broadcastRoomState()
-	// 所有玩家均已就位且无待确认冲突时，继续推进开局。
-	if r.allReady() && r.locationPendingLocked() == 0 {
-		return r.startGame()
-	}
 	return nil
 }
 
@@ -1209,6 +1367,14 @@ func (r *Room) tick() {
 	}
 	now := r.opts.Now()
 	r.handleMemberOffline(now)
+	if r.status == StatusDissolved {
+		return
+	}
+	r.fillBotsLocked(now)
+	if r.status == StatusDissolved {
+		return
+	}
+	r.applyBotActions(now)
 	if r.status == StatusDissolved {
 		return
 	}
@@ -1242,6 +1408,10 @@ func (r *Room) tick() {
 	if r.status == StatusDissolved {
 		return
 	}
+	// 匹配房定期刷新池内摘要，进程退出后条目会按 expires_at 过期。
+	if r.isMatch && (r.lastMatchSync.IsZero() || now.Sub(r.lastMatchSync) >= matchMetaHeartbeat) {
+		r.syncMatchLocked()
+	}
 	// 定期快照，把崩溃窗口限制在一个快照间隔内；无变化的空闲房跳过写放大。
 	if r.store != nil && r.dirty && now.Sub(r.lastPersistAt) >= r.persistEvery {
 		r.persist()
@@ -1260,7 +1430,7 @@ func (r *Room) handleMemberOffline(now time.Time) {
 		}
 		// 恢复宽限结束，仍离线的成员从当前时间重新计时。
 		for _, m := range r.members {
-			if m.conn == nil {
+			if m.conn == nil && !m.isBot {
 				m.offlineSince = now
 			}
 		}
@@ -1269,13 +1439,17 @@ func (r *Room) handleMemberOffline(now time.Time) {
 	changed := false
 	remove := make([]*member, 0)
 	for _, m := range r.membersBySeat() {
+		// 机器人没有连接但始终在线，不参与掉线与托管判定。
+		if m.isBot {
+			continue
+		}
 		if m.conn != nil {
 			if !m.offlineSince.IsZero() {
 				m.offlineSince = time.Time{}
 				changed = true
 			}
-			if m.trustee {
-				m.trustee = false
+			if m.trusteeAuto {
+				m.trusteeAuto = false
 				changed = true
 			}
 			continue
@@ -1289,8 +1463,8 @@ func (r *Room) handleMemberOffline(now time.Time) {
 			continue
 		}
 		if r.inSession() {
-			if !m.trustee {
-				m.trustee = true
+			if !m.trusteeAuto {
+				m.trusteeAuto = true
 				changed = true
 			}
 			continue
@@ -1301,6 +1475,7 @@ func (r *Room) handleMemberOffline(now time.Time) {
 	if len(remove) == 0 {
 		if changed {
 			r.broadcastRoomState()
+			r.syncMatchLocked()
 		}
 		return
 	}
@@ -1313,7 +1488,14 @@ func (r *Room) handleMemberOffline(now time.Time) {
 	for _, m := range remove {
 		r.removeMemberLocked(m.userID)
 	}
+	if r.isMatch && r.realMemberCountLocked() == 0 {
+		r.dissolveLocked("timeout")
+		return
+	}
+	// 掉线宽限到期移除成员后重新补位，保持匹配房满员。
+	r.scheduleBotFillLocked()
 	r.broadcastRoomState()
+	r.syncMatchLocked()
 }
 
 // applyTrusteeActions 让掉线托管玩家立即完成当前应执行的操作。
@@ -1322,10 +1504,16 @@ func (r *Room) applyTrusteeActions(now time.Time) {
 		return
 	}
 	for _, m := range r.membersBySeat() {
-		if !m.trustee || m.conn != nil {
+		if m.isBot || !m.trusteeActive() {
 			continue
 		}
-		if !r.engine.TrusteeAct(m.seat) {
+		acted := false
+		if m.trusteeKind() == trusteeModeSmart {
+			acted = r.smartTrusteeAct(m.seat)
+		} else {
+			acted = r.engine.TrusteeAct(m.seat)
+		}
+		if !acted {
 			continue
 		}
 		r.lastActionAt = now
@@ -1334,6 +1522,44 @@ func (r *Room) applyTrusteeActions(now time.Time) {
 			return
 		}
 	}
+}
+
+// smartTrusteeAct 按服务端推荐执行托管动作；推荐动作失败时回退普通托管。
+func (r *Room) smartTrusteeAct(seat int) bool {
+	rec := r.engine.RecommendationFor(seat)
+	if rec == nil {
+		return r.engine.TrusteeAct(seat)
+	}
+	var err error
+	switch rec.Action {
+	case game.RecommendDiscard:
+		err = r.engine.Discard(seat, rec.Card)
+	case game.RecommendSelfDrawWin:
+		err = r.engine.SelfDrawWin(seat)
+	case game.RecommendDeclareQuad:
+		err = r.engine.DeclareQuad(seat, rec.Card)
+	case game.RecommendClaimHu:
+		err = r.engine.ClaimHu(seat)
+	case game.RecommendClaimZhao:
+		err = r.engine.ClaimZhao(seat)
+	case game.RecommendClaimPeng:
+		err = r.engine.ClaimPeng(seat)
+	case game.RecommendClaimChi:
+		if len(rec.Cards) != 2 {
+			return r.engine.TrusteeAct(seat)
+		}
+		err = r.engine.ClaimChiWithCompare(seat, [2]game.Card{rec.Cards[0], rec.Cards[1]}, rec.CompareCards)
+	case game.RecommendPass:
+		err = r.engine.Pass(seat)
+	case game.RecommendDeclareBao:
+		err = r.engine.DeclareBao(seat)
+	default:
+		return r.engine.TrusteeAct(seat)
+	}
+	if err != nil {
+		return r.engine.TrusteeAct(seat)
+	}
+	return true
 }
 
 func (r *Room) checkInactivity() {
@@ -1469,16 +1695,32 @@ func (r *Room) finishRound() {
 			endReason = "insufficient_players"
 		}
 		r.settleSessionLocked(endReason, true)
+		if r.isMatch {
+			// 匹配房一场结束后机器人退出，真人留在房内等待下一场。
+			r.removeBotsLocked()
+		}
 		r.resetSession()
+		// 训练房机器人跨场次常驻，场结算后立即重新准备。
+		r.readyBotsLocked()
+		if r.isMatch {
+			if r.realMemberCountLocked() == 0 {
+				r.dissolveLocked("timeout")
+				return
+			}
+			r.scheduleBotFillLocked()
+		}
 	} else {
 		r.status = StatusBetweenRounds
 		for _, m := range r.members {
 			m.ready = false
+			m.botActAt = time.Time{}
 		}
+		r.readyBotsLocked()
 		r.lastActionAt = r.opts.Now()
 		r.resetOfflineTimersLocked(r.lastActionAt)
 	}
 	r.broadcastRoomState()
+	r.syncMatchLocked()
 	r.persist()
 }
 
@@ -1519,7 +1761,8 @@ func (r *Room) allReady() bool {
 		return false
 	}
 	for _, m := range r.members {
-		if !m.ready || m.conn == nil {
+		// 机器人没有连接但始终视为在线，只需检查准备状态。
+		if !m.ready || (m.conn == nil && !m.isBot) {
 			return false
 		}
 	}
@@ -1563,13 +1806,32 @@ var voicePresets = map[int32]string{
 }
 
 func (r *Room) broadcastVoice(m *member, req *daerapi.VoiceRequest) {
-	text, ok := voicePresets[req.GetVoiceId()]
-	if !ok {
-		return
-	}
 	nickname := m.nickname
 	if nickname == "" {
 		nickname = m.userID
+	}
+	// 录音语音：voice_key 由 /api/v1/rpc/voice_upload 生成，播放地址带时效签名。
+	if key := req.GetVoiceKey(); key != "" {
+		url := ""
+		if r.opts.VoiceURL != nil {
+			url = r.opts.VoiceURL(key)
+		}
+		r.broadcast(protocol.KindGame, &daerapi.RoomEvent{
+			Body: &daerapi.RoomEvent_Voice{Voice: &daerapi.VoiceEvent{
+				Seat:       int32(m.seat),
+				UserId:     m.userID,
+				Nickname:   nickname,
+				VoiceKey:   key,
+				DurationMs: req.GetDurationMs(),
+				Url:        url,
+			}},
+		})
+		return
+	}
+
+	text, ok := voicePresets[req.GetVoiceId()]
+	if !ok {
+		return
 	}
 	r.broadcast(protocol.KindGame, &daerapi.RoomEvent{
 		Body: &daerapi.RoomEvent_Voice{Voice: &daerapi.VoiceEvent{

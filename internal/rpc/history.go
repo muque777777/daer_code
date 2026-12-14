@@ -158,7 +158,7 @@ func (s *Server) handleHistoryGet(ctx context.Context, userID string, body []byt
 	}
 	for _, p := range detail.Players {
 		resp.Players = append(resp.Players, &daerapi.GameHistoryPlayer{
-			Seat: int32(p.Seat), UserId: p.UserID, Nickname: p.Nickname,
+			Seat: int32(p.Seat), UserId: p.UserID, Nickname: p.Nickname, AvatarUrl: p.AvatarURL,
 			Delta: int32(p.Delta), MatchTotal: int32(p.MatchTotal),
 		})
 	}

@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 	daerapi "github.com/muque777777/daer_code/api"
 	"github.com/muque777777/daer_code/internal/alert"
 	"github.com/muque777777/daer_code/internal/cluster"
+	"github.com/muque777777/daer_code/internal/matchpool"
 	"github.com/muque777777/daer_code/internal/protocol"
 	"github.com/muque777777/daer_code/internal/room"
 )
@@ -208,6 +210,16 @@ type ClusterRouter struct {
 	nextNode  atomic.Uint64
 	// alert 用于转发失败、队列丢弃等需要人工关注的异常；nil 时只写日志。
 	alert *alert.Notifier
+	// pool 是跨节点匹配池；为空时匹配模式不可用。
+	pool *matchpool.Pool
+}
+
+// SetMatchPool 注入匹配池，并同步给本节点房间管理器用于匹配房摘要更新。
+func (r *ClusterRouter) SetMatchPool(pool *matchpool.Pool) {
+	r.pool = pool
+	if r.local != nil {
+		r.local.SetMatchPool(pool)
+	}
 }
 
 // SetAlertNotifier 设置关键异常告警器；未设置时只写日志。
@@ -346,6 +358,148 @@ func (r *ClusterRouter) Create(ctx context.Context, conn room.Conn, req *daerapi
 		r.remember(userID, roomID)
 	}
 	return nil
+}
+
+// Match 在 Redis 匹配池中寻找可用匹配房；找不到时创建新房。
+// 同配置的匹配决策由分布式锁串行化，避免并发把同一房间挤爆。
+func (r *ClusterRouter) Match(ctx context.Context, conn room.Conn, req *daerapi.MatchRoomRequest) error {
+	if r.pool == nil {
+		return room.ErrMatchUnavailable
+	}
+	userID := conn.UserID()
+	if cur := r.roomOf(userID); cur != "" {
+		if r.confirmRoom(ctx, userID, cur) {
+			return room.ErrAlreadyInRoom
+		}
+		r.forget(userID)
+	}
+	fingerprint := room.MatchFingerprint(req)
+	err := r.pool.WithLock(ctx, fingerprint, func() error {
+		candidates, err := r.pool.Candidates(ctx, fingerprint, req.GetAvoidRoomId())
+		if err != nil {
+			return room.ErrMatchUnavailable
+		}
+		var joinErr error
+		for _, meta := range candidates {
+			if meta.Status != room.StatusWaiting || meta.Members >= 3 || meta.Online != meta.Members || meta.Bots > 0 {
+				continue
+			}
+			if meta.NodeID != "" {
+				alive, aliveErr := r.node.Registry().NodeAlive(ctx, meta.NodeID)
+				if aliveErr == nil && !alive {
+					_ = r.pool.RemoveRoom(ctx, meta.RoomID)
+					continue
+				}
+			}
+			if err := r.Join(ctx, conn, meta.RoomID, req.GetLat(), req.GetLng()); err == nil {
+				return nil
+			} else if errors.Is(err, room.ErrAlreadyInRoom) {
+				return err
+			} else if matchJoinGone(err) {
+				_ = r.pool.RemoveRoom(ctx, meta.RoomID)
+				continue
+			} else if joinErr == nil {
+				joinErr = err
+			}
+		}
+		if joinErr != nil {
+			return joinErr
+		}
+		return r.createMatchRoom(ctx, conn, req)
+	})
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+// matchJoinGone 判断候选房间是否已不再可加入，需要从匹配池剔除后继续尝试。
+func matchJoinGone(err error) bool {
+	return errors.Is(err, room.ErrRoomFull) ||
+		errors.Is(err, room.ErrRoomStarted) ||
+		errors.Is(err, room.ErrRoomDissolved) ||
+		errors.Is(err, room.ErrRoomNotFound)
+}
+
+// createMatchRoom 在选中的房间节点创建匹配房并登记用户路由。
+func (r *ClusterRouter) createMatchRoom(ctx context.Context, conn room.Conn, req *daerapi.MatchRoomRequest) error {
+	userID := conn.UserID()
+	target, err := r.pickRoomNode(ctx)
+	if err != nil {
+		return err
+	}
+	if r.local != nil && target == r.node.ID() {
+		if err := r.local.CreateMatch(ctx, conn, req); err != nil {
+			return err
+		}
+		if roomID := r.local.RoomOf(userID); roomID != "" {
+			r.remember(userID, roomID)
+		}
+		return nil
+	}
+	payload, err := proto.Marshal(req)
+	if err != nil {
+		return err
+	}
+	cmd := r.command(cluster.OpCreateMatch, conn, "")
+	cmd.Match = payload
+	roomID, err := r.node.SendCommandRoom(ctx, target, cmd)
+	if err != nil {
+		return err
+	}
+	if roomID != "" {
+		r.remember(userID, roomID)
+	}
+	return nil
+}
+
+// ChangeTable 场结束后离开当前牌桌；匹配房会立即用原配置重新匹配。
+func (r *ClusterRouter) ChangeTable(ctx context.Context, conn room.Conn) error {
+	userID := conn.UserID()
+	roomID := r.roomOf(userID)
+	if roomID == "" {
+		return room.ErrNotInRoom
+	}
+	var matchReq *daerapi.MatchRoomRequest
+	if r.pool != nil {
+		if meta, ok, err := r.pool.GetRoom(ctx, roomID); err == nil && ok && meta.Match {
+			matchReq = &daerapi.MatchRoomRequest{}
+			if len(meta.Request) > 0 {
+				if proto.Unmarshal(meta.Request, matchReq) != nil {
+					matchReq = &daerapi.MatchRoomRequest{}
+				}
+			}
+			matchReq.AvoidRoomId = roomID
+		}
+	}
+	if r.localOwns(roomID) {
+		if err := r.local.ChangeTable(ctx, conn); err != nil {
+			return err
+		}
+	} else {
+		owner, err := r.ownerOf(ctx, roomID)
+		if err != nil {
+			return err
+		}
+		cmd := r.command(cluster.OpChangeTable, conn, roomID)
+		if err := r.node.SendCommand(ctx, owner, cmd); err != nil {
+			return err
+		}
+	}
+	r.forget(userID)
+	if matchReq == nil {
+		return nil
+	}
+	return r.Match(ctx, conn, matchReq)
+}
+
+// SetTrustee 设置服务端托管模式。
+func (r *ClusterRouter) SetTrustee(ctx context.Context, conn room.Conn, req *daerapi.SetTrusteeRequest, clientMsgID string) error {
+	cmd := r.command(cluster.OpSetTrustee, conn, "")
+	cmd.ClientMsgID = clientMsgID
+	cmd.TrusteeEnabled = req.GetEnabled()
+	cmd.TrusteeMode = req.GetMode()
+	return r.dispatch(ctx, conn.UserID(), cmd)
 }
 
 func (r *ClusterRouter) Join(ctx context.Context, conn room.Conn, roomID string, lat, lng float64) error {
@@ -524,7 +678,7 @@ func (r *ClusterRouter) Execute(ctx context.Context, cmd cluster.Command) (strin
 			Message:   "node has no local room manager",
 		}
 	}
-	conn := &remoteConn{router: r, node: r.node, userID: cmd.UserID, sessionID: cmd.SessionID, nickname: cmd.Nickname, avatar: cmd.AvatarURL, nodeID: cmd.From}
+	conn := &remoteConn{router: r, node: r.node, userID: cmd.UserID, sessionID: cmd.SessionID, nickname: cmd.Nickname, avatar: cmd.AvatarURL, clientIP: cmd.ClientIP, nodeID: cmd.From}
 	var (
 		roomID string
 		err    error
@@ -541,6 +695,24 @@ func (r *ClusterRouter) Execute(ctx context.Context, cmd cluster.Command) (strin
 		if err = r.local.Create(ctx, conn, create); err == nil {
 			roomID = r.local.RoomOf(cmd.UserID)
 		}
+	case cluster.OpCreateMatch:
+		match := &daerapi.MatchRoomRequest{}
+		if decodeErr := proto.Unmarshal(cmd.Match, match); decodeErr != nil {
+			return "", &cluster.CodedError{
+				ErrorCode: int32(daerapi.ErrorCode_ERROR_CODE_ILLEGAL_ACTION),
+				Message:   "invalid match room request",
+			}
+		}
+		if err = r.local.CreateMatch(ctx, conn, match); err == nil {
+			roomID = r.local.RoomOf(cmd.UserID)
+		}
+	case cluster.OpChangeTable:
+		err = r.local.ChangeTable(ctx, conn)
+	case cluster.OpSetTrustee:
+		err = r.local.SetTrustee(ctx, conn, &daerapi.SetTrusteeRequest{
+			Enabled: cmd.TrusteeEnabled,
+			Mode:    cmd.TrusteeMode,
+		}, cmd.ClientMsgID)
 	case cluster.OpJoin:
 		err = r.local.Join(ctx, conn, cmd.RoomID, cmd.Lat, cmd.Lng)
 	case cluster.OpLeave:
@@ -606,7 +778,7 @@ func (r *ClusterRouter) dispatch(ctx context.Context, userID string, cmd cluster
 
 // localCommand 在本地房间执行无 Conn 契约变化的指令；Ack 不返回错误。
 func (r *ClusterRouter) localCommand(ctx context.Context, cmd cluster.Command) error {
-	conn := identityConn{userID: cmd.UserID, sessionID: cmd.SessionID, nickname: cmd.Nickname, avatar: cmd.AvatarURL}
+	conn := identityConn{userID: cmd.UserID, sessionID: cmd.SessionID, nickname: cmd.Nickname, avatar: cmd.AvatarURL, clientIP: cmd.ClientIP}
 	switch cmd.Op {
 	case cluster.OpReady:
 		return r.local.Ready(ctx, conn, cmd.Ready, cmd.ClientMsgID)
@@ -625,6 +797,11 @@ func (r *ClusterRouter) localCommand(ctx context.Context, cmd cluster.Command) e
 			}
 		}
 		return r.local.Game(ctx, conn, game)
+	case cluster.OpSetTrustee:
+		return r.local.SetTrustee(ctx, conn, &daerapi.SetTrusteeRequest{
+			Enabled: cmd.TrusteeEnabled,
+			Mode:    cmd.TrusteeMode,
+		}, cmd.ClientMsgID)
 	case cluster.OpAck:
 		r.local.Ack(conn, cmd.Epoch, cmd.Seq)
 		return nil
@@ -722,6 +899,9 @@ func (r *ClusterRouter) command(op string, conn room.Conn, roomID string) cluste
 		Nickname:  nicknameOf(conn),
 		AvatarURL: avatarOf(conn),
 		RoomID:    roomID,
+	}
+	if c, ok := conn.(interface{ ClientIP() string }); ok {
+		cmd.ClientIP = c.ClientIP()
 	}
 	if c, ok := conn.(interface{ ReqID() uint32 }); ok {
 		cmd.Seq = c.ReqID()
@@ -843,6 +1023,7 @@ type identityConn struct {
 	sessionID string
 	nickname  string
 	avatar    string
+	clientIP  string
 }
 
 func (c identityConn) UserID() string { return c.userID }
@@ -852,6 +1033,8 @@ func (c identityConn) SessionID() string { return c.sessionID }
 func (c identityConn) Nickname() string { return c.nickname }
 
 func (c identityConn) Avatar() string { return c.avatar }
+
+func (c identityConn) ClientIP() string { return c.clientIP }
 
 func (c identityConn) SendFrame(protocol.Kind, uint16, uint32, []byte) error { return nil }
 
@@ -863,12 +1046,15 @@ type remoteConn struct {
 	sessionID string
 	nickname  string
 	avatar    string
+	clientIP  string
 	nodeID    string
 }
 
 func (c *remoteConn) UserID() string { return c.userID }
 
 func (c *remoteConn) SessionID() string { return c.sessionID }
+
+func (c *remoteConn) ClientIP() string { return c.clientIP }
 
 func (c *remoteConn) Nickname() string { return c.nickname }
 

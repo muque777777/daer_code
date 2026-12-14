@@ -45,6 +45,13 @@ type roomSnapshot struct {
 	RoundStartedAt time.Time
 	RoundPersisted bool
 	LastActionAt   time.Time
+	// 训练房标记：机器人明示身份并跨场次常驻。
+	Training bool
+	// 匹配房状态：匹配房无房主，重启后仍需继续参与匹配。
+	IsMatch          bool
+	MatchFingerprint string
+	MatchRequest     []byte
+	CreatedAt        time.Time
 	// 场结算状态：重启后仍能恢复最近一场战绩与进行中的场 ID。
 	SessionID        string
 	SessionStartedAt time.Time
@@ -55,22 +62,30 @@ type roomSnapshot struct {
 }
 
 type memberSnapshot struct {
-	UserID    string
-	Nickname  string
-	AvatarURL string
-	Seat      int
-	Ready     bool
+	UserID      string
+	Nickname    string
+	AvatarURL   string
+	Seat        int
+	Ready       bool
+	TrusteeMode string
+	TrusteeAuto bool
+	IsBot       bool
+	ClientIP    string
 }
 
 func (r *Room) buildSnapshot() roomSnapshot {
 	members := make([]memberSnapshot, 0, len(r.members))
 	for _, m := range r.members {
 		members = append(members, memberSnapshot{
-			UserID:    m.userID,
-			Nickname:  m.nickname,
-			AvatarURL: m.avatarURL,
-			Seat:      m.seat,
-			Ready:     m.ready,
+			UserID:      m.userID,
+			Nickname:    m.nickname,
+			AvatarURL:   m.avatarURL,
+			Seat:        m.seat,
+			Ready:       m.ready,
+			TrusteeMode: m.trusteeMode,
+			TrusteeAuto: m.trusteeAuto,
+			IsBot:       m.isBot,
+			ClientIP:    m.clientIP,
 		})
 	}
 	snapshot := roomSnapshot{
@@ -95,6 +110,11 @@ func (r *Room) buildSnapshot() roomSnapshot {
 		RoundStartedAt:   r.roundStartedAt,
 		RoundPersisted:   r.roundPersisted,
 		LastActionAt:     r.lastActionAt,
+		Training:         r.training,
+		IsMatch:          r.isMatch,
+		MatchFingerprint: r.matchFingerprint,
+		MatchRequest:     append([]byte(nil), r.matchRequest...),
+		CreatedAt:        r.createdAt,
 		SessionID:        r.sessionID,
 		SessionStartedAt: r.sessionStartedAt,
 		SessionSettled:   r.sessionSettled,
@@ -238,6 +258,11 @@ func restoreRoom(snapshot roomSnapshot, opts Options) (*Room, error) {
 		ownerID:          snapshot.OwnerID,
 		gameMode:         snapshot.GameMode,
 		competitionID:    snapshot.CompetitionID,
+		training:         snapshot.Training,
+		isMatch:          snapshot.IsMatch,
+		matchFingerprint: snapshot.MatchFingerprint,
+		matchRequest:     append([]byte(nil), snapshot.MatchRequest...),
+		createdAt:        snapshot.CreatedAt,
 		rules:            snapshot.Rules,
 		rounds:           snapshot.Rounds,
 		maxPlayers:       snapshot.MaxPlayers,
@@ -274,7 +299,14 @@ func restoreRoom(snapshot roomSnapshot, opts Options) (*Room, error) {
 		acks:             make(map[int]uint32),
 		dedup:            make(map[string]time.Time),
 	}
+	if room.createdAt.IsZero() {
+		room.createdAt = now
+	}
 	copy(room.totalDeltas, snapshot.TotalDeltas)
+	// 兼容旧快照：匹配房曾被首个玩家写入 owner，恢复时清除，避免前端展示房主。
+	if room.isMatch {
+		room.ownerID = ""
+	}
 
 	seats := make(map[int]bool, len(snapshot.Members))
 	for _, persisted := range snapshot.Members {
@@ -283,11 +315,15 @@ func restoreRoom(snapshot roomSnapshot, opts Options) (*Room, error) {
 		}
 		seats[persisted.Seat] = true
 		room.members[persisted.UserID] = &member{
-			userID:    persisted.UserID,
-			nickname:  persisted.Nickname,
-			avatarURL: persisted.AvatarURL,
-			seat:      persisted.Seat,
-			ready:     persisted.Ready,
+			userID:      persisted.UserID,
+			nickname:    persisted.Nickname,
+			avatarURL:   persisted.AvatarURL,
+			seat:        persisted.Seat,
+			ready:       persisted.Ready,
+			trusteeMode: persisted.TrusteeMode,
+			trusteeAuto: persisted.TrusteeAuto,
+			isBot:       persisted.IsBot,
+			clientIP:    persisted.ClientIP,
 		}
 	}
 

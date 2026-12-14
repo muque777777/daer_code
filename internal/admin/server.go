@@ -42,6 +42,8 @@ type Store interface {
 	GetAdminRound(ctx context.Context, roundID string) (*database.AdminRoundDetail, error)
 	ListAdminSessionsPage(ctx context.Context, filter database.AdminSessionFilter) ([]database.AdminSessionSummary, int, error)
 	GetAdminSession(ctx context.Context, sessionID string) (*database.AdminSessionDetail, error)
+	// ListAntiCheatEvents 返回最近的风控提示记录。
+	ListAntiCheatEvents(ctx context.Context, minScore, limit int) ([]database.AntiCheatEvent, error)
 }
 
 // MetricsStore 持久化并查询时序指标。
@@ -73,6 +75,12 @@ type BanPublisher interface {
 	PublishBan(ctx context.Context, userID, reason string, until *time.Time) error
 }
 
+// VoiceStore 提供语音元数据审计查询；由 database.Store 实现。
+type VoiceStore interface {
+	ListVoiceMessages(ctx context.Context, status string, limit, offset int) ([]database.VoiceMessage, int, error)
+	GetVoiceMessage(ctx context.Context, id string) (database.VoiceMessage, error)
+}
+
 // SessionView 是在线会话的展示字段；节点后台返回，聚合后台合并去重。
 type SessionView struct {
 	UserID      string    `json:"user_id"`
@@ -94,6 +102,7 @@ type Config struct {
 	BillingStore BillingStore
 	Moderation   ModerationStore
 	Bans         BanPublisher
+	VoiceStore   VoiceStore
 	// Sessions 返回本节点在线会话；无网关的进程返回空。
 	Sessions func() []SessionView
 	Log      *slog.Logger
@@ -141,6 +150,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/stats", s.auth(s.handleStats))
 	mux.HandleFunc("GET /api/rooms", s.auth(s.handleRooms))
 	mux.HandleFunc("GET /api/sessions", s.auth(s.handleSessions))
+	mux.HandleFunc("GET /api/anti-cheat/events", s.auth(withQueryTimeout(s.handleAntiCheatEvents)))
+	mux.HandleFunc("GET /api/voices", s.auth(withQueryTimeout(s.handleVoices)))
+	mux.HandleFunc("GET /api/voices/{id}", s.auth(withQueryTimeout(s.handleVoiceDetail)))
 	mux.HandleFunc("GET /api/users", s.auth(withQueryTimeout(s.handleUsers)))
 	mux.HandleFunc("GET /api/users/{id}", s.auth(withQueryTimeout(s.handleUserDetail)))
 	mux.HandleFunc("GET /api/users/{id}/billing", s.auth(withQueryTimeout(s.handleUserBilling)))

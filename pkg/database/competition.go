@@ -405,6 +405,7 @@ func (s *Store) CompetitionLeaderboard(ctx context.Context, competitionID string
 		JOIN daer_rounds r ON r.round_id = p.round_id AND r.finished_at = p.finished_at
 		LEFT JOIN daer_users u ON u.user_id = p.user_id
 		WHERE r.competition_id = $1 AND r.finished_at >= $2 AND r.finished_at < $3
+			AND NOT COALESCE(u.is_bot, FALSE)
 		GROUP BY p.user_id
 		ORDER BY 5 DESC, 4 DESC, 3 ASC, p.user_id
 		LIMIT 200`, competitionID, start, end)

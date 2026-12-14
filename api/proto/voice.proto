@@ -1,0 +1,50 @@
+syntax = "proto3";
+
+package daer.api;
+
+option go_package = "github.com/muque777777/daer_code/api;api";
+
+// ============================================================================
+// 语音域协议
+//
+// 本文件定义录音语音的 HTTP RPC（上传 / 举报）与下行撤回事件。
+// 音频本体不经过 WebSocket：客户端先调用 voice_upload 上传，
+// 再通过 GameCmd.voice（voice_key）在房间内广播；
+// 播放地址由服务端在 VoiceEvent.url 中下发，24 小时后自动失效并删除。
+//
+// 合规流程：上传成功后服务端异步调用微信 mediaCheckAsync；
+// 审核结果为 risky 或玩家举报时，服务端广播 VoiceRevokedEvent 并删除音频。
+// ============================================================================
+
+// VoiceUploadRequest 上传一段录音语音（裸 protobuf，POST /api/v1/rpc/voice_upload）。
+message VoiceUploadRequest {
+  bytes audio = 1;          // 音频数据，建议 60KB 以内，上限由服务端配置。
+  int32 duration_ms = 2;    // 录音时长（毫秒）。
+  string room_id = 3;       // 可选，上传时所在房间；用于撤回广播路由。
+  string content_type = 4;  // 可选，audio/aac、audio/mpeg、audio/amr、audio/wav 等。
+}
+
+// VoiceUploadResponse 返回 voice_key，用于 GameCmd.voice。
+message VoiceUploadResponse {
+  string voice_key = 1;   // 语音 ID，24 小时内有效。
+  int32 duration_ms = 2;  // 服务端确认的时长。
+  int64 expires_at = 3;   // 过期时间（Unix 秒）。
+}
+
+// VoiceReportRequest 举报一条录音语音；举报后立即撤回并删除音频。
+message VoiceReportRequest {
+  string voice_key = 1; // 被举报的语音 ID。
+  string reason = 2;    // 举报原因，可选。
+}
+
+// VoiceReportResponse 举报处理结果。
+message VoiceReportResponse {
+  bool revoked = 1; // 是否已撤回。
+}
+
+// VoiceRevokedEvent 录音语音被撤回的下行广播。
+message VoiceRevokedEvent {
+  string voice_key = 1; // 被撤回的语音 ID。
+  string user_id = 2;   // 发送者 user_id。
+  string reason = 3;    // 撤回原因：report / media_check_risky / expired。
+}

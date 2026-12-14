@@ -91,21 +91,29 @@ message PassRequest {}
 // 服务端校验 self_can_declare_bao；不爆牌时发送 PassRequest 放弃。
 message DeclareBaoRequest {}
 
-// VoiceRequest 发送一条预设语音。
-// 服务端只接受内置预设的 voice_id，不接受客户端自定义文本。
+// VoiceRequest 发送一条语音。
+// 两种模式二选一：
+//   - 预设语音：voice_id > 0，voice_key 留空；
+//   - 录音语音：voice_key 为 /api/v1/rpc/voice_upload 返回的 voice_key，voice_id 留空。
+// 服务端不接受客户端自定义文本。
 message VoiceRequest {
-  int32 voice_id = 1; // 预设语音编号，从 1 开始；见 docs/api.md「预设语音」。
+  int32 voice_id = 1;    // 预设语音编号，从 1 开始；见 docs/api.md「预设语音」。
+  string voice_key = 2;  // 录音语音 ID；由 voice_upload 返回，24 小时内有效。
+  int32 duration_ms = 3; // 录音时长（毫秒），仅展示用；与上传时一致。
 }
 
-// VoiceEvent 房间内的预设语音广播。
+// VoiceEvent 房间内的语音广播。
 // 广播 op_code=GAME_EVENT_VOICE，所有房间成员都会收到；客户端按 voice_id 播放本地音频，
-// 并使用 nickname + text 展示字幕/动态记录。
+// 或按 url 拉取录音音频，并使用 nickname + text 展示字幕/动态记录。
 message VoiceEvent {
   int32 seat = 1;     // 发送者座位号；未开局时也可能有值。
   string user_id = 2; // 发送者 user_id。
   string nickname = 3; // 发送者昵称，前端可直接展示。
-  int32 voice_id = 4; // 预设语音编号。
+  int32 voice_id = 4; // 预设语音编号；录音语音为 0。
   string text = 5;    // 预设语音文本，服务端下发，确保与音频一致。
+  string voice_key = 6; // 录音语音 ID；预设语音为空。
+  int32 duration_ms = 7; // 录音时长（毫秒）；预设语音为 0。
+  string url = 8;        // 录音音频下载地址（带时效签名）；预设语音为空。
 }
 
 // ChiOption 一种吃法。

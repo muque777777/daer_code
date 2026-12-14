@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -39,6 +40,9 @@ const banSweepInterval = 30 * time.Second
 // Router 把网关收到的房间/行牌指令路由到房间层；由 room.Manager 实现。
 type Router interface {
 	Create(ctx context.Context, conn room.Conn, req *daerapi.CreateRoomRequest) error
+	Match(ctx context.Context, conn room.Conn, req *daerapi.MatchRoomRequest) error
+	ChangeTable(ctx context.Context, conn room.Conn) error
+	SetTrustee(ctx context.Context, conn room.Conn, req *daerapi.SetTrusteeRequest, clientMsgID string) error
 	Join(ctx context.Context, conn room.Conn, roomID string, lat, lng float64) error
 	Leave(ctx context.Context, conn room.Conn, roomID, clientMsgID string) error
 	Ready(ctx context.Context, conn room.Conn, ready bool, clientMsgID string) error
@@ -208,6 +212,34 @@ func ticketFromRequest(r *http.Request) string {
 	return r.URL.Query().Get("ticket")
 }
 
+// clientIPFromRequest 解析客户端真实 IP：优先代理头，回退到连接地址。
+// 代理头只在存在多层转发时取最左侧的非内网地址，避免客户端伪造首个值。
+func clientIPFromRequest(r *http.Request) string {
+	for _, header := range []string{"X-Forwarded-For", "X-Real-IP"} {
+		value := r.Header.Get(header)
+		if value == "" {
+			continue
+		}
+		for _, part := range strings.Split(value, ",") {
+			ip := strings.TrimSpace(part)
+			if ip == "" {
+				continue
+			}
+			if host, _, err := net.SplitHostPort(ip); err == nil {
+				ip = host
+			}
+			if net.ParseIP(ip) != nil {
+				return ip
+			}
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -249,6 +281,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(protocol.MaxFrameSize + 1024)
 
 	sess := newSession(conn, ticket, s.cfg, s.router, s.dir, s.leases, s.log, s.metrics)
+	sess.setClientIP(clientIPFromRequest(r))
 	started := time.Now()
 	s.log.Info("websocket session opened",
 		"user_id", ticket.UserID, "session_id", ticket.SessionID, "conn_id", sess.connID)

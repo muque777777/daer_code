@@ -3,6 +3,7 @@ syntax = "proto3";
 package daer.api;
 
 import "api/proto/game.proto";
+import "api/proto/voice.proto";
 
 option go_package = "github.com/muque777777/daer_code/api;api";
 
@@ -89,6 +90,7 @@ message CreateRoomRequest {
   string competition_id = 6; // 可选，归属的比赛 ID；创建者必须是该比赛的有效成员。
   double lat = 7;           // 可选，创建者纬度；服务端用于位置相近校验，0 视为未提供。
   double lng = 8;           // 可选，创建者经度；服务端用于位置相近校验，0 视为未提供。
+  bool training = 9;        // 训练房：创建即坐入 2 个明示身份的机器人，1 真人 + 2 机器人。
 }
 
 // CreateRoomResponse 创建房间响应。
@@ -162,6 +164,29 @@ message VoteDissolveRequest {
   bool agree = 2;     // true=发起或同意；false=拒绝。
 }
 
+// MatchRoomRequest 进入匹配池。匹配房固定 3 人、基础模式，一场局数可配置。
+// 服务端优先选择已准备人数多、已有成员多、创建更早的房间，找不到可用房间时创建新房。
+message MatchRoomRequest {
+  string game_mode = 1;     // 玩法标识，默认 "classic"。
+  int32 rounds = 2;         // 每场局数，<=0 时按 4 处理。
+  GameRuleConfig rules = 3; // 计分与特殊玩法规则；为空时使用服务端默认规则。
+  double lat = 4;           // 可选，匹配者纬度。
+  double lng = 5;           // 可选，匹配者经度。
+  // 换桌重新匹配时填写刚离开的房间号，防止被立即匹配回同一张桌子。
+  string avoid_room_id = 6;
+}
+
+// ChangeTableRequest 场结束后换桌：仅等待阶段且当前局为 0 时可用。
+// 匹配房会立即重新进入匹配池（排除原房间）；普通房间返回大厅。
+message ChangeTableRequest {}
+
+// SetTrusteeRequest 设置托管模式。普通托管不会主动吃，智能托管按推荐出牌。
+message SetTrusteeRequest {
+  bool enabled = 1; // true=开启托管；false=关闭托管。
+  // normal=普通托管；smart=智能托管；enabled=false 时忽略。
+  string mode = 2;
+}
+
 // RoomCmd 是客户端上行（kind=2）的房间指令。
 message RoomCmd {
   // 幂等键，建议 UUID；同一房间内 10 分钟内去重，重复请求返回 DUPLICATE_REQUEST。
@@ -176,6 +201,9 @@ message RoomCmd {
     LocationConfirmRequest location_confirm = 7;
     ResyncRequest resync = 8;
     VoteDissolveRequest vote_dissolve = 9;
+    MatchRoomRequest match = 10;
+    ChangeTableRequest change_table = 11;
+    SetTrusteeRequest set_trustee = 12;
   }
 }
 
@@ -198,6 +226,9 @@ message PlayerLocation {
 message LocationConflictEvent {
   repeated string nicknames = 1;         // 相关玩家昵称（按座位排序、去重）。
   repeated PlayerLocation players = 2;   // 相关玩家坐标（与 nicknames 对应的冲突参与者）。
+  int32 risk_score = 3;                  // 风控评分；>=30 时下发提示。
+  int32 risk_level = 4;                  // 1=中风险提示，2=高风险提示；任何等级都不阻断开局。
+  repeated string reasons = 5;           // 命中的风控原因，供前端展示。
 }
 
 // RoomSnapshot 进房/重连时的全量快照。
@@ -232,6 +263,9 @@ message RoomPlayer {
   int64 offline_deadline_ms = 8;
   // 头像 URL，可能为空；前端展示时用昵称首字兜底。
   string avatar_url = 9;
+  // 玩家手动选择的托管模式：空=未托管；normal=普通托管；smart=智能托管。
+  // 掉线自动托管只体现在 trustee 字段，不会改写本字段。
+  string trustee_mode = 10;
 }
 
 // DissolveVote 牌局进行中的解散投票状态。
@@ -273,6 +307,10 @@ message RoomState {
   int64 vote_cooldown_until_ms = 19;
   // 房间内所有已上报位置的玩家坐标，无论是否与其他玩家相近。
   repeated PlayerLocation locations = 20;
+  // 是否为匹配房。匹配房固定 3 人、无房主，一场打满后保留房间并重新准备。
+  bool matchmaking = 21;
+  // 是否为训练房。训练房固定 1 真人 + 2 机器人，机器人昵称明示「机器人xxx」。
+  bool training = 22;
 }
 
 // PlayerScore 本场战绩中的单个玩家得分。
@@ -350,6 +388,7 @@ message RoomEvent {
     RoomClosed closed = 8;                     // 房间结束或解散。
     DissolveVoteResult vote_result = 9;        // 解散投票结束（通过或拒绝）。
     SessionResult session_result = 10;         // 场结算：一场打满或中途终止时广播。
+    VoiceRevokedEvent voice_revoked = 11;      // 录音语音被撤回（举报或审核不通过）。
   }
 }
 

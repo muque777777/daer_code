@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"sync"
+	"time"
 
 	daerapi "github.com/muque777777/daer_code/api"
 	"github.com/muque777777/daer_code/internal/game"
@@ -34,6 +36,13 @@ func NewManager(opts Options) *Manager {
 	opts.OnMemberRemoved = m.clearUserRoom
 	m.opts = opts
 	return m
+}
+
+// SetMatchPool 注入匹配池；需在 Recover 与处理匹配房之前调用。
+func (m *Manager) SetMatchPool(pool MatchPool) {
+	m.mu.Lock()
+	m.opts.MatchPool = pool
+	m.mu.Unlock()
 }
 
 // Recover 加载归属本节点的房间快照并重建 actor。恢复后的房间 epoch+1、seq 归零，
@@ -96,9 +105,20 @@ func (m *Manager) Recover(ctx context.Context) error {
 		}
 		m.rooms[room.id] = room
 		for _, member := range room.members {
+			if member.isBot {
+				continue
+			}
 			m.userRoom[member.userID] = room.id
 		}
 		m.mu.Unlock()
+
+		// 机器人账号随快照恢复：重新登记租约，匹配房等待阶段重新开始补位计时。
+		if bots := room.botAccountsLocked(); len(bots) > 0 && m.opts.Bots != nil {
+			m.opts.Bots.Adopt(room.id, bots)
+		}
+		if room.isMatch && room.status == StatusWaiting {
+			room.scheduleBotFillLocked()
+		}
 
 		go room.run()
 		recovered++
@@ -156,18 +176,153 @@ func (m *Manager) Create(_ context.Context, conn Conn, req *daerapi.CreateRoomRe
 	m.mu.Unlock()
 
 	go r.run()
+	var botErr error
 	err = r.do(func() {
+		// 训练房创建即坐满：租用固定数量的机器人并自动准备。
+		if r.training && !r.seatTrainingBotsLocked() {
+			botErr = ErrBotsUnavailable
+			return
+		}
 		r.sendSnapshot(r.members[userID])
 		r.persist()
 	})
+	if err == nil && botErr != nil {
+		err = botErr
+	}
 	if err != nil {
 		m.removeRoom(roomID)
 		m.notifyRemoved(roomID)
 		return err
 	}
 	m.opts.Log.Info("room created",
-		"room_id", roomID, "owner_id", userID, "game_mode", r.gameMode)
+		"room_id", roomID, "owner_id", userID, "game_mode", r.gameMode, "training", r.training)
 	return nil
+}
+
+// CreateMatch 创建匹配房并把创建者放入 0 号座位；匹配房无房主。
+func (m *Manager) CreateMatch(_ context.Context, conn Conn, req *daerapi.MatchRoomRequest) error {
+	userID := conn.UserID()
+	epoch, epochErr := m.opts.NextEpoch()
+	if epochErr != nil {
+		m.opts.Log.Warn("allocate room epoch failed, fallback to local counter", "error", epochErr)
+		epoch, _ = defaultNextEpoch()
+	}
+	if epoch == 0 {
+		epoch = 1
+	}
+
+	m.mu.Lock()
+	if id, ok := m.userRoom[userID]; ok {
+		if _, alive := m.rooms[id]; alive {
+			m.mu.Unlock()
+			return ErrAlreadyInRoom
+		}
+		delete(m.userRoom, userID)
+	}
+	roomID, err := m.allocateRoomID()
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	r, err := newMatchRoom(roomID, epoch, conn, req, m.opts)
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	r.onStop = m.removeRoom
+	m.rooms[roomID] = r
+	m.userRoom[userID] = roomID
+	m.mu.Unlock()
+
+	go r.run()
+	if err := r.do(func() {
+		r.sendSnapshot(r.members[userID])
+		// 首个人类进入即开始补位倒计时：15~20 秒后仍缺人则补充机器人。
+		r.scheduleBotFillLocked()
+		r.syncMatchLocked()
+		r.persist()
+	}); err != nil {
+		m.removeRoom(roomID)
+		m.notifyRemoved(roomID)
+		return err
+	}
+	m.opts.Log.Info("match room created",
+		"room_id", roomID, "user_id", userID, "fingerprint", r.matchFingerprint)
+	return nil
+}
+
+// Match 是单节点模式下的匹配实现：优先已有房间，找不到则创建。
+// 多节点网关使用 ClusterRouter.Match 走 Redis 匹配池。
+func (m *Manager) Match(ctx context.Context, conn Conn, req *daerapi.MatchRoomRequest) error {
+	if roomID := m.RoomOf(conn.UserID()); roomID != "" {
+		return ErrAlreadyInRoom
+	}
+	fingerprint := MatchFingerprint(req)
+	m.mu.Lock()
+	rooms := make([]*Room, 0, len(m.rooms))
+	for _, r := range m.rooms {
+		rooms = append(rooms, r)
+	}
+	m.mu.Unlock()
+
+	type candidate struct {
+		id      string
+		ready   int
+		members int
+		created time.Time
+	}
+	candidates := make([]candidate, 0, len(rooms))
+	for _, r := range rooms {
+		if r.id == req.GetAvoidRoomId() {
+			continue
+		}
+		var c candidate
+		_ = r.do(func() {
+			if !r.isMatch || r.matchFingerprint != fingerprint || r.status != StatusWaiting ||
+				len(r.members) >= defaultMaxPlayers || r.hasBotLocked() {
+				return
+			}
+			ready, online := 0, 0
+			for _, member := range r.members {
+				if member.ready {
+					ready++
+				}
+				if member.conn != nil {
+					online++
+				}
+			}
+			if online != len(r.members) {
+				return
+			}
+			c = candidate{id: r.id, ready: ready, members: len(r.members), created: r.createdAt}
+		})
+		if c.id != "" {
+			candidates = append(candidates, c)
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].ready != candidates[j].ready {
+			return candidates[i].ready > candidates[j].ready
+		}
+		if candidates[i].members != candidates[j].members {
+			return candidates[i].members > candidates[j].members
+		}
+		return candidates[i].created.Before(candidates[j].created)
+	})
+	for _, c := range candidates {
+		err := m.Join(ctx, conn, c.id, req.GetLat(), req.GetLng())
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, ErrAlreadyInRoom) {
+			return err
+		}
+		if !errors.Is(err, ErrRoomFull) && !errors.Is(err, ErrRoomStarted) &&
+			!errors.Is(err, ErrRoomDissolved) && !errors.Is(err, ErrRoomNotFound) {
+			return err
+		}
+	}
+	return m.CreateMatch(ctx, conn, req)
 }
 
 // allocateRoomID 在持有 m.mu 时生成未占用的房号。
@@ -253,6 +408,35 @@ func (m *Manager) Leave(_ context.Context, conn Conn, roomID, clientMsgID string
 	return leaveErr
 }
 
+// ChangeTable 在场结束后离开当前牌桌；匹配房由网关继续重新匹配。
+func (m *Manager) ChangeTable(_ context.Context, conn Conn) error {
+	r := m.roomFor(conn.UserID(), "")
+	if r == nil {
+		return ErrNotInRoom
+	}
+	var changeErr error
+	if err := r.do(func() { changeErr = r.changeTableLocked(conn.UserID()) }); err != nil {
+		return err
+	}
+	if changeErr == nil {
+		m.clearUserRoom(conn.UserID(), r.id)
+	}
+	return changeErr
+}
+
+// SetTrustee 设置服务端托管模式。
+func (m *Manager) SetTrustee(_ context.Context, conn Conn, req *daerapi.SetTrusteeRequest, clientMsgID string) error {
+	r := m.roomFor(conn.UserID(), "")
+	if r == nil {
+		return ErrNotInRoom
+	}
+	var trusteeErr error
+	if err := r.doOnce(clientMsgID, func() { trusteeErr = r.setTrustee(conn.UserID(), req) }); err != nil {
+		return err
+	}
+	return trusteeErr
+}
+
 // Ready 设置准备状态，所有在线玩家准备后自动开局。
 func (m *Manager) Ready(_ context.Context, conn Conn, ready bool, clientMsgID string) error {
 	r := m.roomFor(conn.UserID(), "")
@@ -328,10 +512,19 @@ func (m *Manager) Ack(conn Conn, epoch, seq uint32) {
 }
 
 // Game 处理行牌指令；clientMsgID 用于房间内幂等去重。
-func (m *Manager) Game(_ context.Context, conn Conn, cmd *daerapi.GameCmd) error {
+func (m *Manager) Game(ctx context.Context, conn Conn, cmd *daerapi.GameCmd) error {
 	r := m.roomFor(conn.UserID(), "")
 	if r == nil {
 		return ErrNotInRoom
+	}
+	// 录音语音在广播前校验归属与状态，避免客户端伪造 voice_key。
+	if voiceReq := cmd.GetVoice(); voiceReq != nil && voiceReq.GetVoiceKey() != "" && m.opts.VoiceValidate != nil {
+		checkCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		err := m.opts.VoiceValidate(checkCtx, conn.UserID(), r.id, voiceReq.GetVoiceKey())
+		cancel()
+		if err != nil {
+			return err
+		}
 	}
 	var err error
 	if e := r.doOnce(cmd.GetClientMsgId(), func() { err = r.game(conn.UserID(), cmd) }); e != nil {

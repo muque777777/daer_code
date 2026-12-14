@@ -78,6 +78,31 @@ func (e *Engine) RecommendationFor(seat int) *Recommendation {
 	}
 }
 
+// NeedsAction 报告座位当前是否仍在等待操作：声明未表态、响应待处理或轮到自己出牌。
+// 机器人据此决定是否需要按思考延迟执行托管动作。
+func (e *Engine) NeedsAction(seat int) bool {
+	if e == nil || seat < 0 || seat >= len(e.players) || e.turn.phase == PhaseFinished {
+		return false
+	}
+	p := e.players[seat]
+	if p.Out {
+		return false
+	}
+	switch e.turn.phase {
+	case PhaseDeclaring:
+		return !p.DeclareResponded
+	case PhaseClaiming:
+		if _, ok := e.claim.pending[seat]; !ok {
+			return false
+		}
+		return !e.claim.responded[seat]
+	case PhasePlaying:
+		return e.turn.awaiting && e.turn.current == seat
+	default:
+		return false
+	}
+}
+
 // recommendClaim 按「胡 > 招 > 碰 > 吃 > 过」的顺序给出响应建议。
 // 碰/招多数情况下已被服务端自动执行，这里主要处理可胡与可吃的选择。
 func (e *Engine) recommendClaim(p *PlayerState, opts ClaimOptions) *Recommendation {

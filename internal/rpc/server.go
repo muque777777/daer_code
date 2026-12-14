@@ -21,6 +21,7 @@ import (
 
 	"github.com/muque777777/daer_code/internal/apperr"
 	"github.com/muque777777/daer_code/internal/meta"
+	"github.com/muque777777/daer_code/internal/voice"
 	"github.com/muque777777/daer_code/pkg/cache"
 	"github.com/muque777777/daer_code/pkg/database"
 )
@@ -57,6 +58,8 @@ type Server struct {
 	limiter *userRateLimiter
 	// bans 为 nil 时跳过请求级封禁检查。
 	bans *banGuard
+	// voice 为 nil 时语音 RPC 不可用。
+	voice *voice.Service
 }
 
 // Config 是 Server 的依赖。
@@ -66,6 +69,7 @@ type Config struct {
 	Log      *slog.Logger
 	Profiles ProfilePublisher
 	PayMock  bool
+	Voice    *voice.Service
 }
 
 func NewServer(cfg Config) *Server {
@@ -74,7 +78,7 @@ func NewServer(cfg Config) *Server {
 		log = slog.Default()
 	}
 	s := &Server{signer: cfg.Signer, store: cfg.Store, log: log, profiles: cfg.Profiles, payMock: cfg.PayMock,
-		limiter: newUserRateLimiter(rpcRateLimit, rpcRateWindow)}
+		voice: cfg.Voice, limiter: newUserRateLimiter(rpcRateLimit, rpcRateWindow)}
 	if cfg.Store != nil {
 		s.bans = newBanGuard(cfg.Store)
 	}
@@ -105,6 +109,9 @@ func NewServer(cfg Config) *Server {
 		"shop_recharge_create": s.handleRechargeCreate,
 		"shop_recharge_get":    s.handleRechargeGet,
 		"shop_recharge_list":   s.handleRechargeList,
+
+		"voice_upload": s.handleVoiceUpload,
+		"voice_report": s.handleVoiceReport,
 	}
 	return s
 }

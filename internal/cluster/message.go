@@ -9,8 +9,11 @@ import (
 // 跨节点指令类型。
 const (
 	OpCreate          = "create"
+	OpCreateMatch     = "create_match"
 	OpJoin            = "join"
 	OpLeave           = "leave"
+	OpChangeTable     = "change_table"
+	OpSetTrustee      = "set_trustee"
 	OpReady           = "ready"
 	OpDissolve        = "dissolve"
 	OpVoteDissolve    = "vote_dissolve"
@@ -40,6 +43,8 @@ type Command struct {
 	// Lat/Lng 是加入房间时的可选坐标，用于服务端位置相近校验。
 	Lat   float64
 	Lng   float64
+	// ClientIP 是网关握手时解析的客户端 IP，用于风控提示；跨节点透传。
+	ClientIP string
 	Op    string
 	Ready bool
 	Agree bool
@@ -48,6 +53,11 @@ type Command struct {
 	Game  []byte
 	// Create 是 proto 编码的 CreateRoomRequest，仅 OpCreate 使用。
 	Create []byte
+	// Match 是 proto 编码的 MatchRoomRequest，仅 OpCreateMatch 使用。
+	Match []byte
+	// TrusteeEnabled / TrusteeMode 仅 OpSetTrustee 使用。
+	TrusteeEnabled bool
+	TrusteeMode    string
 }
 
 // Frame 是房间属主节点发回成员所在网关节点的下行帧。
@@ -86,28 +96,33 @@ const (
 
 // envelope 是节点间 JSON 消息的线格式；payload 走 []byte 的 base64 编码。
 type envelope struct {
-	Type       string  `json:"type"`
-	ID         string  `json:"id,omitempty"`
-	From       string  `json:"from,omitempty"`
-	UserID     string  `json:"user_id,omitempty"`
-	SessionID  string  `json:"session_id,omitempty"`
-	Nickname   string  `json:"nickname,omitempty"`
-	AvatarURL  string  `json:"avatar_url,omitempty"`
-	ClientMsg  string  `json:"client_msg_id,omitempty"`
-	RoomID     string  `json:"room_id,omitempty"`
-	Lat        float64 `json:"lat,omitempty"`
-	Lng        float64 `json:"lng,omitempty"`
-	Op         string  `json:"op,omitempty"`
-	Ready      bool    `json:"ready,omitempty"`
-	Agree      bool    `json:"agree,omitempty"`
-	Epoch      uint32  `json:"epoch,omitempty"`
-	Seq        uint32  `json:"seq,omitempty"`
-	Game       []byte  `json:"game,omitempty"`
-	Create     []byte  `json:"create,omitempty"`
-	Kind       uint8   `json:"kind,omitempty"`
-	FrameEpoch uint16  `json:"frame_epoch,omitempty"`
-	FrameSeq   uint32  `json:"frame_seq,omitempty"`
-	Payload    []byte  `json:"payload,omitempty"`
-	Code       int32   `json:"code,omitempty"`
-	Error      string  `json:"error,omitempty"`
+	Type      string  `json:"type"`
+	ID        string  `json:"id,omitempty"`
+	From      string  `json:"from,omitempty"`
+	UserID    string  `json:"user_id,omitempty"`
+	SessionID string  `json:"session_id,omitempty"`
+	Nickname  string  `json:"nickname,omitempty"`
+	AvatarURL string  `json:"avatar_url,omitempty"`
+	ClientMsg string  `json:"client_msg_id,omitempty"`
+	RoomID    string  `json:"room_id,omitempty"`
+	Lat       float64 `json:"lat,omitempty"`
+	Lng       float64 `json:"lng,omitempty"`
+	ClientIP  string  `json:"client_ip,omitempty"`
+	Op        string  `json:"op,omitempty"`
+	Ready     bool    `json:"ready,omitempty"`
+	Agree     bool    `json:"agree,omitempty"`
+	Epoch     uint32  `json:"epoch,omitempty"`
+	Seq       uint32  `json:"seq,omitempty"`
+	Game      []byte  `json:"game,omitempty"`
+	Create    []byte  `json:"create,omitempty"`
+	Match     []byte  `json:"match,omitempty"`
+	// TrusteeEnabled / TrusteeMode 仅跨节点托管指令使用。
+	TrusteeEnabled bool   `json:"trustee_enabled,omitempty"`
+	TrusteeMode    string `json:"trustee_mode,omitempty"`
+	Kind           uint8  `json:"kind,omitempty"`
+	FrameEpoch     uint16 `json:"frame_epoch,omitempty"`
+	FrameSeq       uint32 `json:"frame_seq,omitempty"`
+	Payload        []byte `json:"payload,omitempty"`
+	Code           int32  `json:"code,omitempty"`
+	Error          string `json:"error,omitempty"`
 }

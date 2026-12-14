@@ -197,7 +197,7 @@ while (true) {
 | `claim_zhao` | `ClaimZhaoRequest` | 招 |
 | `pass` | `PassRequest` | 过 |
 | `declare_bao` | `DeclareBaoRequest` | 开局声明阶段爆牌（叫牌） |
-| `voice` | `VoiceRequest` | 预设语音 |
+| `voice` | `VoiceRequest` | 预设语音或录音语音（voice_key） |
 
 规则判定、响应优先级、结算逻辑全部沿用 `internal/game`，协议只更换外壳。
 
@@ -209,7 +209,8 @@ while (true) {
 | `start` | `GameStartEvent` | 公共 | 开局 |
 | `state` | `GameState` | 私发 | 按座位裁剪，只含自己的手牌与可选操作 |
 | `result` | `GameResult` | 私发 | 结算或血战中间胡 |
-| `voice` | `VoiceEvent` | 公共 | 语音 |
+| `voice` | `VoiceEvent` | 公共 | 语音（预设 voice_id 或录音 voice_key + url） |
+| `voice_revoked` | `VoiceRevokedEvent` | 公共 | 录音语音被撤回 |
 | `location_conflict` | `LocationConflictEvent` | 公共 | 位置相近提示 |
 | `snapshot` | `RoomSnapshot` | 私发 | 进房、重连、resync 兜底 |
 | `closed` | `RoomClosed` | 公共 | 终态；带 `summary` 本场战绩，`reason` 见下 |

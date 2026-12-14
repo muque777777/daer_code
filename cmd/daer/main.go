@@ -28,13 +28,16 @@ import (
 
 	"github.com/muque777777/daer_code/internal/admin"
 	"github.com/muque777777/daer_code/internal/alert"
+	"github.com/muque777777/daer_code/internal/botpool"
 	"github.com/muque777777/daer_code/internal/cluster"
 	"github.com/muque777777/daer_code/internal/gateway"
 	"github.com/muque777777/daer_code/internal/logging"
+	"github.com/muque777777/daer_code/internal/matchpool"
 	"github.com/muque777777/daer_code/internal/meta"
 	"github.com/muque777777/daer_code/internal/metrics"
 	"github.com/muque777777/daer_code/internal/room"
 	"github.com/muque777777/daer_code/internal/rpc"
+	"github.com/muque777777/daer_code/internal/voice"
 	"github.com/muque777777/daer_code/internal/wechat"
 	"github.com/muque777777/daer_code/pkg/cache"
 	"github.com/muque777777/daer_code/pkg/database"
@@ -113,7 +116,7 @@ func runMeta(ctx context.Context, log *slog.Logger) error {
 	}
 	defer node.Stop()
 
-	handler, err := newMetaHandler(cfg, db, tickets, profiles, log)
+	handler, err := newMetaHandler(ctx, cfg, db, tickets, profiles, log)
 	if err != nil {
 		return err
 	}
@@ -153,7 +156,7 @@ func runAll(ctx context.Context, log *slog.Logger) error {
 	gatewayLog := logging.New("gateway")
 	profiles := cache.NewProfileNotifier(cfg.Redis.Address, cfg.Redis.Password, cfg.Redis.DB)
 	defer profiles.Close()
-	handler, err := newMetaHandler(cfg, db, tickets, profiles, metaLog)
+	handler, err := newMetaHandler(ctx, cfg, db, tickets, profiles, metaLog)
 	if err != nil {
 		return err
 	}
@@ -245,15 +248,43 @@ func runGateway(ctx context.Context, log *slog.Logger, tickets *cache.TicketStor
 		Transport: backend,
 		Log:       log,
 	})
+	// 匹配池独立连接，房间节点发布摘要、网关查询候选并加分布式锁。
+	matchPool := matchpool.New(redisCfg.Address, redisCfg.Password, redisCfg.DB)
+	matchPool.SetNodeID(node.ID())
+	matchPool.StartJanitor(ctx)
+	defer matchPool.Close()
+
 	var manager *room.Manager
 	if localRooms {
-		manager = newRoomManager(log, node, backend, snapshots, history, alerts)
+		// 机器人池：训练房与匹配房补位共用一套真实账号，Redis 租约保证跨节点唯一。
+		bots := botpool.New(redisCfg.Address, redisCfg.Password, redisCfg.DB, store, log,
+			intEnv("DAER_BOT_POOL_SIZE", 30))
+		startCtx, cancelStart := context.WithTimeout(ctx, 15*time.Second)
+		if err := bots.Start(startCtx); err != nil {
+			log.Warn("bot pool init failed", "error", err)
+		}
+		cancelStart()
+		defer bots.Close()
+		// 网关只需语音归属校验与播放地址签名，不需要对象存储。
+		var voiceSvc *voice.Service
+		if svc, _, voiceErr := newVoiceService(store, nil, nil, false, log); voiceErr != nil {
+			log.Warn("voice validation disabled", "error", voiceErr)
+		} else {
+			voiceSvc = svc
+		}
+		manager = newRoomManager(log, node, backend, matchPool, snapshots, history, alerts, riskHistory{store: store}, bots, voiceSvc)
 	} else {
 		log.Info("gateway runs in routing-only mode")
 	}
+	if manager != nil {
+		watchVoiceRevokes(ctx, log, manager, redisCfg)
+	}
 	router := gateway.NewClusterRouter(manager, node, log)
 	router.SetAlertNotifier(alerts)
-	router.SetRoomNodes(roomNodesFromEnv())
+	router.SetMatchPool(matchPool)
+	if !localRooms {
+		router.SetRoomNodes(roomNodesFromEnv())
+	}
 	router.SetCompetitionChecker(store.IsCompetitionMember)
 	server := gateway.NewServer(gateway.LoadConfig(), tickets, router, log)
 	// 指标随心跳推送给聚合后台，页面与采样不再轮询本节点。
@@ -389,7 +420,27 @@ func runRoom(ctx context.Context, log *slog.Logger) error {
 		Transport: backend,
 		Log:       log,
 	})
-	manager := newRoomManager(log, node, backend, snapshots, store, alert.New(log, "room", os.Getenv("DAER_ALERT_WEBHOOK")))
+	matchPool := matchpool.New(redisCfg.Address, redisCfg.Password, redisCfg.DB)
+	matchPool.SetNodeID(node.ID())
+	matchPool.StartJanitor(ctx)
+	defer matchPool.Close()
+	bots := botpool.New(redisCfg.Address, redisCfg.Password, redisCfg.DB, store, log,
+		intEnv("DAER_BOT_POOL_SIZE", 30))
+	startCtx, cancelStart := context.WithTimeout(ctx, 15*time.Second)
+	if err := bots.Start(startCtx); err != nil {
+		log.Warn("bot pool init failed", "error", err)
+	}
+	cancelStart()
+	defer bots.Close()
+	// 房间节点只需语音归属校验与播放地址签名，不需要对象存储。
+	var voiceSvc *voice.Service
+	if svc, _, voiceErr := newVoiceService(store, nil, nil, false, log); voiceErr != nil {
+		log.Warn("voice validation disabled", "error", voiceErr)
+	} else {
+		voiceSvc = svc
+	}
+	manager := newRoomManager(log, node, backend, matchPool, snapshots, store,
+		alert.New(log, "room", os.Getenv("DAER_ALERT_WEBHOOK")), riskHistory{store: store}, bots, voiceSvc)
 	node.SetStatsProvider(func() *cluster.NodeStats {
 		return &cluster.NodeStats{Snapshot: metrics.Snapshot{
 			Time:       time.Now(),
@@ -398,6 +449,7 @@ func runRoom(ctx context.Context, log *slog.Logger) error {
 		}}
 	})
 	router := gateway.NewClusterRouter(manager, node, log)
+	router.SetMatchPool(matchPool)
 	node.SetExecutor(router)
 	if err := node.Start(ctx); err != nil {
 		return fmt.Errorf("start cluster node: %w", err)
@@ -415,6 +467,7 @@ func runRoom(ctx context.Context, log *slog.Logger) error {
 	bans := cache.NewBanNotifier(redisCfg.Address, redisCfg.Password, redisCfg.DB)
 	defer bans.Close()
 	watchRoomBans(ctx, log, manager, store, bans)
+	watchVoiceRevokes(ctx, log, manager, redisCfg)
 
 	if adminAddr := os.Getenv("DAER_ADMIN_ADDR"); adminAddr != "" {
 		adminServer, err := admin.New(admin.Config{
@@ -506,12 +559,21 @@ func adminSessionView(server *gateway.Server) func() []admin.SessionView {
 
 // newRoomManager 构造绑定到指定集群节点的房间管理器。
 func newRoomManager(log *slog.Logger, node *cluster.Node, backend *cluster.RedisBackend,
-	snapshots *cache.RoomSnapshotStore, history room.HistoryStore, alerts *alert.Notifier) *room.Manager {
-	return room.NewManager(room.Options{
-		Log:            log,
-		Alert:          alerts,
-		Snapshots:      snapshots,
-		OfflineTimeout: durationEnv("DAER_ROOM_OFFLINE_TIMEOUT", 5*time.Minute),
+	matchPool *matchpool.Pool, snapshots *cache.RoomSnapshotStore, history room.HistoryStore,
+	alerts *alert.Notifier, risk room.RiskHistory, bots room.BotPool, voiceSvc *voice.Service) *room.Manager {
+	opts := room.Options{
+		Log:              log,
+		Alert:            alerts,
+		NodeID:           node.ID(),
+		MatchPool:        matchPool,
+		Snapshots:        snapshots,
+		Bots:             bots,
+		DisableMatchBots: !boolEnv("DAER_BOT_MATCH_ENABLED", true),
+		BotFillMin:       durationEnv("DAER_BOT_FILL_MIN", 15*time.Second),
+		BotFillMax:       durationEnv("DAER_BOT_FILL_MAX", 20*time.Second),
+		BotActMin:        durationEnv("DAER_BOT_ACT_MIN", 500*time.Millisecond),
+		BotActMax:        durationEnv("DAER_BOT_ACT_MAX", 3*time.Second),
+		OfflineTimeout:   durationEnv("DAER_ROOM_OFFLINE_TIMEOUT", 5*time.Minute),
 		ClaimRoom: func(claimCtx context.Context, roomID string) (bool, error) {
 			return backend.ClaimRoom(claimCtx, roomID, node.ID())
 		},
@@ -532,11 +594,55 @@ func newRoomManager(log *slog.Logger, node *cluster.Node, backend *cluster.Redis
 				log.Warn("clear room owner failed", "room_id", roomID, "error", err)
 			}
 		},
-		History: history,
+		History:     history,
+		RiskHistory: risk,
+	}
+	if voiceSvc != nil {
+		opts.VoiceValidate = voiceSvc.ValidateForRoom
+		opts.VoiceURL = voiceSvc.PlayURL
+	}
+	return room.NewManager(opts)
+}
+
+// riskHistory 把数据库的风控查询与落库适配为房间层接口。
+// 查询带 300ms 超时且异步执行，不影响进房速度。
+type riskHistory struct{ store *database.Store }
+
+func (h riskHistory) PairStats(ctx context.Context, userA, userB string, days int) (int, int, error) {
+	return h.store.PairRiskStats(ctx, userA, userB, days)
+}
+
+func (h riskHistory) RecordRiskEvent(ctx context.Context, ev room.RiskEvent) error {
+	return h.store.RecordAntiCheatEvent(ctx, database.AntiCheatEvent{
+		RoomID:    ev.RoomID,
+		SessionID: ev.SessionID,
+		UserA:     ev.UserA,
+		UserB:     ev.UserB,
+		Score:     ev.Score,
+		Level:     ev.Level,
+		Reasons:   ev.Reasons,
+		DistanceM: ev.DistanceM,
+		SameIP:    ev.SameIP,
+		IPAMasked: ev.IPAMasked,
+		IPBMasked: ev.IPBMasked,
 	})
 }
 
 // watchRoomBans 订阅封禁广播，并在 Redis 不可用时定期回源数据库，
+// watchVoiceRevokes 订阅语音撤回事件，并在本节点承载的房间内广播。
+func watchVoiceRevokes(ctx context.Context, log *slog.Logger, manager *room.Manager, redisCfg meta.RedisConfig) {
+	revoker := voice.NewRevokeNotifier(redisCfg.Address, redisCfg.Password, redisCfg.DB)
+	go func() {
+		<-ctx.Done()
+		_ = revoker.Close()
+	}()
+	go revoker.Subscribe(ctx, func(notice voice.RevokeNotice) {
+		manager.BroadcastVoiceRevoke(notice.RoomID, notice.UserID, notice.VoiceKey, notice.Reason)
+		log.Info("voice revoke broadcast", "room_id", notice.RoomID,
+			"voice_key", notice.VoiceKey, "reason", notice.Reason)
+	})
+}
+
 // 终止被封禁玩家所在的行牌/局间房间。
 func watchRoomBans(ctx context.Context, log *slog.Logger, manager *room.Manager,
 	store *database.Store, bans *cache.BanNotifier) {
@@ -692,7 +798,7 @@ func durationEnv(key string, fallback time.Duration) time.Duration {
 	return value
 }
 
-func newMetaHandler(cfg meta.Config, db *sql.DB, tickets *cache.TicketStore, profiles *cache.ProfileNotifier, log *slog.Logger) (http.Handler, error) {
+func newMetaHandler(ctx context.Context, cfg meta.Config, db *sql.DB, tickets *cache.TicketStore, profiles *cache.ProfileNotifier, log *slog.Logger) (http.Handler, error) {
 	payMock := os.Getenv("WECHAT_PAY_MOCK") == "1"
 	// 生产环境禁止开启 mock 支付：误配会导致任意用户无限刷钻。
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("DAER_ENV"))) {
@@ -718,17 +824,60 @@ func newMetaHandler(cfg meta.Config, db *sql.DB, tickets *cache.TicketStore, pro
 		DeviceLogin:  cfg.DeviceLogin,
 		SingleDevice: cfg.SingleDevice,
 	})
+
+	// 语音服务：上传/审核/播放签名都在 meta 进程；撤回经 Redis 通知房间节点。
+	revoker := voice.NewRevokeNotifier(cfg.Redis.Address, cfg.Redis.Password, cfg.Redis.DB)
+	var checker voice.Checker
+	if wechatClient.Configured() {
+		checker = wechatClient
+	} else {
+		log.Warn("wechat credentials not set, media_check_async is disabled")
+	}
+	voiceSvc, _, err := newVoiceService(store, checker, revoker, true, log)
+	if err != nil {
+		return nil, err
+	}
+	voiceSvc.StartJanitor(ctx, 5*time.Minute)
+	voiceHTTP := voice.NewHTTPHandler(voiceSvc, log)
+	log.Info("voice service ready", "store", voiceSvc.StoreName())
+
 	rpcServer := rpc.NewServer(rpc.Config{
 		Signer:   signer,
 		Store:    store,
 		Log:      log,
 		Profiles: profiles,
 		PayMock:  payMock,
+		Voice:    voiceSvc,
 	})
 	mux := http.NewServeMux()
 	mux.Handle("/api/v1/rpc/", rpcServer.Handler())
+	mux.Handle("/api/v1/voice/media/", voiceHTTP)
+	mux.HandleFunc("/api/v1/wechat/media-check", voiceHTTP.HandleWechatCheck)
 	mux.Handle("/", meta.NewServer(svc, log).Handler())
 	return withCORS(mux), nil
+}
+
+// newVoiceService 构造语音服务。
+// meta 进程需要完整对象存储；网关/房间进程只需要签名与归属校验，故 needStore=false 时不初始化存储。
+func newVoiceService(store *database.Store, checker voice.Checker, publisher voice.RevokePublisher,
+	needStore bool, log *slog.Logger) (*voice.Service, voice.Config, error) {
+	cfg, err := voice.LoadConfig()
+	if err != nil {
+		return nil, voice.Config{}, err
+	}
+	var objects voice.ObjectStore
+	if needStore {
+		switch cfg.StoreKind {
+		case "cos":
+			objects, err = voice.NewCOSStore(cfg.COS)
+		default:
+			objects, err = voice.NewLocalStore(cfg.LocalDir)
+		}
+		if err != nil {
+			return nil, voice.Config{}, err
+		}
+	}
+	return voice.NewService(cfg, objects, store, checker, publisher, log), cfg, nil
 }
 
 // withCORS 允许网页客户端跨源访问 Meta 与 RPC 接口；凭据走 Authorization 头，不使用 Cookie。

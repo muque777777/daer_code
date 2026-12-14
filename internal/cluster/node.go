@@ -231,23 +231,27 @@ func (n *Node) execute(msg envelope) {
 	} else {
 		ctx, cancel := context.WithTimeout(n.ctx, n.requestTimeout)
 		roomID, err := exec.Execute(ctx, Command{
-			ID:          msg.ID,
-			From:        msg.From,
-			UserID:      msg.UserID,
-			SessionID:   msg.SessionID,
-			Nickname:    msg.Nickname,
-			AvatarURL:   msg.AvatarURL,
-			ClientMsgID: msg.ClientMsg,
-			RoomID:      msg.RoomID,
-			Lat:         msg.Lat,
-			Lng:         msg.Lng,
-			Op:          msg.Op,
-			Ready:       msg.Ready,
-			Agree:       msg.Agree,
-			Epoch:       msg.Epoch,
-			Seq:         msg.Seq,
-			Game:        msg.Game,
-			Create:      msg.Create,
+			ID:             msg.ID,
+			From:           msg.From,
+			UserID:         msg.UserID,
+			SessionID:      msg.SessionID,
+			Nickname:       msg.Nickname,
+			AvatarURL:      msg.AvatarURL,
+			ClientMsgID:    msg.ClientMsg,
+			RoomID:         msg.RoomID,
+			Lat:            msg.Lat,
+			Lng:            msg.Lng,
+			ClientIP:       msg.ClientIP,
+			Op:             msg.Op,
+			Ready:          msg.Ready,
+			Agree:          msg.Agree,
+			Epoch:          msg.Epoch,
+			Seq:            msg.Seq,
+			Game:           msg.Game,
+			Create:         msg.Create,
+			Match:          msg.Match,
+			TrusteeEnabled: msg.TrusteeEnabled,
+			TrusteeMode:    msg.TrusteeMode,
 		})
 		cancel()
 		if err != nil {
@@ -366,6 +370,7 @@ func commandEnvelope(from string, cmd Command) envelope {
 		RoomID:    cmd.RoomID,
 		Lat:       cmd.Lat,
 		Lng:       cmd.Lng,
+		ClientIP:  cmd.ClientIP,
 		Op:        cmd.Op,
 		Ready:     cmd.Ready,
 		Agree:     cmd.Agree,
@@ -373,6 +378,10 @@ func commandEnvelope(from string, cmd Command) envelope {
 		Seq:       cmd.Seq,
 		Game:      cmd.Game,
 		Create:    cmd.Create,
+		Match:     cmd.Match,
+		// 托管指令跨节点转发时必须保留模式，否则对端会按“关闭托管”处理。
+		TrusteeEnabled: cmd.TrusteeEnabled,
+		TrusteeMode:    cmd.TrusteeMode,
 	}
 }
 

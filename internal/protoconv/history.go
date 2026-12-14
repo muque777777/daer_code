@@ -32,7 +32,7 @@ func SessionSummaryToProto(s database.SessionSummary) *daerapi.GameSessionSummar
 // SessionPlayerToProto 把场参与者战绩转换为协议。
 func SessionPlayerToProto(p database.SessionPlayer) *daerapi.GameSessionPlayer {
 	return &daerapi.GameSessionPlayer{
-		Seat: int32(p.Seat), UserId: p.UserID, Nickname: p.Nickname,
+		Seat: int32(p.Seat), UserId: p.UserID, Nickname: p.Nickname, AvatarUrl: p.AvatarURL,
 		TotalDelta: int32(p.TotalDelta), Rank: int32(p.Rank),
 	}
 }

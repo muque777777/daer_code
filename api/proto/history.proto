@@ -79,6 +79,7 @@ message GameHistoryPlayer {
   string nickname = 3;   // 玩家昵称，用于直接展示。
   int32 delta = 4;       // 本局净得分。
   int32 match_total = 5; // 截至本局的累计净得分。
+  string avatar_url = 6; // 玩家头像地址；机器人也有真实头像，可直接展示。
 }
 
 // GameHistoryAction 一条行牌记录。
@@ -166,4 +167,5 @@ message GameSessionPlayer {
   string nickname = 3;
   int32 total_delta = 4;
   int32 rank = 5; // 名次，1 起；并列同名次。
+  string avatar_url = 6; // 玩家头像地址；机器人也有真实头像，可直接展示。
 }

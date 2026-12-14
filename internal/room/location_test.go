@@ -67,7 +67,7 @@ func TestApplyLocationRejectsAbnormalJump(t *testing.T) {
 	}
 }
 
-func TestLocationConflictBlocksStartUntilConfirmed(t *testing.T) {
+func TestLocationConflictDoesNotBlockStart(t *testing.T) {
 	manager := NewManager(Options{
 		TickInterval:   10 * time.Millisecond,
 		DeclareTimeout: 40 * time.Millisecond,
@@ -102,25 +102,16 @@ func TestLocationConflictBlocksStartUntilConfirmed(t *testing.T) {
 	}) {
 		t.Fatal("owner did not receive location conflict event")
 	}
-	// 所有人已就绪，但位置相近尚未全部确认时不能开局。
+	// 位置相近只做提示，即使未确认也应正常开局。
 	for _, conn := range conns {
 		if err := manager.Ready(ctx, conn, true, ""); err != nil {
 			t.Fatalf("ready %s: %v", conn.userID, err)
 		}
 	}
-	time.Sleep(100 * time.Millisecond)
-	if conns[0].find(func(ev *daerapi.RoomEvent) bool { return ev.GetStart() != nil }) != nil {
-		t.Fatal("game started before location confirm")
-	}
-	for _, conn := range conns {
-		if err := manager.LocationConfirm(ctx, conn, ""); err != nil {
-			t.Fatalf("location confirm %s: %v", conn.userID, err)
-		}
-	}
 	if !waitFor(t, 2*time.Second, func() bool {
 		return conns[0].find(func(ev *daerapi.RoomEvent) bool { return ev.GetStart() != nil }) != nil
 	}) {
-		t.Fatal("game did not start after all players confirmed")
+		t.Fatal("game did not start when location confirm pending")
 	}
 }
 

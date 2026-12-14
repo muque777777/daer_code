@@ -32,6 +32,14 @@ var (
 	ErrInvalidRules = errors.New("invalid room rules")
 	// ErrCompetitionRequired 表示建房者不是指定比赛的有效成员。
 	ErrCompetitionRequired = errors.New("competition membership required")
+	// ErrMatchUnavailable 表示匹配池（Redis）不可用，普通房间不受影响。
+	ErrMatchUnavailable = errors.New("matchmaking unavailable")
+	// ErrBotsUnavailable 表示机器人池不可用或账号不足，训练房创建失败。
+	ErrBotsUnavailable = errors.New("bot accounts unavailable")
+	// ErrCannotChangeTable 表示当前不是场间等待阶段，不能换桌。
+	ErrCannotChangeTable = errors.New("cannot change table now")
+	// ErrInvalidTrusteeMode 表示托管模式不是 normal/smart。
+	ErrInvalidTrusteeMode = errors.New("invalid trustee mode")
 )
 
 // Code 把房间层与引擎错误映射为稳定的协议错误码。
@@ -57,7 +65,7 @@ func Code(err error) daerapi.ErrorCode {
 		return daerapi.ErrorCode_ERROR_CODE_DISSOLVE_VOTE_COOLDOWN
 	case errors.Is(err, ErrNotOwner):
 		return daerapi.ErrorCode_ERROR_CODE_ILLEGAL_ACTION
-	case errors.Is(err, ErrRoomBusy):
+	case errors.Is(err, ErrRoomBusy), errors.Is(err, ErrMatchUnavailable), errors.Is(err, ErrBotsUnavailable):
 		return daerapi.ErrorCode_ERROR_CODE_SERVER_BUSY
 	case errors.Is(err, ErrDuplicateRequest):
 		return daerapi.ErrorCode_ERROR_CODE_DUPLICATE_REQUEST
@@ -65,7 +73,8 @@ func Code(err error) daerapi.ErrorCode {
 		return daerapi.ErrorCode_ERROR_CODE_NOT_YOUR_TURN
 	case errors.Is(err, game.ErrCardNotFound), errors.Is(err, game.ErrInvalidCard):
 		return daerapi.ErrorCode_ERROR_CODE_INVALID_CARD
-	case errors.Is(err, ErrUnsupported), errors.Is(err, ErrInvalidRules), errors.Is(err, ErrCompetitionRequired):
+	case errors.Is(err, ErrUnsupported), errors.Is(err, ErrInvalidRules), errors.Is(err, ErrCompetitionRequired),
+		errors.Is(err, ErrCannotChangeTable), errors.Is(err, ErrInvalidTrusteeMode):
 		return daerapi.ErrorCode_ERROR_CODE_ILLEGAL_ACTION
 	case errors.Is(err, game.ErrWrongPhase), errors.Is(err, game.ErrCannotWin),
 		errors.Is(err, game.ErrCannotClaim), errors.Is(err, game.ErrGameFinished),

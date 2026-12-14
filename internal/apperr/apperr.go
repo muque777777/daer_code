@@ -36,6 +36,9 @@ const (
 	CodePaymentOrderState    = "PAYMENT_ORDER_STATE_CONFLICT"
 
 	CodeRateLimited = "RATE_LIMITED"
+
+	CodeVoiceNotFound    = "VOICE_NOT_FOUND"
+	CodeVoiceUnavailable = "VOICE_UNAVAILABLE"
 )
 
 // Error 是带业务错误码的错误。
