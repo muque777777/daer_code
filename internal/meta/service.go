@@ -167,13 +167,17 @@ func (s *Service) Refresh(ctx context.Context, refreshToken string) (*LoginResul
 		return nil, apperr.Errorf(apperr.CodeInternal, "rotate refresh token: %v", err)
 	}
 	// 封禁后旧的 access token 可能仍在有效期内，刷新入口必须再次校验。
+	// 查库失败时拒绝续期（fail closed），避免数据库抖动期间被封号者绕过校验。
 	if reader, ok := s.deps.Users.(UserReader); ok {
-		if user, getErr := reader.GetUser(ctx, userID); getErr == nil {
-			if banErr := bannedError(user, s.deps.Now()); banErr != nil {
-				// 撤销刚轮换出的刷新令牌，避免封禁用户继续续期。
-				_ = s.deps.Refresh.RevokeUserRefreshTokens(ctx, userID)
-				return nil, banErr
-			}
+		user, getErr := reader.GetUser(ctx, userID)
+		if getErr != nil {
+			_ = s.deps.Refresh.RevokeUserRefreshTokens(ctx, userID)
+			return nil, apperr.Errorf(apperr.CodeInternal, "get user: %v", getErr)
+		}
+		if banErr := bannedError(user, s.deps.Now()); banErr != nil {
+			// 撤销刚轮换出的刷新令牌，避免封禁用户继续续期。
+			_ = s.deps.Refresh.RevokeUserRefreshTokens(ctx, userID)
+			return nil, banErr
 		}
 	}
 
@@ -202,17 +206,20 @@ func (s *Service) IssueTicket(ctx context.Context, accessToken string) (*TicketR
 	nickname := ""
 	avatarURL := ""
 	if reader, ok := s.deps.Users.(UserReader); ok {
-		if user, getErr := reader.GetUser(ctx, claims.UserID); getErr == nil {
-			if banErr := bannedError(user, s.deps.Now()); banErr != nil {
-				return nil, banErr
-			}
-			nickname = user.Nickname
-			avatarURL = user.AvatarURL
-			// 资料未完善（昵称为空）不允许建立 WebSocket，避免无效会话进入在线统计。
-			if strings.TrimSpace(nickname) == "" {
-				return nil, apperr.New(apperr.CodePermissionDenied,
-					"profile incomplete: call user_update_profile before requesting a ws ticket")
-			}
+		user, getErr := reader.GetUser(ctx, claims.UserID)
+		if getErr != nil {
+			// 查库失败时拒绝签票，避免被封禁账号在数据库抖动期间建立连接。
+			return nil, apperr.Errorf(apperr.CodeInternal, "get user: %v", getErr)
+		}
+		if banErr := bannedError(user, s.deps.Now()); banErr != nil {
+			return nil, banErr
+		}
+		nickname = user.Nickname
+		avatarURL = user.AvatarURL
+		// 资料未完善（昵称为空）不允许建立 WebSocket，避免无效会话进入在线统计。
+		if strings.TrimSpace(nickname) == "" {
+			return nil, apperr.New(apperr.CodePermissionDenied,
+				"profile incomplete: call user_update_profile before requesting a ws ticket")
 		}
 	}
 	ticket, err := s.deps.Tickets.Issue(ctx,

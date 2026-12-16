@@ -35,10 +35,11 @@ type PlayerPersist struct {
 	Bao              bool
 	DeclareResponded bool
 
-	LastDraw    Card
-	DealtQuads  []CardFlag
-	SkipDiscard bool
-	BaoNext     bool
+	LastDraw       Card
+	DealtQuads     []CardFlag
+	LongCandidates []CardFlag
+	SkipDiscard    bool
+	BaoNext        bool
 }
 
 type TurnPersist struct {
@@ -52,6 +53,12 @@ type TurnPersist struct {
 	DrawerAck           bool
 	LastDrawInHand      bool
 	DealerFirstDrawDone bool
+	DealerOpeningDraw   bool
+	Opening21Discarded  bool
+	DiscardCount        int
+	PlayDrawSeq         int
+	InPlayFirstWall     bool
+	InPlayLastWall      bool
 	JustDrew            bool
 	DeadlineNano        int64
 	TimeoutNano         int64
@@ -68,12 +75,17 @@ type ClaimPersist struct {
 }
 
 type DeclarePersist struct {
-	ExpiryNano  int64
-	TimeoutNano int64
+	Stage            DeclareStage
+	ExpiryNano       int64
+	TimeoutNano      int64
+	SpecialPending   []int
+	BaoPending       []int
+	BonusDue         []int
+	DealerBaoPending bool
 }
 
 type SettlePersist struct {
-	ExposedWall Card
+	BottomCard  Card
 	CircleCard  Card
 	FirstWinner int
 	Result      *RoundResult
@@ -119,6 +131,12 @@ func (e *Engine) ExportState() PersistState {
 			DrawerAck:           e.turn.drawerAck,
 			LastDrawInHand:      e.turn.lastDrawInHand,
 			DealerFirstDrawDone: e.turn.dealerFirstDrawDone,
+			DealerOpeningDraw:   e.turn.dealerOpeningDraw,
+			Opening21Discarded:  e.turn.opening21Discarded,
+			DiscardCount:        e.turn.discardCount,
+			PlayDrawSeq:         e.turn.playDrawSeq,
+			InPlayFirstWall:     e.turn.inPlayFirstWall,
+			InPlayLastWall:      e.turn.inPlayLastWall,
 			JustDrew:            e.turn.justDrew,
 			DeadlineNano:        timeToNano(e.turn.deadline),
 			TimeoutNano:         int64(e.turn.timeout),
@@ -130,11 +148,16 @@ func (e *Engine) ExportState() PersistState {
 			TimeoutNano:     int64(e.claim.timeout),
 		},
 		Declare: DeclarePersist{
-			ExpiryNano:  timeToNano(e.declare.expiry),
-			TimeoutNano: int64(e.declare.timeout),
+			Stage:            e.declare.stage,
+			ExpiryNano:       timeToNano(e.declare.expiry),
+			TimeoutNano:      int64(e.declare.timeout),
+			SpecialPending:   seatList(e.declare.specialPending),
+			BaoPending:       seatList(e.declare.baoPending),
+			BonusDue:         seatList(e.declare.bonusDue),
+			DealerBaoPending: e.declare.dealerBaoPending,
 		},
 		Settle: SettlePersist{
-			ExposedWall: e.settle.exposedWall,
+			BottomCard:  e.settle.bottomCard,
 			CircleCard:  e.settle.circleCard,
 			FirstWinner: e.settle.firstWinner,
 			Result:      e.settle.result,
@@ -164,6 +187,7 @@ func (e *Engine) ExportState() PersistState {
 			DeclareResponded: p.DeclareResponded,
 			LastDraw:         p.lastDraw,
 			DealtQuads:       cardFlags(p.dealtQuads),
+			LongCandidates:   cardFlags(p.longCandidates),
 			SkipDiscard:      p.skipDiscard,
 			BaoNext:          p.baoNext,
 		}
@@ -190,6 +214,25 @@ func RestoreEngine(state PersistState) (*Engine, error) {
 	if len(state.Players) != 3 {
 		return nil, fmt.Errorf("invalid engine snapshot: %d players", len(state.Players))
 	}
+	// 引擎以切片下标作为座位号，恢复前必须校验座位、庄家与当前行动人，
+	// 否则损坏或旧格式快照会在后续结算/出牌时越界 panic。
+	for i, p := range state.Players {
+		if p.Seat != i {
+			return nil, fmt.Errorf("invalid engine snapshot: player %d has seat %d", i, p.Seat)
+		}
+	}
+	if state.Dealer < 0 || state.Dealer >= len(state.Players) {
+		return nil, fmt.Errorf("invalid engine snapshot: dealer %d", state.Dealer)
+	}
+	if state.Turn.Current < 0 || state.Turn.Current >= len(state.Players) {
+		return nil, fmt.Errorf("invalid engine snapshot: current seat %d", state.Turn.Current)
+	}
+	if len(state.Settle.TotalDeltas) == 0 {
+		// 旧快照缺少累计分时补齐为 0，避免结算时按座位索引越界。
+		state.Settle.TotalDeltas = make([]int, len(state.Players))
+	} else if len(state.Settle.TotalDeltas) != len(state.Players) {
+		return nil, fmt.Errorf("invalid engine snapshot: %d total deltas", len(state.Settle.TotalDeltas))
+	}
 	engine := &Engine{
 		cfg:     state.Config,
 		rng:     rand.New(rand.NewSource(time.Now().UnixNano())),
@@ -214,6 +257,7 @@ func RestoreEngine(state PersistState) (*Engine, error) {
 			DeclareResponded: persisted.DeclareResponded,
 			lastDraw:         persisted.LastDraw,
 			dealtQuads:       flagMap(persisted.DealtQuads),
+			longCandidates:   flagMap(persisted.LongCandidates),
 			skipDiscard:      persisted.SkipDiscard,
 			baoNext:          persisted.BaoNext,
 		}
@@ -231,6 +275,12 @@ func RestoreEngine(state PersistState) (*Engine, error) {
 		drawerAck:           state.Turn.DrawerAck,
 		lastDrawInHand:      state.Turn.LastDrawInHand,
 		dealerFirstDrawDone: state.Turn.DealerFirstDrawDone,
+		dealerOpeningDraw:   state.Turn.DealerOpeningDraw,
+		opening21Discarded:  state.Turn.Opening21Discarded,
+		discardCount:        state.Turn.DiscardCount,
+		playDrawSeq:         state.Turn.PlayDrawSeq,
+		inPlayFirstWall:     state.Turn.InPlayFirstWall,
+		inPlayLastWall:      state.Turn.InPlayLastWall,
 		justDrew:            state.Turn.JustDrew,
 		deadline:            nanoToTime(state.Turn.DeadlineNano),
 		timeout:             time.Duration(state.Turn.TimeoutNano),
@@ -254,11 +304,16 @@ func RestoreEngine(state PersistState) (*Engine, error) {
 		engine.claim.responded[item.Seat] = item.Value
 	}
 	engine.declare = declareState{
-		expiry:  nanoToTime(state.Declare.ExpiryNano),
-		timeout: time.Duration(state.Declare.TimeoutNano),
+		stage:            state.Declare.Stage,
+		expiry:           nanoToTime(state.Declare.ExpiryNano),
+		timeout:          time.Duration(state.Declare.TimeoutNano),
+		specialPending:   seatSet(state.Declare.SpecialPending),
+		baoPending:       seatSet(state.Declare.BaoPending),
+		bonusDue:         seatSet(state.Declare.BonusDue),
+		dealerBaoPending: state.Declare.DealerBaoPending,
 	}
 	engine.settle = settleState{
-		exposedWall: state.Settle.ExposedWall,
+		bottomCard:  state.Settle.BottomCard,
 		circleCard:  state.Settle.CircleCard,
 		firstWinner: state.Settle.FirstWinner,
 		result:      state.Settle.Result,
@@ -286,7 +341,33 @@ func (e *Engine) ResumeAfterRecovery(now time.Time) {
 		if e.declare.timeout > 0 {
 			e.declare.expiry = now.Add(e.declare.timeout)
 		}
+	case PhaseDealerBao:
+		if e.declare.timeout > 0 {
+			e.declare.expiry = now.Add(e.declare.timeout)
+		}
 	}
+}
+
+func seatList(values map[int]bool) []int {
+	if len(values) == 0 {
+		return nil
+	}
+	seats := make([]int, 0, len(values))
+	for seat, value := range values {
+		if value {
+			seats = append(seats, seat)
+		}
+	}
+	sort.Ints(seats)
+	return seats
+}
+
+func seatSet(seats []int) map[int]bool {
+	values := make(map[int]bool, len(seats))
+	for _, seat := range seats {
+		values[seat] = true
+	}
+	return values
 }
 
 func timeToNano(t time.Time) int64 {
@@ -324,7 +405,7 @@ func cardFlags(values map[Card]bool) []CardFlag {
 	}
 	flags := make([]CardFlag, 0, len(values))
 	for card, value := range values {
-		flags = append(flags, CardFlag{Card: card, Value: value})
+		flags = append(flags, CardFlag{Card: card.Face(), Value: value})
 	}
 	sort.Slice(flags, func(i, j int) bool {
 		if flags[i].Card.Suit != flags[j].Card.Suit {
@@ -342,7 +423,7 @@ func flagMap(flags []CardFlag) map[Card]bool {
 	}
 	values := make(map[Card]bool, len(flags))
 	for _, flag := range flags {
-		values[flag.Card] = flag.Value
+		values[flag.Card.Face()] = flag.Value
 	}
 	return values
 }

@@ -155,29 +155,59 @@ func (m *Manager) Create(_ context.Context, conn Conn, req *daerapi.CreateRoomRe
 		epoch = 1
 	}
 
-	m.mu.Lock()
-	if id, ok := m.userRoom[userID]; ok {
-		if _, alive := m.rooms[id]; alive {
-			m.mu.Unlock()
-			return ErrAlreadyInRoom
+	// 房号预约需要访问 Redis，放在 m.mu 之外完成；锁内只维护本地映射与房间表。
+	const maxCreateAttempts = 5
+	var (
+		r      *Room
+		roomID string
+	)
+	for attempt := 0; ; attempt++ {
+		m.mu.Lock()
+		if id, ok := m.userRoom[userID]; ok {
+			if _, alive := m.rooms[id]; alive {
+				m.mu.Unlock()
+				return ErrAlreadyInRoom
+			}
+			delete(m.userRoom, userID)
 		}
-		delete(m.userRoom, userID)
-	}
-	roomID, err := m.allocateRoomID()
-	if err != nil {
 		m.mu.Unlock()
-		return err
+
+		id, err := m.reserveRoomID()
+		if err != nil {
+			return err
+		}
+
+		m.mu.Lock()
+		if cur, ok := m.userRoom[userID]; ok {
+			if _, alive := m.rooms[cur]; alive {
+				m.mu.Unlock()
+				// 预约期间并发连接已进入其他房间：释放刚预约的房号。
+				m.notifyRemoved(id)
+				return ErrAlreadyInRoom
+			}
+			delete(m.userRoom, userID)
+		}
+		if _, taken := m.rooms[id]; taken {
+			// 本地已有同号房间时其属主键仍然有效，重新分配即可。
+			m.mu.Unlock()
+			if attempt >= maxCreateAttempts {
+				return fmt.Errorf("create room: room id conflict")
+			}
+			continue
+		}
+		// 每个房间实例分配独立世代号，见上方 epoch 分配。
+		r = newRoom(id, epoch, conn, req, rules, m.opts)
+		r.onStop = m.removeRoom
+		m.rooms[id] = r
+		m.userRoom[userID] = id
+		m.mu.Unlock()
+		roomID = id
+		break
 	}
-	// 每个房间实例分配独立世代号，见上方 epoch 分配。
-	r := newRoom(roomID, epoch, conn, req, rules, m.opts)
-	r.onStop = m.removeRoom
-	m.rooms[roomID] = r
-	m.userRoom[userID] = roomID
-	m.mu.Unlock()
 
 	go r.run()
 	var botErr error
-	err = r.do(func() {
+	err := r.do(func() {
 		// 训练房创建即坐满：租用固定数量的机器人并自动准备。
 		if r.training && !r.seatTrainingBotsLocked() {
 			botErr = ErrBotsUnavailable
@@ -190,8 +220,7 @@ func (m *Manager) Create(_ context.Context, conn Conn, req *daerapi.CreateRoomRe
 		err = botErr
 	}
 	if err != nil {
-		m.removeRoom(roomID)
-		m.notifyRemoved(roomID)
+		m.abortRoom(r, roomID)
 		return err
 	}
 	m.opts.Log.Info("room created",
@@ -211,28 +240,57 @@ func (m *Manager) CreateMatch(_ context.Context, conn Conn, req *daerapi.MatchRo
 		epoch = 1
 	}
 
-	m.mu.Lock()
-	if id, ok := m.userRoom[userID]; ok {
-		if _, alive := m.rooms[id]; alive {
-			m.mu.Unlock()
-			return ErrAlreadyInRoom
+	// 与 Create 相同：房号预约在锁外完成，锁内复核用户与房号占用。
+	const maxCreateAttempts = 5
+	var (
+		r      *Room
+		roomID string
+	)
+	for attempt := 0; ; attempt++ {
+		m.mu.Lock()
+		if id, ok := m.userRoom[userID]; ok {
+			if _, alive := m.rooms[id]; alive {
+				m.mu.Unlock()
+				return ErrAlreadyInRoom
+			}
+			delete(m.userRoom, userID)
 		}
-		delete(m.userRoom, userID)
-	}
-	roomID, err := m.allocateRoomID()
-	if err != nil {
 		m.mu.Unlock()
-		return err
-	}
-	r, err := newMatchRoom(roomID, epoch, conn, req, m.opts)
-	if err != nil {
+
+		id, err := m.reserveRoomID()
+		if err != nil {
+			return err
+		}
+
+		m.mu.Lock()
+		if cur, ok := m.userRoom[userID]; ok {
+			if _, alive := m.rooms[cur]; alive {
+				m.mu.Unlock()
+				m.notifyRemoved(id)
+				return ErrAlreadyInRoom
+			}
+			delete(m.userRoom, userID)
+		}
+		if _, taken := m.rooms[id]; taken {
+			m.mu.Unlock()
+			if attempt >= maxCreateAttempts {
+				return fmt.Errorf("create match room: room id conflict")
+			}
+			continue
+		}
+		matchRoom, err := newMatchRoom(id, epoch, conn, req, m.opts)
+		if err != nil {
+			m.mu.Unlock()
+			m.notifyRemoved(id)
+			return err
+		}
+		matchRoom.onStop = m.removeRoom
+		m.rooms[id] = matchRoom
+		m.userRoom[userID] = id
 		m.mu.Unlock()
-		return err
+		r, roomID = matchRoom, id
+		break
 	}
-	r.onStop = m.removeRoom
-	m.rooms[roomID] = r
-	m.userRoom[userID] = roomID
-	m.mu.Unlock()
 
 	go r.run()
 	if err := r.do(func() {
@@ -242,8 +300,7 @@ func (m *Manager) CreateMatch(_ context.Context, conn Conn, req *daerapi.MatchRo
 		r.syncMatchLocked()
 		r.persist()
 	}); err != nil {
-		m.removeRoom(roomID)
-		m.notifyRemoved(roomID)
+		m.abortRoom(r, roomID)
 		return err
 	}
 	m.opts.Log.Info("match room created",
@@ -256,6 +313,19 @@ func (m *Manager) CreateMatch(_ context.Context, conn Conn, req *daerapi.MatchRo
 func (m *Manager) Match(ctx context.Context, conn Conn, req *daerapi.MatchRoomRequest) error {
 	if roomID := m.RoomOf(conn.UserID()); roomID != "" {
 		return ErrAlreadyInRoom
+	}
+	// 匹配场退出后保留的座位优先：本场结束前重新匹配直接回到原房原座。
+	if m.opts.MatchPool != nil {
+		if reserve, ok, err := m.opts.MatchPool.GetReserve(ctx, conn.UserID()); err == nil && ok {
+			joinErr := m.Join(ctx, conn, reserve.RoomID, 0, 0)
+			_ = m.opts.MatchPool.ClearReserve(ctx, conn.UserID(), reserve.RoomID)
+			if joinErr == nil {
+				return nil
+			}
+			if errors.Is(joinErr, ErrAlreadyInRoom) {
+				return joinErr
+			}
+		}
 	}
 	fingerprint := MatchFingerprint(req)
 	m.mu.Lock()
@@ -325,8 +395,9 @@ func (m *Manager) Match(ctx context.Context, conn Conn, req *daerapi.MatchRoomRe
 	return m.CreateMatch(ctx, conn, req)
 }
 
-// allocateRoomID 在持有 m.mu 时生成未占用的房号。
-func (m *Manager) allocateRoomID() (string, error) {
+// reserveRoomID 生成并预约一个本地未占用、集群内唯一的房号。
+// 调用方不得持有 m.mu：预约需要访问 Redis，持有锁会阻塞其他房间操作。
+func (m *Manager) reserveRoomID() (string, error) {
 	for attempt := 0; attempt < 20; attempt++ {
 		id, err := m.opts.NewID()
 		if err != nil {
@@ -335,7 +406,7 @@ func (m *Manager) allocateRoomID() (string, error) {
 		if id == "" {
 			continue
 		}
-		if _, exists := m.rooms[id]; exists {
+		if m.Owns(id) {
 			continue
 		}
 		if m.opts.ReserveRoom != nil {
@@ -383,10 +454,14 @@ func (m *Manager) Join(_ context.Context, conn Conn, roomID string, lat, lng flo
 
 	var joinErr error
 	if err := r.do(func() { joinErr = r.joinLocked(conn, lat, lng) }); err != nil {
-		m.clearUserRoom(userID, roomID)
+		// actor 仅忙碌时房间仍存活，保留映射便于客户端重试。
+		if !errors.Is(err, ErrRoomBusy) {
+			m.clearUserRoom(userID, roomID)
+		}
 		return err
 	}
-	if joinErr != nil {
+	// actor 忙碌时房间仍存活，保留映射让客户端稍后重试；其他失败才清理。
+	if joinErr != nil && !errors.Is(joinErr, ErrRoomBusy) {
 		m.clearUserRoom(userID, roomID)
 	}
 	return joinErr
@@ -552,7 +627,7 @@ func (m *Manager) Disconnect(conn Conn) {
 	if r == nil {
 		return
 	}
-	r.disconnect(conn.UserID(), conn.SessionID())
+	r.disconnect(conn.UserID(), conn.SessionID(), connID(conn))
 }
 
 // ForceEndForBan 终止被封禁玩家所在的行牌/局间房间，返回是否触发解散。
@@ -639,6 +714,19 @@ func (m *Manager) removeRoom(roomID string) {
 			delete(m.userRoom, userID)
 		}
 	}
+}
+
+// abortRoom 在建房失败时终止已启动的 actor 并写入墓碑快照，
+// 避免协程泄漏，也避免重启后把创建失败的房间从快照里恢复出来。
+func (m *Manager) abortRoom(r *Room, roomID string) {
+	if stopErr := r.do(func() {
+		r.persistTombstone()
+		r.stopping = true
+	}); stopErr != nil {
+		// actor 已退出（例如发生 panic）时兜底清理本地映射。
+		m.removeRoom(roomID)
+	}
+	m.notifyRemoved(roomID)
 }
 
 // notifyRemoved 在房间彻底消失后清理集群元数据。

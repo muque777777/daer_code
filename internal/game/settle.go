@@ -13,11 +13,9 @@ func (e *Engine) SelfDrawWin(seat int) error {
 	if seat < 0 || seat >= len(e.players) || e.players[seat].Out {
 		return ErrCannotWin
 	}
-	if e.turn.opening {
-		if special, ok := e.openingSpecial(seat); ok {
-			e.finishHu(seat, -1, WinSelfDraw, 0, special, "天爆", nil)
-			return nil
-		}
+	// 摆牌（黑摆 / 三拢四坎）只在开局声明阶段有效，且必须由待表态座位主动声明。
+	if e.turn.phase == PhaseDeclaring {
+		return e.DeclareSpecial(seat)
 	}
 	if e.turn.current != seat {
 		return ErrNotYourTurn
@@ -44,7 +42,9 @@ func (e *Engine) SelfDrawWin(seat int) error {
 		}
 	}
 	huShu := analysis.HuShu
-	if e.cfg.Enabled(SpecialAirFly) && (drawClaim || (e.turn.phase == PhasePlaying && p.lastDraw.Valid())) {
+	// 庄家第 21 张自摸固定按“天胡”结算，不再叠加空中飞。
+	if e.cfg.Enabled(SpecialAirFly) && !e.turn.dealerOpeningDraw &&
+		(drawClaim || (e.turn.phase == PhasePlaying && p.lastDraw.Valid())) {
 		special = SpecialWinAirFly
 	}
 	bao := p.baoNextBao()
@@ -146,8 +146,13 @@ func (e *Engine) finishHu(winner, discarder int, wt WinType, huShu int, special,
 	if bao == "" && p.baoNext && wt == WinSelfDraw {
 		bao = "地爆"
 	}
-	// 底牌统一取发牌时示众的底牌，避免胡牌与查叫使用不同口径。
-	bottom := e.settle.exposedWall
+	// 黑摆是起手直接判定的固定分特殊胡：不计胡息，也不叠加天爆/地爆/爆牌名堂。
+	if special == SpecialWinBlackOpening {
+		huShu = 0
+		bao = ""
+	}
+	// 红底判定牌：胡牌后取当前牌堆第一张，牌堆已空时取发牌时牌堆最后一张。
+	bottom := e.redBottomCard()
 	active := make([]bool, len(e.players))
 	baoCount := 0
 	for i, player := range e.players {
@@ -156,20 +161,38 @@ func (e *Engine) finishHu(winner, discarder int, wt WinType, huShu int, special,
 			baoCount++
 		}
 	}
+	// 天胡仅限庄家第 21 张自摸胡（无论是否爆牌）。
+	// 未爆庄家第 21 张胡算天胡，但不成立自摸名堂；已爆庄家第 21 张胡仍算自摸。
+	noSelfDrawFan := wt == WinSelfDraw && winner == e.dealer && e.turn.dealerOpeningDraw && !p.Bao
+	tianHu := wt == WinSelfDraw && winner == e.dealer && e.turn.dealerOpeningDraw
+	// 地胡仅限庄家本局第一次手动弃牌被闲家胡；爆牌后第 21 张自动过出的牌不算。
+	diHu := wt == WinDiscard && discarder == e.dealer && e.turn.discardCount == 1 && !e.turn.opening21Discarded
 	score := ComputeScore(ScoreInput{
 		Config: e.cfg, HuShu: huShu, WinnerSeat: winner, DiscarderSeat: discarder,
 		WinType: wt, PlayerCount: len(e.players), DealerSeat: e.dealer,
 		Cards: cards, Groups: groups, QuadCount: quadCount, SpecialWin: special,
 		BaoType: bao, BottomCard: bottom, CircleCard: e.settle.circleCard, ActivePlayers: active,
-		BaoCount: baoCount, WinnerBao: p.Bao,
+		BaoCount: baoCount, WinnerBao: p.Bao, NoSelfDrawFan: noSelfDrawFan,
+		TianHu: tianHu, DiHu: diHu,
+		WaterDrift:   e.turn.inPlayFirstWall,
+		SeaBottom:    e.turn.inPlayLastWall,
+		SeaBottomPao: wt == WinDiscard && len(e.turn.wall) == 0 && !e.turn.inPlayLastWall,
 	})
 	for seat, delta := range score.Deltas {
 		e.settle.totalDeltas[seat] += delta
 	}
 	e.settle.resultSeq++
-	nextDealer := winner
-	if e.cfg.Enabled(SpecialBloodBattle) && e.settle.firstWinner >= 0 {
-		nextDealer = e.settle.firstWinner
+	// 换庄：庄家胡牌或荒庄时庄家不变；闲家胡牌时庄家顺移到下家。
+	// 血战沿用「本局首个胡家坐庄」。
+	nextDealer := e.dealer
+	if e.cfg.Enabled(SpecialBloodBattle) {
+		if e.settle.firstWinner >= 0 {
+			nextDealer = e.settle.firstWinner
+		} else {
+			nextDealer = winner
+		}
+	} else if winner != e.dealer {
+		nextDealer = (e.dealer + 1) % len(e.players)
 	}
 	e.settle.result = &RoundResult{
 		WinnerSeat: winner, DiscarderSeat: discarder, WinType: wt, HuShu: huShu,
@@ -230,18 +253,10 @@ func (e *Engine) finishHuWithReady() {
 // finishDraw 黄庄查叫：未下叫者按已下叫者的最佳听口查双赔付。
 func (e *Engine) finishDraw() {
 	deltas, ting := e.checkReadyScores()
-	nextDealer := e.settle.firstWinner
-	if nextDealer < 0 {
-		nextDealer = e.dealer
-		dealerReady := false
-		for _, seat := range ting {
-			if seat == e.dealer {
-				dealerReady = true
-			}
-		}
-		if !dealerReady {
-			nextDealer = (e.dealer + 1) % len(e.players)
-		}
+	// 荒庄庄家不变；血战无人胡牌时同样不换庄。
+	nextDealer := e.dealer
+	if e.cfg.Enabled(SpecialBloodBattle) && e.settle.firstWinner >= 0 {
+		nextDealer = e.settle.firstWinner
 	}
 	for seat, delta := range deltas {
 		e.settle.totalDeltas[seat] += delta
@@ -263,6 +278,7 @@ func (e *Engine) checkReadyScores() ([]int, []int) {
 	deltas := make([]int, len(e.players))
 	ready := make([]bool, len(e.players))
 	payments := make([]int, len(e.players))
+	bottom := e.redBottomCard()
 	var ting []int
 	for seat, p := range e.players {
 		if p.Out {
@@ -278,7 +294,7 @@ func (e *Engine) checkReadyScores() ([]int, []int) {
 		for _, meld := range p.Melds {
 			meldCards += len(meld.Cards)
 		}
-		extraFan := 1 + checkBottomBonus(e.cfg, p, e.settle.exposedWall)
+		extraFan := 1 + checkBottomBonus(e.cfg, p, bottom)
 		for suit := SuitLower; suit <= SuitUpper; suit++ {
 			for rank := RankMin; rank <= RankMax; rank++ {
 				s, r := suitIndex(suit), int(rank)
@@ -297,7 +313,7 @@ func (e *Engine) checkReadyScores() ([]int, []int) {
 						points := SettlePoints(ScoreInput{
 							Config: e.cfg, HuShu: analysis.HuShu, WinnerSeat: seat, WinType: WinDiscard,
 							PlayerCount: len(e.players), DealerSeat: e.dealer, Cards: cards,
-							Groups: analysis.Groups, BottomCard: e.settle.exposedWall, CircleCard: e.settle.circleCard,
+							Groups: analysis.Groups, BottomCard: bottom, CircleCard: e.settle.circleCard,
 							// 查双及底牌名堂作为附加番，沿用胡牌同一套算分逻辑。
 							ExtraFan: extraFan,
 						})
@@ -325,6 +341,14 @@ func (e *Engine) checkReadyScores() ([]int, []int) {
 	return deltas, ting
 }
 
+// redBottomCard 返回红底判定牌：胡牌后取当前牌堆第一张；牌堆为空时取发牌时牌堆最后一张。
+func (e *Engine) redBottomCard() Card {
+	if len(e.turn.wall) > 0 {
+		return e.turn.wall[0]
+	}
+	return e.settle.bottomCard
+}
+
 func checkBottomBonus(cfg RuleConfig, p *PlayerState, bottom Card) int {
 	bonus := 0
 	if !bottom.Valid() {
@@ -337,18 +361,8 @@ func checkBottomBonus(cfg RuleConfig, p *PlayerState, bottom Card) int {
 		if cfg.Enabled(SpecialRedBottom) && bottom.IsRed() {
 			bonus++ // 查叫时由普通续翻提升为归，两番合计
 		}
-		if cfg.Enabled(SpecialQRCode) && isQRCode(bottom) {
-			bonus += 2
-		}
-	}
-	if cfg.Enabled(SpecialQRCode) && isQRCode(bottom) {
-		bonus += 2
 	}
 	return bonus
-}
-
-func isQRCode(card Card) bool {
-	return card.Suit == SuitLower && card.Rank == 1 || card.Suit == SuitUpper && card.Rank == 10
 }
 
 // IsTing 判断座位是否下叫；已退出的血战赢家返回 false。

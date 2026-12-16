@@ -21,7 +21,7 @@ func (r *Room) roomStateProto() *daerapi.RoomState {
 	players := make([]*daerapi.RoomPlayer, 0, len(members))
 	for _, m := range members {
 		var offlineDeadlineMs int64
-		if m.conn == nil && !m.offlineSince.IsZero() {
+		if m.conn == nil && !m.left && !m.offlineSince.IsZero() {
 			deadline := m.offlineSince.Add(r.opts.OfflineGrace)
 			if !r.recoveringUntil.IsZero() {
 				if recoverDeadline := r.recoveringUntil.Add(r.opts.OfflineGrace); deadline.Before(recoverDeadline) {
@@ -41,6 +41,7 @@ func (r *Room) roomStateProto() *daerapi.RoomState {
 			Trustee:           m.trusteeActive(),
 			TrusteeMode:       m.trusteeMode,
 			OfflineDeadlineMs: offlineDeadlineMs,
+			Left:              m.left,
 		})
 	}
 
@@ -83,6 +84,10 @@ func (r *Room) roomStateProto() *daerapi.RoomState {
 		}
 	}
 
+	var waitDeadlineMs int64
+	if r.isMatch && r.status == StatusWaiting && !r.waitDeadline.IsZero() {
+		waitDeadlineMs = r.waitDeadline.UnixMilli()
+	}
 	state := &daerapi.RoomState{
 		RoomId:                 r.id,
 		OwnerId:                r.ownerID,
@@ -105,6 +110,7 @@ func (r *Room) roomStateProto() *daerapi.RoomState {
 		DissolveVote:           dissolveVote,
 		Matchmaking:            r.isMatch,
 		Training:               r.training,
+		WaitDeadlineMs:         waitDeadlineMs,
 	}
 	if !r.voteCooldownUntil.IsZero() {
 		state.VoteCooldownUntilMs = r.voteCooldownUntil.UnixMilli()
@@ -143,9 +149,6 @@ func (r *Room) gameStateProto(snap game.Snapshot) *daerapi.GameState {
 		Recommendation:    protoconv.RecommendationToProto(snap.Recommendation),
 		ProtocolVersion:   daerapi.ProtocolVersion,
 	}
-	if snap.ExposedWallCard.Valid() {
-		gs.ExposedWallCard = protoconv.CardToProto(snap.ExposedWallCard)
-	}
 	if snap.CircleCard.Valid() {
 		gs.CircleCard = protoconv.CardToProto(snap.CircleCard)
 	}
@@ -170,7 +173,8 @@ func (r *Room) gameStateProto(snap game.Snapshot) *daerapi.GameState {
 		gs.Players = append(gs.Players, gp)
 	}
 	gs.Table = &daerapi.GameTable{Seats: buildGameTableProto(snap.Players)}
-	if snap.Phase == game.PhaseDeclaring.String() && !snap.DeclareExpiry.IsZero() {
+	if (snap.Phase == game.PhaseDeclaring.String() || snap.Phase == game.PhaseDealerBao.String()) &&
+		!snap.DeclareExpiry.IsZero() {
 		gs.DeclareDeadlineMs = snap.DeclareExpiry.UnixMilli()
 	}
 	if snap.Phase == game.PhaseClaiming.String() && !snap.ClaimExpiry.IsZero() {

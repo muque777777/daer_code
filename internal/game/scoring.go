@@ -43,6 +43,16 @@ type ScoreInput struct {
 	// 爆牌番型与 BaoType（天爆/地爆/顶爆）相互独立。
 	BaoCount  int
 	WinnerBao bool
+	// NoSelfDrawFan 为 true 时自摸名堂不成立（庄家未爆牌时起手补摸的第 21 张）。
+	NoSelfDrawFan bool
+	// TianHu 为庄家补摸第 21 张后直接自摸胡；DiHu 为庄家本局第一张弃牌被闲家胡。
+	TianHu bool
+	DiHu   bool
+	// WaterDrift 胡到的牌是行牌阶段牌堆第一张；SeaBottom 胡到牌堆最后一张；
+	// SeaBottomPao 牌堆为 0 时胡他家舍牌。三者按房规开关计番，可与红底等叠加。
+	WaterDrift   bool
+	SeaBottom    bool
+	SeaBottomPao bool
 	// ActivePlayers 用于血战：已经胡牌退出的玩家不再付款。nil 表示全部在场。
 	ActivePlayers []bool
 }
@@ -78,13 +88,15 @@ func ComputeFan(cfg RuleConfig, huShu int, selfDraw bool) (fan int, qiaHu, luanH
 }
 
 // EvaluateFan 按手册叠加普通胡型、特殊玩法与爆牌番型。
-// 手册未给固定值的番型采用：圈/红圈/空中飞 2，黑摆 4，堂底归 2，
+// 手册未给固定值的番型采用：圈/红圈/空中飞 2，堂底归 2，
 // 红底及续翻每项 1，二维码每码 2；爆牌类固定 2。
+// 黑摆不属于番型，由 evaluateScore 按封顶直接给出固定分。
 func EvaluateFan(in ScoreInput) (fan int, qiaHu, luanHu bool, patterns []string, redCount int) {
+	selfDraw := in.WinType == WinSelfDraw && !in.NoSelfDrawFan
 	// 特殊起手胡不一定能按 7 列拆牌，0 胡不能误算成乱胡。
 	if in.SpecialWin == SpecialWinNormal || in.HuShu > 0 {
-		fan, qiaHu, luanHu = ComputeFan(in.Config, in.HuShu, in.WinType == WinSelfDraw)
-	} else if in.WinType == WinSelfDraw && in.Config.SelfDrawDouble {
+		fan, qiaHu, luanHu = ComputeFan(in.Config, in.HuShu, selfDraw)
+	} else if selfDraw && in.Config.SelfDrawDouble {
 		fan++
 	}
 	if qiaHu {
@@ -93,7 +105,7 @@ func EvaluateFan(in ScoreInput) (fan int, qiaHu, luanHu bool, patterns []string,
 	if luanHu {
 		patterns = append(patterns, "luan_hu")
 	}
-	if in.WinType == WinSelfDraw && in.Config.SelfDrawDouble {
+	if selfDraw && in.Config.SelfDrawDouble {
 		patterns = append(patterns, "self_draw")
 	}
 
@@ -126,7 +138,7 @@ func EvaluateFan(in ScoreInput) (fan int, qiaHu, luanHu bool, patterns []string,
 		patterns = append(patterns, "gui")
 	}
 
-	if in.Config.Enabled(SpecialCircle) && in.CircleCard.Valid() && in.CircleCard.IsRed() {
+	if in.Config.Enabled(SpecialCircle) && in.CircleCard.Valid() {
 		circle := false
 		for _, group := range in.Groups {
 			if (group.Kind.IsTriple() || group.Kind.IsQuad()) && group.Face().Rank == in.CircleCard.Rank {
@@ -137,10 +149,6 @@ func EvaluateFan(in ScoreInput) (fan int, qiaHu, luanHu bool, patterns []string,
 		if circle {
 			fan += 2
 			patterns = append(patterns, "circle")
-			if redCount >= 10 {
-				fan += 2
-				patterns = append(patterns, "red_circle")
-			}
 		}
 	}
 
@@ -148,36 +156,55 @@ func EvaluateFan(in ScoreInput) (fan int, qiaHu, luanHu bool, patterns []string,
 		fan += 2
 		patterns = append(patterns, "air_fly")
 	}
-	if in.Config.Enabled(SpecialBlackOpening) && in.SpecialWin == SpecialWinBlackOpening {
-		fan += 4
-		patterns = append(patterns, "black_opening")
-	}
 	if in.SpecialWin == SpecialWinThreeLongKan {
 		patterns = append(patterns, SpecialWinThreeLongKan)
 	}
 	if in.SpecialWin == SpecialWinThreeZhao {
 		patterns = append(patterns, SpecialWinThreeZhao)
 	}
+	if in.TianHu {
+		fan += 2
+		patterns = append(patterns, "tian_hu")
+	}
+	if in.DiHu {
+		fan += 2
+		patterns = append(patterns, "di_hu")
+	}
+	// 水上漂 / 海底捞 / 海底炮：按牌墙位置判定的名堂，可与红底、爆牌等叠加。
+	if in.Config.Enabled(SpecialWaterDrift) && in.WaterDrift {
+		fan += 2
+		patterns = append(patterns, "water_drift")
+	}
+	if in.Config.Enabled(SpecialSeaBottom) && in.SeaBottom {
+		fan += 2
+		patterns = append(patterns, "sea_bottom")
+	}
+	if in.Config.Enabled(SpecialSeaBottomPao) && in.SeaBottomPao {
+		fan += 2
+		patterns = append(patterns, "sea_bottom_pao")
+	}
 	if in.BaoType != "" {
 		fan += 2
 		patterns = append(patterns, in.BaoType)
 	}
-	// 爆牌番型：1 家爆牌且爆牌者胡＝爆胡 2 番；≥2 家爆牌任意人胡＝顶爆胡 4 番；
-	// 出现爆牌时非爆牌者胡＝杀爆 2 番。
-	switch {
-	case in.BaoCount >= 2:
+	// 爆牌番型：爆牌者胡＝爆胡 2 番；非爆牌者胡且有人爆牌＝杀爆 2 番；
+	// 爆牌人数 ≥ 2 时任何人胡再叠加顶爆胡 4 番。
+	if in.BaoCount > 0 {
+		if in.WinnerBao {
+			fan += 2
+			patterns = append(patterns, "bao_hu")
+		} else {
+			fan += 2
+			patterns = append(patterns, "sha_bao")
+		}
+	}
+	if in.BaoCount >= 2 {
 		fan += 4
 		patterns = append(patterns, "ding_bao_hu")
-	case in.BaoCount == 1 && in.WinnerBao:
-		fan += 2
-		patterns = append(patterns, "bao_hu")
-	case in.BaoCount == 1:
-		fan += 2
-		patterns = append(patterns, "sha_bao")
 	}
 
-	// 坤胡：每一列均含红子（2/7/10）。
-	if len(in.Groups) > 0 && allGroupsContainRed(in.Groups) {
+	// 昆胡：除将牌列外，每一列的胡息都必须大于 0；将牌列不参与判定。
+	if allNonPairGroupsHaveHu(in.Groups) {
 		fan += 4
 		patterns = append(patterns, "kun_hu")
 	}
@@ -188,7 +215,7 @@ func EvaluateFan(in ScoreInput) (fan int, qiaHu, luanHu bool, patterns []string,
 
 	if in.Config.Enabled(SpecialRedBottom) && in.BottomCard.Valid() {
 		if in.BottomCard.IsRed() {
-			fan++
+			fan += 2
 			patterns = append(patterns, "red_bottom")
 		}
 		for _, group := range in.Groups {
@@ -207,29 +234,31 @@ func EvaluateFan(in ScoreInput) (fan int, qiaHu, luanHu bool, patterns []string,
 			}
 		}
 	}
-	if in.Config.Enabled(SpecialQRCode) {
-		codes := 0
-		if containsFace(in.Cards, Card{Suit: SuitLower, Rank: 1}) {
-			codes++
-		}
-		if containsFace(in.Cards, Card{Suit: SuitUpper, Rank: 10}) {
-			codes++
-		}
-		if codes > 0 {
-			fan += 2 * codes
-			patterns = append(patterns, "qr_code")
-		}
+	if in.Config.Enabled(SpecialQRCode) && hasQRCode(in.Cards) {
+		// 每局仅小一、大拾各一张带二维码；胡牌牌型中含任一即 +2，最多一次。
+		fan += 2
+		patterns = append(patterns, "qr_code")
 	}
 	return fan, qiaHu, luanHu, patterns, redCount
 }
 
 // evaluateScore 计算一次胡牌的番数与封顶分，是胡牌与查叫共用的算分入口。
+// 黑摆是起手直接判定的特殊胡：只按封顶给固定分，不计胡息、恰乱与任何番型。
 func evaluateScore(in ScoreInput) ScoreResult {
+	if in.SpecialWin == SpecialWinBlackOpening {
+		return ScoreResult{
+			Fan:        0,
+			Points:     BlackOpeningPoints(in.Config.Cap),
+			Patterns:   []string{"black_opening"},
+			Special:    in.SpecialWin,
+			BottomCard: in.BottomCard,
+		}
+	}
 	fan, qiaHu, luanHu, patterns, redCount := EvaluateFan(in)
 	fan += in.ExtraFan
 	return ScoreResult{
 		Fan:        fan,
-		Points:     cappedPoints(in.Config, fan),
+		Points:     cappedPoints(in.Config, EffectiveBase(in.Config.BaseScore, in.HuShu), fan),
 		QiaHu:      qiaHu,
 		LuanHu:     luanHu,
 		Patterns:   patterns,
@@ -286,10 +315,13 @@ func SettleHu(in ScoreInput) ScoreResult {
 		}
 	}
 
-	if in.Config.BaseMode == BaseModeAdd && in.DealerSeat >= 0 && in.DealerSeat < in.PlayerCount &&
+	// 黑摆是固定分结算，不叠加庄家加底。
+	if in.Config.BaseMode == BaseModeAdd && in.SpecialWin != SpecialWinBlackOpening &&
+		in.DealerSeat >= 0 && in.DealerSeat < in.PlayerCount &&
 		in.WinnerSeat != in.DealerSeat && active(in.DealerSeat) {
-		deltas[in.DealerSeat] -= in.Config.BaseScore
-		deltas[in.WinnerSeat] += in.Config.BaseScore
+		extra := EffectiveBase(in.Config.BaseScore, in.HuShu)
+		deltas[in.DealerSeat] -= extra
+		deltas[in.WinnerSeat] += extra
 	}
 
 	score.Deltas = deltas
@@ -301,8 +333,21 @@ func ComputeScore(in ScoreInput) ScoreResult {
 	return SettleHu(in)
 }
 
-func cappedPoints(cfg RuleConfig, fan int) int {
-	points := cfg.BaseScore
+// BlackOpeningPoints 返回黑摆的固定得分（单家赔付）：
+// 封顶 512 时为 40 颗，其余封顶按封顶 / 8 计算（256→32、280→35、128→16、96→12、48→6）。
+func BlackOpeningPoints(cap int) int {
+	if cap == 512 {
+		return 40
+	}
+	if cap <= 0 {
+		cap = 96
+	}
+	return cap / 8
+}
+
+// cappedPoints 按底分与番数计算封顶分。
+func cappedPoints(cfg RuleConfig, base, fan int) int {
+	points := base
 	for i := 0; i < fan; i++ {
 		if cfg.Cap > 0 && points > cfg.Cap/2 {
 			return cfg.Cap
@@ -315,49 +360,75 @@ func cappedPoints(cfg RuleConfig, fan int) int {
 	return points
 }
 
-// HuTier 返回手册台数档位。
-func HuTier(hu int) string {
+// huTierIndex 返回胡息档位序号：小=0、中=1、大=2、甲台=3、
+// 双甲台=4、三甲台=5、四甲台=6、五甲台=7；未满 10 胡返回 -1。
+func huTierIndex(hu int) int {
 	switch {
 	case hu >= 46:
-		return "五甲台"
+		return 7
 	case hu >= 41:
-		return "四甲台"
+		return 6
 	case hu >= 36:
-		return "三甲台"
+		return 5
 	case hu >= 31:
-		return "双甲台"
+		return 4
 	case hu >= 26:
-		return "甲台"
+		return 3
 	case hu >= 21:
-		return "大"
+		return 2
 	case hu >= 16:
-		return "中"
+		return 1
 	case hu >= 10:
-		return "小"
+		return 0
 	default:
-		return ""
+		return -1
 	}
 }
 
-func allGroupsContainRed(groups []Meld) bool {
+// EffectiveBase 返回按胡息档位递增后的底分：
+// 小档（10-15 胡）为设定底分，此后每升一档 +1。
+func EffectiveBase(base, hu int) int {
+	if idx := huTierIndex(hu); idx > 0 {
+		return base + idx
+	}
+	return base
+}
+
+// HuTier 返回手册台数档位。
+func HuTier(hu int) string {
+	tiers := [...]string{"小", "中", "大", "甲台", "双甲台", "三甲台", "四甲台", "五甲台"}
+	if idx := huTierIndex(hu); idx >= 0 {
+		return tiers[idx]
+	}
+	return ""
+}
+
+// allNonPairGroupsHaveHu 判断昆胡：除将牌列外，每一列的胡息都大于 0。
+// 将牌列不参与；没有非将牌列时不成立。
+func allNonPairGroupsHaveHu(groups []Meld) bool {
+	found := false
 	for _, group := range groups {
-		found := false
-		for _, card := range group.Cards {
-			if card.IsRed() {
-				found = true
-				break
-			}
+		if group.Kind == MeldPair {
+			continue
 		}
-		if !found {
+		found = true
+		hu := 0
+		if group.Kind == MeldChi {
+			hu = runHu(group.Cards)
+		} else {
+			hu = meldHu(group.Kind, group.Face())
+		}
+		if hu <= 0 {
 			return false
 		}
 	}
-	return true
+	return found
 }
 
-func containsFace(cards []Card, face Card) bool {
+// hasQRCode 判断牌中是否含带二维码标记的物理牌。
+func hasQRCode(cards []Card) bool {
 	for _, card := range cards {
-		if sameFace(card, face) {
+		if card.QR {
 			return true
 		}
 	}

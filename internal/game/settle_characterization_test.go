@@ -42,7 +42,7 @@ func TestComputeScoreCharacterization(t *testing.T) {
 				Config: DefaultRuleConfig(), HuShu: 20, WinnerSeat: 0, DiscarderSeat: 1,
 				WinType: WinDiscard, PlayerCount: 3, DealerSeat: 0, Cards: red,
 			},
-			wantFan: 2, wantPoints: 16, wantDeltas: []int{16, -16, 0},
+			wantFan: 2, wantPoints: 20, wantDeltas: []int{20, -20, 0},
 			wantQia: true, wantTier: "中", wantPats: []string{"qia_hu"},
 		},
 		{
@@ -51,7 +51,7 @@ func TestComputeScoreCharacterization(t *testing.T) {
 				Config: payAllCfg, HuShu: 20, WinnerSeat: 0, DiscarderSeat: 1,
 				WinType: WinDiscard, PlayerCount: 3, DealerSeat: 0, Cards: red,
 			},
-			wantFan: 2, wantPoints: 16, wantDeltas: []int{32, -32, 0},
+			wantFan: 2, wantPoints: 20, wantDeltas: []int{40, -40, 0},
 			wantQia: true, wantTier: "中", wantPats: []string{"qia_hu"},
 		},
 		{
@@ -78,7 +78,7 @@ func TestComputeScoreCharacterization(t *testing.T) {
 				Config: DefaultRuleConfig(), HuShu: 20, WinnerSeat: 0, DiscarderSeat: 1,
 				WinType: WinDiscard, PlayerCount: 3, DealerSeat: 2, Cards: red,
 			},
-			wantFan: 2, wantPoints: 16, wantDeltas: []int{20, -16, -4},
+			wantFan: 2, wantPoints: 20, wantDeltas: []int{25, -20, -5},
 			wantQia: true, wantTier: "中", wantPats: []string{"qia_hu"},
 		},
 	}
@@ -118,7 +118,7 @@ func TestComputeScoreCharacterization(t *testing.T) {
 
 // TestCheckReadyScoresCharacterization 锁定黄庄查叫的支付金额与下叫座位。
 func TestCheckReadyScoresCharacterization(t *testing.T) {
-	// 20 张：小写 1~6 各一坎，外加一对小八；唯一听口为小八（7 坎共 27 胡）。
+	// 20 张：小写 1~6 各一坎，外加一对小八；唯一听口为小八（7 坎）。
 	tingHand := func() []Card {
 		var hand []Card
 		for _, rank := range []Rank{1, 2, 3, 4, 5, 6} {
@@ -142,9 +142,10 @@ func TestCheckReadyScoresCharacterization(t *testing.T) {
 		wantTing   []int
 	}{
 		{
-			name:       "一家下叫查双",
+			name: "一家下叫查双",
+			// 下叫牌型为 6 个黑坎 + 碰小八，每列均有胡息，昆胡 +4 番，故单家赔付封顶 96。
 			hands:      [3][]Card{tingHand(), notTingHand(), notTingHand()},
-			wantDeltas: []int{16, -8, -8},
+			wantDeltas: []int{192, -96, -96},
 			wantTing:   []int{0},
 		},
 		{
@@ -159,7 +160,7 @@ func TestCheckReadyScoresCharacterization(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := NewEngine([]string{"u0", "u1", "u2"}, DefaultRuleConfig(), 0, 1)
 			e.turn.phase = PhasePlaying
-			e.settle.exposedWall = c(SuitLower, 9)
+			e.settle.bottomCard = c(SuitLower, 9)
 			e.settle.circleCard = c(SuitLower, 9)
 			for seat, hand := range tc.hands {
 				e.players[seat].Hand = hand

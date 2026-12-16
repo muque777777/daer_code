@@ -34,15 +34,17 @@ type Config struct {
 
 // LoadConfig 从环境变量读取配置并做基础校验。
 func LoadConfig() (Config, error) {
+	// 生产环境默认关闭设备登录：该模式只用于本地联调，上线后应改用微信登录。
+	production := isProduction()
 	cfg := Config{
 		HTTPAddr:     envOr("DAER_HTTP_ADDR", ":8080"),
 		DatabaseURL:  envOr("DAER_DATABASE_URL", "postgres://postgres:localdb@127.0.0.1:5432/daer?sslmode=disable"),
 		JWTSecret:    []byte(strings.TrimSpace(os.Getenv("META_JWT_SECRET"))),
-		DeviceLogin:  envBool("DAER_DEVICE_LOGIN", true),
+		DeviceLogin:  envBool("DAER_DEVICE_LOGIN", !production),
 		SingleDevice: envBool("META_SINGLE_DEVICE", true),
 		WechatAppID:  strings.TrimSpace(os.Getenv("WECHAT_APP_ID")),
 		WechatSecret: strings.TrimSpace(os.Getenv("WECHAT_APP_SECRET")),
-		Production:   isProduction(),
+		Production:   production,
 		Redis: RedisConfig{
 			Address:  envOr("REDIS_ADDRESS", "127.0.0.1:6379"),
 			Password: os.Getenv("REDIS_PASSWORD"),

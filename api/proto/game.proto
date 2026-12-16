@@ -33,6 +33,7 @@ enum Suit {
 message Card {
   Suit suit = 1; // 大小写。
   int32 rank = 2; // 点数 1..10；红牌为 2、7、10（大小写均适用）。
+  bool qr = 3; // 该物理牌是否带二维码（每局小一、大拾各一张）。
 }
 
 // MeldKind 已亮出的组合类型。
@@ -234,8 +235,8 @@ message GameState {
   bool draw_ack_required = 13;
   ClaimOptions claim_options = 14; // 仅当本座位有可选响应时存在。
   repeated Card self_quad_cards = 15; // 当前可声明的招/垅牌面；declaring 阶段为待示众的起手垅，playing 阶段仅本人回合有值。
-  Card exposed_wall_card = 16; // 发牌后示众的底牌最后一张，用于红底/堂底归等结算。
-  Card circle_card = 17;       // 本局圈牌，用于圈相关番型；无则为空。
+  reserved 16; // 原 exposed_wall_card：底牌不再对外展示。
+  Card circle_card = 17;       // 本局圈牌（跨局圈序），用于圈相关番型；无则为空。
   int32 result_seq = 18;       // 结算序号；每次结算/中间胡递增，可用于去重与排序。
   bool self_can_special_win = 19; // 自己当前是否可起手特殊胡（如黑开）。
   int64 action_deadline_at = 20;  // 房间无有效行动自动解散时间（Unix 秒）；0 表示暂无。
@@ -282,7 +283,7 @@ message GameResult {
   string special = 18;
   // 爆牌类型：空 / 地爆 / 顶爆 / 天爆。
   string bao_type = 19;
-  Card bottom_card = 20;  // 本局底牌（发牌后示众的最后一张）。
+  Card bottom_card = 20;  // 红底判定牌：胡牌后牌堆第一张，牌堆为空时取牌堆最后一张。
   repeated int32 ting_seats = 21; // 黄庄查叫或血战终局查叫时，已下叫的座位列表。
   int32 round = 22;       // 本场第几局，从 1 开始。
   bool final_round = 23;  // 是否为本场最后一局（打满局数或提前结束）。

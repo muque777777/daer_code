@@ -24,9 +24,17 @@ const (
 )
 
 // Card 是一张字牌，由大小写与点数唯一确定。物理上每种牌有 4 张。
+// QR 标记该物理牌是否带二维码；牌面逻辑一律忽略该字段，只按 Suit/Rank 比较。
 type Card struct {
 	Suit Suit
 	Rank Rank
+	QR   bool
+}
+
+// Face 返回不带二维码标记的同面牌，用于所有按牌面的比较与统计。
+func (c Card) Face() Card {
+	c.QR = false
+	return c
 }
 
 // IsRed 判断是否为红牌：大小写的 2、7、10。
@@ -88,11 +96,30 @@ func Shuffle(deck []Card, r *rand.Rand) {
 	})
 }
 
-// CountByFace 统计每种牌面的数量，key 为 Suit*100+Rank。
+// CountByFace 统计每种牌面的数量，key 为 Suit*100+Rank；二维码标记不参与统计。
 func CountByFace(cards []Card) map[Card]int {
 	m := make(map[Card]int, len(cards))
 	for _, c := range cards {
-		m[c]++
+		m[c.Face()]++
 	}
 	return m
+}
+
+// MarkQRCards 为小一与大拾各指定一张带二维码的物理牌，用于二维码名堂。
+// 应在洗牌后调用，使带码牌随机分布。
+func MarkQRCards(deck []Card) {
+	lowerOne, upperTen := false, false
+	for i := range deck {
+		c := &deck[i]
+		if c.Suit == SuitLower && c.Rank == 1 && !lowerOne {
+			c.QR = true
+			lowerOne = true
+		} else if c.Suit == SuitUpper && c.Rank == 10 && !upperTen {
+			c.QR = true
+			upperTen = true
+		}
+		if lowerOne && upperTen {
+			return
+		}
+	}
 }

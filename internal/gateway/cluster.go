@@ -80,7 +80,9 @@ func (d *sessionDirectory) removeSession(session *Session) {
 	if d.conns[session.connID] == session {
 		delete(d.conns, session.connID)
 	}
-	if d.users[session.userID] == session.sessionID {
+	// 同一账号重连后 sessionID 不变，只有当前登记的会话已被移除时才清理用户索引，
+	// 避免旧连接的清理误删新连接。
+	if current, ok := d.sessions[d.users[session.userID]]; !ok || current == session {
 		delete(d.users, session.userID)
 	}
 }
@@ -324,7 +326,11 @@ func (r *ClusterRouter) Create(ctx context.Context, conn room.Conn, req *daerapi
 	}
 	if roomID := r.roomOf(userID); roomID != "" {
 		// 缓存可能指向已被移出的旧房间，先向属主确认成员关系。
-		if r.confirmRoom(ctx, userID, roomID) {
+		state, err := r.confirmRoom(ctx, userID, roomID)
+		if err != nil {
+			return err
+		}
+		if state == roomConfirmInRoom {
 			return room.ErrAlreadyInRoom
 		}
 		r.forget(userID)
@@ -368,10 +374,26 @@ func (r *ClusterRouter) Match(ctx context.Context, conn room.Conn, req *daerapi.
 	}
 	userID := conn.UserID()
 	if cur := r.roomOf(userID); cur != "" {
-		if r.confirmRoom(ctx, userID, cur) {
+		state, err := r.confirmRoom(ctx, userID, cur)
+		if err != nil {
+			return err
+		}
+		if state == roomConfirmInRoom {
 			return room.ErrAlreadyInRoom
 		}
 		r.forget(userID)
+	}
+	// 匹配场退出后保留的座位优先：本场结束前重新匹配直接回原房原座并取消托管。
+	if reserve, ok, err := r.pool.GetReserve(ctx, userID); err == nil && ok {
+		joinErr := r.Join(ctx, conn, reserve.RoomID, 0, 0)
+		_ = r.pool.ClearReserve(ctx, userID, reserve.RoomID)
+		if joinErr == nil {
+			return nil
+		}
+		if errors.Is(joinErr, room.ErrAlreadyInRoom) {
+			return joinErr
+		}
+		// 原房间已结束或已解散：清理预留后继续正常匹配。
 	}
 	fingerprint := room.MatchFingerprint(req)
 	err := r.pool.WithLock(ctx, fingerprint, func() error {
@@ -414,11 +436,45 @@ func (r *ClusterRouter) Match(ctx context.Context, conn room.Conn, req *daerapi.
 }
 
 // matchJoinGone 判断候选房间是否已不再可加入，需要从匹配池剔除后继续尝试。
+// 跨节点错误只保留稳定错误码，需要同时识别 CodedError。
 func matchJoinGone(err error) bool {
-	return errors.Is(err, room.ErrRoomFull) ||
+	if errors.Is(err, room.ErrRoomFull) ||
 		errors.Is(err, room.ErrRoomStarted) ||
 		errors.Is(err, room.ErrRoomDissolved) ||
-		errors.Is(err, room.ErrRoomNotFound)
+		errors.Is(err, room.ErrRoomNotFound) {
+		return true
+	}
+	code, ok := codedErrorCode(err)
+	if !ok {
+		return false
+	}
+	switch code {
+	case daerapi.ErrorCode_ERROR_CODE_ROOM_FULL,
+		daerapi.ErrorCode_ERROR_CODE_ROOM_NOT_READY,
+		daerapi.ErrorCode_ERROR_CODE_ROOM_DISSOLVED,
+		daerapi.ErrorCode_ERROR_CODE_ROOM_NOT_FOUND:
+		return true
+	default:
+		return false
+	}
+}
+
+// codedErrorCode 提取跨节点错误码；非 CodedError 返回 false。
+func codedErrorCode(err error) (daerapi.ErrorCode, bool) {
+	var coded *cluster.CodedError
+	if errors.As(err, &coded) {
+		return daerapi.ErrorCode(coded.ErrorCode), true
+	}
+	return daerapi.ErrorCode_ERROR_CODE_UNSPECIFIED, false
+}
+
+// isRoomNotFound 判断错误是否表示房间已不存在，本地错误与跨节点错误码都覆盖。
+func isRoomNotFound(err error) bool {
+	if errors.Is(err, room.ErrRoomNotFound) {
+		return true
+	}
+	code, ok := codedErrorCode(err)
+	return ok && code == daerapi.ErrorCode_ERROR_CODE_ROOM_NOT_FOUND
 }
 
 // createMatchRoom 在选中的房间节点创建匹配房并登记用户路由。
@@ -505,13 +561,20 @@ func (r *ClusterRouter) SetTrustee(ctx context.Context, conn room.Conn, req *dae
 func (r *ClusterRouter) Join(ctx context.Context, conn room.Conn, roomID string, lat, lng float64) error {
 	// 已缓存其他房间时先确认成员关系，避免掉线移出后仍被旧映射阻塞。
 	if cur := r.roomOf(conn.UserID()); cur != "" && cur != roomID {
-		if r.confirmRoom(ctx, conn.UserID(), cur) {
+		state, err := r.confirmRoom(ctx, conn.UserID(), cur)
+		if err != nil {
+			return err
+		}
+		if state == roomConfirmInRoom {
 			return room.ErrAlreadyInRoom
 		}
 		r.forget(conn.UserID())
 	}
 	if r.localOwns(roomID) {
 		if err := r.local.Join(ctx, conn, roomID, lat, lng); err != nil {
+			if isRoomNotFound(err) {
+				r.forget(conn.UserID())
+			}
 			return err
 		}
 		r.remember(conn.UserID(), roomID)
@@ -519,12 +582,18 @@ func (r *ClusterRouter) Join(ctx context.Context, conn room.Conn, roomID string,
 	}
 	owner, err := r.ownerOf(ctx, roomID)
 	if err != nil {
+		if isRoomNotFound(err) {
+			r.forget(conn.UserID())
+		}
 		return err
 	}
 	cmd := r.command(cluster.OpJoin, conn, roomID)
 	cmd.Lat = lat
 	cmd.Lng = lng
 	if err := r.node.SendCommand(ctx, owner, cmd); err != nil {
+		if isRoomNotFound(err) {
+			r.forget(conn.UserID())
+		}
 		return err
 	}
 	r.remember(conn.UserID(), roomID)
@@ -678,7 +747,7 @@ func (r *ClusterRouter) Execute(ctx context.Context, cmd cluster.Command) (strin
 			Message:   "node has no local room manager",
 		}
 	}
-	conn := &remoteConn{router: r, node: r.node, userID: cmd.UserID, sessionID: cmd.SessionID, nickname: cmd.Nickname, avatar: cmd.AvatarURL, clientIP: cmd.ClientIP, nodeID: cmd.From}
+	conn := &remoteConn{router: r, node: r.node, userID: cmd.UserID, sessionID: cmd.SessionID, connID: cmd.ConnID, nickname: cmd.Nickname, avatar: cmd.AvatarURL, clientIP: cmd.ClientIP, nodeID: cmd.From}
 	var (
 		roomID string
 		err    error
@@ -767,13 +836,28 @@ func (r *ClusterRouter) dispatch(ctx context.Context, userID string, cmd cluster
 		cmd.RoomID = roomID
 	}
 	if r.localOwns(roomID) {
-		return r.localCommand(ctx, cmd)
+		if err := r.localCommand(ctx, cmd); err != nil {
+			if isRoomNotFound(err) {
+				r.forget(userID)
+			}
+			return err
+		}
+		return nil
 	}
 	owner, err := r.ownerOf(ctx, roomID)
 	if err != nil {
+		if isRoomNotFound(err) {
+			r.forget(userID)
+		}
 		return err
 	}
-	return r.node.SendCommand(ctx, owner, cmd)
+	if err := r.node.SendCommand(ctx, owner, cmd); err != nil {
+		if isRoomNotFound(err) {
+			r.forget(userID)
+		}
+		return err
+	}
+	return nil
 }
 
 // localCommand 在本地房间执行无 Conn 契约变化的指令；Ack 不返回错误。
@@ -864,13 +948,13 @@ func (r *ClusterRouter) cacheOwner(roomID, owner string) {
 	r.owners[roomID] = ownerEntry{nodeID: owner, expires: time.Now().Add(ownerCacheTTL)}
 }
 
-// enqueueFrame 把下行帧放入异步队列；队列长期拥塞时丢弃该帧，
-// 客户端会因 seq 缺口触发 resync，从而避免阻塞房间 actor。
+// enqueueFrame 把下行帧放入异步队列；队列拥塞时直接丢弃该帧，
+// 客户端会因 seq 缺口触发 resync。非阻塞入队避免拖慢房间 actor。
 func (r *ClusterRouter) enqueueFrame(target string, frame cluster.Frame) {
 	r.outboxRun.Do(func() { go r.outboxLoop() })
 	select {
 	case r.outbox <- outboundFrame{target: target, frame: frame}:
-	case <-time.After(remoteLookupTimeout):
+	default:
 		r.log.Warn("outbound queue congested, dropping frame",
 			"target", target, "session_id", frame.SessionID, "seq", frame.Seq)
 		r.alert.Fire("queue_drop", "outbound queue congested, dropping frame",
@@ -896,6 +980,7 @@ func (r *ClusterRouter) command(op string, conn room.Conn, roomID string) cluste
 		Op:        op,
 		UserID:    conn.UserID(),
 		SessionID: conn.SessionID(),
+		ConnID:    connIDOf(conn),
 		Nickname:  nicknameOf(conn),
 		AvatarURL: avatarOf(conn),
 		RoomID:    roomID,
@@ -907,6 +992,16 @@ func (r *ClusterRouter) command(op string, conn room.Conn, roomID string) cluste
 		cmd.Seq = c.ReqID()
 	}
 	return cmd
+}
+
+// connIDer 由携带连接级 ID 的连接实现，如 gateway.Session。
+type connIDer interface{ ConnID() string }
+
+func connIDOf(conn room.Conn) string {
+	if c, ok := conn.(connIDer); ok {
+		return c.ConnID()
+	}
+	return ""
 }
 
 // nicknamer 由携带展示昵称的连接实现，如 gateway.Session。
@@ -971,7 +1066,9 @@ func (r *ClusterRouter) RecoverRoom(userID string) string {
 	if roomID := r.roomOf(userID); roomID != "" {
 		// 缓存绑定可能指向已解散或随房间节点重启丢失的房间，必须先确认再下发，
 		// 否则客户端会收到无效房间号并弹出恢复失败的错误。
-		if r.confirmRoom(ctx, userID, roomID) {
+		state, _ := r.confirmRoom(ctx, userID, roomID)
+		if state != roomConfirmNotInRoom {
+			// 明确不在房间时才清理缓存；查询异常时保留绑定，避免误清。
 			return roomID
 		}
 		r.forget(userID)
@@ -998,23 +1095,42 @@ func (r *ClusterRouter) RecoverRoom(userID string) string {
 	return ""
 }
 
+// roomConfirm 是缓存绑定的确认结果。unknown 表示暂时无法判断（Redis/网络异常），
+// 此时不能清理缓存，否则会把仍在房间的玩家当成未入房，导致重复建房或重复入房。
+type roomConfirm int
+
+const (
+	roomConfirmUnknown roomConfirm = iota
+	roomConfirmInRoom
+	roomConfirmNotInRoom
+)
+
 // confirmRoom 向房间属主确认缓存绑定仍然有效。
-func (r *ClusterRouter) confirmRoom(ctx context.Context, userID, roomID string) bool {
+func (r *ClusterRouter) confirmRoom(ctx context.Context, userID, roomID string) (roomConfirm, error) {
 	if r.localOwns(roomID) {
-		return r.local.RoomOf(userID) == roomID
+		if r.local.RoomOf(userID) == roomID {
+			return roomConfirmInRoom, nil
+		}
+		return roomConfirmNotInRoom, nil
 	}
 	owner, err := r.ownerOf(ctx, roomID)
-	if err != nil || owner == "" {
-		return false
-	}
-	if alive, err := r.node.Registry().NodeAlive(ctx, owner); err != nil || !alive {
-		return false
+	if err != nil {
+		if isRoomNotFound(err) {
+			return roomConfirmNotInRoom, nil
+		}
+		return roomConfirmUnknown, err
 	}
 	got, err := r.node.SendCommandRoom(ctx, owner, cluster.Command{
 		Op:     cluster.OpUserRoom,
 		UserID: userID,
 	})
-	return err == nil && got == roomID
+	if err != nil {
+		return roomConfirmUnknown, err
+	}
+	if got == roomID {
+		return roomConfirmInRoom, nil
+	}
+	return roomConfirmNotInRoom, nil
 }
 
 // identityConn 只携带身份信息，用于本地无下行需求的指令。
@@ -1044,6 +1160,7 @@ type remoteConn struct {
 	node      *cluster.Node
 	userID    string
 	sessionID string
+	connID    string
 	nickname  string
 	avatar    string
 	clientIP  string
@@ -1053,6 +1170,8 @@ type remoteConn struct {
 func (c *remoteConn) UserID() string { return c.userID }
 
 func (c *remoteConn) SessionID() string { return c.sessionID }
+
+func (c *remoteConn) ConnID() string { return c.connID }
 
 func (c *remoteConn) ClientIP() string { return c.clientIP }
 

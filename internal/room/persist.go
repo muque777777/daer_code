@@ -11,7 +11,7 @@ import (
 	"github.com/muque777777/daer_code/internal/game"
 )
 
-const snapshotVersion = 1
+const snapshotVersion = 2
 
 // SnapshotStore 持久化房间全量快照；由 Redis 实现，测试可用内存替身。
 type SnapshotStore interface {
@@ -24,27 +24,29 @@ var errDissolvedSnapshot = errors.New("snapshot belongs to a dissolved room")
 
 // roomSnapshot 是房间 actor 的完整可序列化状态。
 type roomSnapshot struct {
-	Version        int
-	RoomID         string
-	OwnerID        string
-	GameMode       string
-	CompetitionID  string
-	Rules          game.RuleConfig
-	Rounds         int
-	MaxPlayers     int
-	Status         string
-	Epoch          uint16
-	Seq            uint32
-	Round          int
-	NextDeal       int
-	TotalDeltas    []int
-	RoundSettled   bool
-	FinalRound     bool
-	LastResult     int
-	RoundID        string
-	RoundStartedAt time.Time
-	RoundPersisted bool
-	LastActionAt   time.Time
+	Version         int
+	RoomID          string
+	OwnerID         string
+	GameMode        string
+	CompetitionID   string
+	Rules           game.RuleConfig
+	Rounds          int
+	MaxPlayers      int
+	Status          string
+	Epoch           uint16
+	Seq             uint32
+	Round           int
+	NextDeal        int
+	CircleIndex     int
+	CircleStartDeal int
+	TotalDeltas     []int
+	RoundSettled    bool
+	FinalRound      bool
+	LastResult      int
+	RoundID         string
+	RoundStartedAt  time.Time
+	RoundPersisted  bool
+	LastActionAt    time.Time
 	// 训练房标记：机器人明示身份并跨场次常驻。
 	Training bool
 	// 匹配房状态：匹配房无房主，重启后仍需继续参与匹配。
@@ -52,6 +54,8 @@ type roomSnapshot struct {
 	MatchFingerprint string
 	MatchRequest     []byte
 	CreatedAt        time.Time
+	// WaitDeadline 是匹配场结算后的等待截止时间；重启后继续按原时限回收。
+	WaitDeadline time.Time
 	// 场结算状态：重启后仍能恢复最近一场战绩与进行中的场 ID。
 	SessionID        string
 	SessionStartedAt time.Time
@@ -69,8 +73,11 @@ type memberSnapshot struct {
 	Ready       bool
 	TrusteeMode string
 	TrusteeAuto bool
-	IsBot       bool
-	ClientIP    string
+	// Left 表示匹配场已主动退出但座位保留，重启后仍需由托管代打并保留预留。
+	Left     bool
+	LeftAt   time.Time
+	IsBot    bool
+	ClientIP string
 }
 
 func (r *Room) buildSnapshot() roomSnapshot {
@@ -84,6 +91,8 @@ func (r *Room) buildSnapshot() roomSnapshot {
 			Ready:       m.ready,
 			TrusteeMode: m.trusteeMode,
 			TrusteeAuto: m.trusteeAuto,
+			Left:        m.left,
+			LeftAt:      m.leftAt,
 			IsBot:       m.isBot,
 			ClientIP:    m.clientIP,
 		})
@@ -102,6 +111,8 @@ func (r *Room) buildSnapshot() roomSnapshot {
 		Seq:              r.seq,
 		Round:            r.round,
 		NextDeal:         r.nextDeal,
+		CircleIndex:      r.circleIndex,
+		CircleStartDeal:  r.circleStartDeal,
 		TotalDeltas:      append([]int(nil), r.totalDeltas...),
 		RoundSettled:     r.roundSettled,
 		FinalRound:       r.finalRound,
@@ -115,6 +126,7 @@ func (r *Room) buildSnapshot() roomSnapshot {
 		MatchFingerprint: r.matchFingerprint,
 		MatchRequest:     append([]byte(nil), r.matchRequest...),
 		CreatedAt:        r.createdAt,
+		WaitDeadline:     r.waitDeadline,
 		SessionID:        r.sessionID,
 		SessionStartedAt: r.sessionStartedAt,
 		SessionSettled:   r.sessionSettled,
@@ -263,6 +275,7 @@ func restoreRoom(snapshot roomSnapshot, opts Options) (*Room, error) {
 		matchFingerprint: snapshot.MatchFingerprint,
 		matchRequest:     append([]byte(nil), snapshot.MatchRequest...),
 		createdAt:        snapshot.CreatedAt,
+		waitDeadline:     snapshot.WaitDeadline,
 		rules:            snapshot.Rules,
 		rounds:           snapshot.Rounds,
 		maxPlayers:       snapshot.MaxPlayers,
@@ -271,6 +284,8 @@ func restoreRoom(snapshot roomSnapshot, opts Options) (*Room, error) {
 		members:          make(map[string]*member, len(snapshot.Members)),
 		round:            snapshot.Round,
 		nextDeal:         snapshot.NextDeal,
+		circleIndex:      snapshot.CircleIndex,
+		circleStartDeal:  snapshot.CircleStartDeal,
 		totalDeltas:      make([]int, snapshot.MaxPlayers),
 		roundSettled:     snapshot.RoundSettled,
 		finalRound:       snapshot.FinalRound,
@@ -322,6 +337,8 @@ func restoreRoom(snapshot roomSnapshot, opts Options) (*Room, error) {
 			ready:       persisted.Ready,
 			trusteeMode: persisted.TrusteeMode,
 			trusteeAuto: persisted.TrusteeAuto,
+			left:        persisted.Left,
+			leftAt:      persisted.LeftAt,
 			isBot:       persisted.IsBot,
 			clientIP:    persisted.ClientIP,
 		}

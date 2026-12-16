@@ -35,15 +35,19 @@ func (e *Engine) Discard(seat int, card Card) error {
 	}
 	p.Discards = append(p.Discards, card)
 	p.DiscardTags = append(p.DiscardTags, DiscardTagNormal)
+	e.turn.discardCount++
 	p.lastDraw = Card{}
 	p.baoNext = false
 	e.turn.justDrew = false
+	e.turn.dealerOpeningDraw = false
 	e.turn.awaiting = false
 	e.turn.opening = false
 	e.claim.lastDiscard = []Card{card}
 	e.claim.lastDiscardSeat = seat
 	e.turn.lastCardIsDraw = false
 	e.turn.lastDrawInHand = false
+	e.turn.inPlayFirstWall = false
+	e.turn.inPlayLastWall = false
 	e.recordAction("discard", seat, []Card{card}, -1, "")
 	e.beginClaiming()
 	return nil
@@ -61,11 +65,11 @@ func (e *Engine) DeclareQuad(seat int, card Card) error {
 	}
 	p := e.players[seat]
 	if e.turn.phase == PhaseDeclaring {
-		if !p.dealtQuads[card] || countOf(allCards(p), card) != 4 {
+		if !p.dealtQuads[card.Face()] || countOf(allCards(p), card) != 4 {
 			return ErrCannotClaim
 		}
+		// 起手垅已在 Start 时自动示众；这里保留兼容处理旧客户端的手动亮垅请求。
 		e.revealLong(p, card)
-		e.maybeFinishDeclaring()
 		return nil
 	}
 	if e.turn.phase != PhasePlaying || !e.turn.awaiting || e.turn.current != seat {
@@ -77,14 +81,21 @@ func (e *Engine) DeclareQuad(seat int, card Card) error {
 	if countOf(allCards(p), card) != 4 {
 		return ErrCannotClaim
 	}
-	// 垅仅限发牌时四张全在手牌中的组合；行牌中摸进或吃碰凑成的第四张属招。
+	// 垅来自发牌时即凑齐的四张，或补牌恰好凑成的第 4 张；
+	// 普通翻牌/他家舍牌凑成的第四张属招。
 	kind := MeldZhao
-	if p.dealtQuads[card] {
+	if p.dealtQuads[card.Face()] || p.longCandidates[card.Face()] {
 		kind = MeldLong
 	}
+	if kind == MeldLong {
+		delete(p.dealtQuads, card.Face())
+		delete(p.longCandidates, card.Face())
+	}
+	hasQR := hasQRFace(allCards(p), card)
 	removeNAny(p, card, 4)
-	p.Melds = append(p.Melds, Meld{Kind: kind, Cards: repeatCards(card, 4), FromSeat: -1})
-	e.recordAction("quad", seat, repeatCards(card, 4), -1, kind.String())
+	meldCards := buildMeldCards(card, 4, hasQR)
+	p.Melds = append(p.Melds, Meld{Kind: kind, Cards: meldCards, FromSeat: -1})
+	e.recordAction("quad", seat, append([]Card(nil), meldCards...), -1, kind.String())
 	p.QuadActionCount++
 	if kind == MeldZhao {
 		p.ZhaoCount++
@@ -110,9 +121,41 @@ func (e *Engine) DeclareQuad(seat int, card Card) error {
 }
 
 func (e *Engine) advanceAfterDiscard() {
-	next := e.nextActive(e.claim.lastDiscardSeat)
+	from := e.claim.lastDiscardSeat
+	next := e.nextActive(from)
 	e.clearClaimState()
+	// 庄家本局第一次弃牌后，若已下叫则提供一个补爆窗口；超时按过。
+	if e.maybeOpenDealerBao(from) {
+		return
+	}
 	e.startTurn(next)
+}
+
+// maybeOpenDealerBao 在庄家首舍结算完毕、轮到下家之前，判断庄家是否可补爆牌。
+func (e *Engine) maybeOpenDealerBao(from int) bool {
+	if from != e.dealer || e.turn.discardCount != 1 {
+		return false
+	}
+	p := e.players[e.dealer]
+	if p.Out || p.Bao {
+		return false
+	}
+	e.turn.phase = PhaseDealerBao
+	if !e.CanDeclareBao(e.dealer) {
+		e.turn.phase = PhasePlaying
+		return false
+	}
+	e.turn.current = e.dealer
+	e.turn.awaiting = false
+	e.turn.opening = false
+	e.declare.dealerBaoPending = true
+	if e.declare.timeout > 0 {
+		e.declare.expiry = time.Now().Add(e.declare.timeout)
+	} else {
+		e.declare.expiry = time.Time{}
+	}
+	e.recordAction("dealer_bao", e.dealer, nil, -1, "庄家首舍后补爆窗口")
+	return true
 }
 
 func (e *Engine) completeDraw() {
@@ -147,8 +190,14 @@ func (e *Engine) completeDraw() {
 // （下家可以吃）；整个过程不需要翻牌人手动点“打牌”。
 func (e *Engine) autoPassDraw(seat int) {
 	p := e.players[seat]
+	// 庄家已爆牌时公开的第 21 张自动过出：标记为庄家弃牌，闲家胡算点炮而非地胡。
+	opening21 := e.turn.dealerOpeningDraw
 	if len(p.ExposedDraws) == 0 {
 		e.clearClaimState()
+		if opening21 {
+			e.turn.opening21Discarded = true
+			e.turn.dealerOpeningDraw = false
+		}
 		e.startTurn(e.nextActive(seat))
 		return
 	}
@@ -157,6 +206,7 @@ func (e *Engine) autoPassDraw(seat int) {
 		p.Discards = append(p.Discards, c)
 		p.DiscardTags = append(p.DiscardTags, DiscardTagFlip)
 	}
+	e.turn.discardCount += len(cards)
 	p.ExposedDraws = nil
 	p.lastDraw = Card{}
 	p.baoNext = false
@@ -174,6 +224,10 @@ func (e *Engine) autoPassDraw(seat int) {
 	e.turn.justDrew = false
 	e.turn.lastCardIsDraw = false
 	e.turn.lastDrawInHand = false
+	if opening21 {
+		e.turn.opening21Discarded = true
+		e.turn.dealerOpeningDraw = false
+	}
 	e.beginClaiming()
 }
 
@@ -198,14 +252,27 @@ func (e *Engine) drawInto(seat int, replacement bool) {
 		return
 	}
 	card, _ := e.drawFromWall()
+	// 行牌阶段第一张摸牌计水上漂；摸完牌墙为空即海底捞候选。
+	e.turn.playDrawSeq++
+	e.turn.inPlayFirstWall = e.turn.playDrawSeq == 1
+	e.turn.inPlayLastWall = len(e.turn.wall) == 0
 	p := e.players[seat]
 	firstDealerDraw := seat == e.dealer && !e.turn.dealerFirstDrawDone
 	if seat == e.dealer {
 		e.turn.dealerFirstDrawDone = true
+		// 只有庄家起手补摸的第 21 张算天胡窗口；后续摸牌立即关闭。
+		e.turn.dealerOpeningDraw = firstDealerDraw
 	}
 	e.turn.lastDrawInHand = replacement || firstDealerDraw
 	if e.turn.lastDrawInHand {
 		p.Hand = insertHand(p.Hand, card)
+		// 补牌（含庄家第 21 张）恰好凑成第 4 张时，后续声明按垅处理。
+		if countOf(p.Hand, card) == DeckPerCard {
+			if p.longCandidates == nil {
+				p.longCandidates = make(map[Card]bool)
+			}
+			p.longCandidates[card.Face()] = true
+		}
 	} else {
 		// 一次只允许存在一张未处理翻牌；清理历史残留，避免翻牌永久卡在手牌之外。
 		e.clearStaleDraws(p)

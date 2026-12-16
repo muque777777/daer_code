@@ -62,6 +62,98 @@ func TestMatchRoomHasNoOwner(t *testing.T) {
 	}
 }
 
+// 匹配场行牌中退出：座位保留、转普通托管并写入预留；本场结束前重新进房恢复原座位。
+func TestMatchRoomLeaveKeepsSeatAndRejoinRestores(t *testing.T) {
+	now := time.Now()
+	pool := &fakeMatchPool{}
+	room, conns := newTestMatchRoom(t, Options{
+		Now:       func() time.Time { return now },
+		MatchPool: pool,
+		NodeID:    "room-1",
+	})
+	room.status = StatusPlaying
+	room.sessionID = "sess-1"
+
+	if err := room.leaveLocked("user-2"); err != nil {
+		t.Fatalf("leave during round: %v", err)
+	}
+	m := room.members["user-2"]
+	if m == nil || !m.left || !m.trusteeAuto || m.conn != nil {
+		t.Fatalf("seat not kept as trustee: %+v", m)
+	}
+	if _, ok := pool.reserves["user-2"]; !ok {
+		t.Fatal("reserve not written on leave")
+	}
+
+	if err := room.joinLocked(conns[1], 0, 0); err != nil {
+		t.Fatalf("rejoin: %v", err)
+	}
+	if m.left || m.trusteeAuto || m.conn == nil {
+		t.Fatalf("rejoin did not restore seat: %+v", m)
+	}
+	if _, ok := pool.reserves["user-2"]; ok {
+		t.Fatal("reserve not cleared on rejoin")
+	}
+}
+
+// 匹配场结算后等待截止时间到点应回收房间。
+func TestMatchRoomWaitDeadlineDissolves(t *testing.T) {
+	now := time.Now()
+	pool := &fakeMatchPool{}
+	room, _ := newTestMatchRoom(t, Options{
+		Now:       func() time.Time { return now },
+		MatchPool: pool,
+	})
+	room.status = StatusWaiting
+	room.waitDeadline = now.Add(-time.Second)
+
+	room.checkMatchWaitDeadline(now)
+	if room.status != StatusDissolved {
+		t.Fatalf("status = %q, want dissolved", room.status)
+	}
+	for userID := range pool.reserves {
+		t.Fatalf("reserve %s not cleared on dissolve", userID)
+	}
+}
+
+type fakeMatchPool struct {
+	upserts  map[string]MatchRoomMeta
+	reserves map[string]MatchReserve
+}
+
+func (p *fakeMatchPool) UpsertRoom(_ context.Context, meta MatchRoomMeta) error {
+	if p.upserts == nil {
+		p.upserts = make(map[string]MatchRoomMeta)
+	}
+	p.upserts[meta.RoomID] = meta
+	return nil
+}
+
+func (p *fakeMatchPool) RemoveRoom(_ context.Context, roomID string) error {
+	delete(p.upserts, roomID)
+	return nil
+}
+
+func (p *fakeMatchPool) SetReserve(_ context.Context, userID string, reserve MatchReserve, _ time.Duration) error {
+	if p.reserves == nil {
+		p.reserves = make(map[string]MatchReserve)
+	}
+	p.reserves[userID] = reserve
+	return nil
+}
+
+func (p *fakeMatchPool) GetReserve(_ context.Context, userID string) (MatchReserve, bool, error) {
+	reserve, ok := p.reserves[userID]
+	return reserve, ok, nil
+}
+
+func (p *fakeMatchPool) ClearReserve(_ context.Context, userID, roomID string) error {
+	if reserve, ok := p.reserves[userID]; ok && (roomID == "" || reserve.RoomID == roomID) {
+		delete(p.reserves, userID)
+	}
+	return nil
+}
+
 // 一场结束后有真人离开时，应重新开始补位计时并最终补入机器人。
 func TestMatchRoomReschedulesBotFillAfterLeave(t *testing.T) {
 	now := time.Now()

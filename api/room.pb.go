@@ -127,7 +127,7 @@ func (QiaLuanMode) EnumDescriptor() ([]byte, []int) {
 	return file_api_proto_room_proto_rawDescGZIP(), []int{1}
 }
 
-// SpecialPlay 手册第 3～13 项特殊玩法。
+// SpecialPlay 手册第 3～16 项特殊玩法。
 // 第 1 项「自摸翻倍」、第 2 项「放炮包赔」不在此枚举中，
 // 分别使用 GameRuleConfig.self_draw_double / discard_pay_all 独立开关。
 type SpecialPlay int32
@@ -145,6 +145,9 @@ const (
 	SpecialPlay_SPECIAL_HALL_BOTTOM_GUI     SpecialPlay = 11 // 堂底归。
 	SpecialPlay_SPECIAL_QR_CODE             SpecialPlay = 12 // 二维码。
 	SpecialPlay_SPECIAL_BLOOD_BATTLE        SpecialPlay = 13 // 血战：可多家胡牌，已胡玩家退出本局。
+	SpecialPlay_SPECIAL_WATER_DRIFT         SpecialPlay = 14 // 水上漂：胡到行牌阶段牌堆第一张。
+	SpecialPlay_SPECIAL_SEA_BOTTOM          SpecialPlay = 15 // 海底捞：胡到牌堆最后一张。
+	SpecialPlay_SPECIAL_SEA_BOTTOM_PAO      SpecialPlay = 16 // 海底炮：牌堆为 0 时胡他家舍牌。
 )
 
 // Enum value maps for SpecialPlay.
@@ -162,6 +165,9 @@ var (
 		11: "SPECIAL_HALL_BOTTOM_GUI",
 		12: "SPECIAL_QR_CODE",
 		13: "SPECIAL_BLOOD_BATTLE",
+		14: "SPECIAL_WATER_DRIFT",
+		15: "SPECIAL_SEA_BOTTOM",
+		16: "SPECIAL_SEA_BOTTOM_PAO",
 	}
 	SpecialPlay_value = map[string]int32{
 		"SPECIAL_PLAY_UNSPECIFIED":    0,
@@ -176,6 +182,9 @@ var (
 		"SPECIAL_HALL_BOTTOM_GUI":     11,
 		"SPECIAL_QR_CODE":             12,
 		"SPECIAL_BLOOD_BATTLE":        13,
+		"SPECIAL_WATER_DRIFT":         14,
+		"SPECIAL_SEA_BOTTOM":          15,
+		"SPECIAL_SEA_BOTTOM_PAO":      16,
 	}
 )
 
@@ -216,11 +225,11 @@ type GameRuleConfig struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	BaseMode       BaseMode               `protobuf:"varint,1,opt,name=base_mode,json=baseMode,proto3,enum=daer.api.BaseMode" json:"base_mode,omitempty"`                       // 底分模式；0 按 BASE_MODE_ADD 处理。
 	BaseScore      int32                  `protobuf:"varint,2,opt,name=base_score,json=baseScore,proto3" json:"base_score,omitempty"`                                           // 底分：加底 3/4/5/6/7；不加底 2/3/4。
-	ScoreCap       int32                  `protobuf:"varint,3,opt,name=score_cap,json=scoreCap,proto3" json:"score_cap,omitempty"`                                              // 封顶颗数：48/96/128/256/280；0 按 96 处理。
+	ScoreCap       int32                  `protobuf:"varint,3,opt,name=score_cap,json=scoreCap,proto3" json:"score_cap,omitempty"`                                              // 封顶颗数：48/96/128/256/280/512；0 按 96 处理。
 	QiaLuanMode    QiaLuanMode            `protobuf:"varint,4,opt,name=qia_luan_mode,json=qiaLuanMode,proto3,enum=daer.api.QiaLuanMode" json:"qia_luan_mode,omitempty"`         // 恰乱档；0 按 QIA_LUAN_DEFAULT 处理。
 	SelfDrawDouble bool                   `protobuf:"varint,5,opt,name=self_draw_double,json=selfDrawDouble,proto3" json:"self_draw_double,omitempty"`                          // 特殊玩法 1：自摸翻倍。
 	DiscardPayAll  bool                   `protobuf:"varint,6,opt,name=discard_pay_all,json=discardPayAll,proto3" json:"discard_pay_all,omitempty"`                             // 特殊玩法 2：放炮包赔（点炮者承担全部赔付）。
-	SpecialPlays   []SpecialPlay          `protobuf:"varint,7,rep,packed,name=special_plays,json=specialPlays,proto3,enum=daer.api.SpecialPlay" json:"special_plays,omitempty"` // 特殊玩法 3～13，按枚举值传递，不能重复。
+	SpecialPlays   []SpecialPlay          `protobuf:"varint,7,rep,packed,name=special_plays,json=specialPlays,proto3,enum=daer.api.SpecialPlay" json:"special_plays,omitempty"` // 特殊玩法 3～16，按枚举值传递，不能重复。
 	MaxPlayers     int32                  `protobuf:"varint,8,opt,name=max_players,json=maxPlayers,proto3" json:"max_players,omitempty"`                                        // 房间人数，属于开局配置；首期仅支持 3，传 0 也按 3 处理。
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
@@ -997,16 +1006,24 @@ func (x *VoteDissolveRequest) GetAgree() bool {
 	return false
 }
 
-// MatchRoomRequest 进入匹配池。匹配房固定 3 人、基础模式，一场局数可配置。
+// MatchRoomRequest 进入匹配池。匹配房固定 3 人、基础模式、一场 1 局，
+// 参数全部由服务端设置；客户端不再传参，以下字段仅为兼容旧客户端保留并被忽略。
 // 服务端优先选择已准备人数多、已有成员多、创建更早的房间，找不到可用房间时创建新房。
 type MatchRoomRequest struct {
-	state    protoimpl.MessageState `protogen:"open.v1"`
-	GameMode string                 `protobuf:"bytes,1,opt,name=game_mode,json=gameMode,proto3" json:"game_mode,omitempty"` // 玩法标识，默认 "classic"。
-	Rounds   int32                  `protobuf:"varint,2,opt,name=rounds,proto3" json:"rounds,omitempty"`                    // 每场局数，<=0 时按 4 处理。
-	Rules    *GameRuleConfig        `protobuf:"bytes,3,opt,name=rules,proto3" json:"rules,omitempty"`                       // 计分与特殊玩法规则；为空时使用服务端默认规则。
-	Lat      float64                `protobuf:"fixed64,4,opt,name=lat,proto3" json:"lat,omitempty"`                         // 可选，匹配者纬度。
-	Lng      float64                `protobuf:"fixed64,5,opt,name=lng,proto3" json:"lng,omitempty"`                         // 可选，匹配者经度。
-	// 换桌重新匹配时填写刚离开的房间号，防止被立即匹配回同一张桌子。
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Deprecated: Marked as deprecated in api/proto/room.proto.
+	GameMode string `protobuf:"bytes,1,opt,name=game_mode,json=gameMode,proto3" json:"game_mode,omitempty"` // 已废弃：服务端固定 "classic"。
+	// Deprecated: Marked as deprecated in api/proto/room.proto.
+	Rounds int32 `protobuf:"varint,2,opt,name=rounds,proto3" json:"rounds,omitempty"` // 已废弃：服务端固定 1 局。
+	// Deprecated: Marked as deprecated in api/proto/room.proto.
+	Rules *GameRuleConfig `protobuf:"bytes,3,opt,name=rules,proto3" json:"rules,omitempty"` // 已废弃：服务端固定默认规则。
+	// Deprecated: Marked as deprecated in api/proto/room.proto.
+	Lat float64 `protobuf:"fixed64,4,opt,name=lat,proto3" json:"lat,omitempty"` // 已废弃：匹配房不采集坐标。
+	// Deprecated: Marked as deprecated in api/proto/room.proto.
+	Lng float64 `protobuf:"fixed64,5,opt,name=lng,proto3" json:"lng,omitempty"` // 已废弃：匹配房不采集坐标。
+	// 已废弃：仅服务端换桌重匹配时内部使用，客户端传入会被忽略。
+	//
+	// Deprecated: Marked as deprecated in api/proto/room.proto.
 	AvoidRoomId   string `protobuf:"bytes,6,opt,name=avoid_room_id,json=avoidRoomId,proto3" json:"avoid_room_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1042,6 +1059,7 @@ func (*MatchRoomRequest) Descriptor() ([]byte, []int) {
 	return file_api_proto_room_proto_rawDescGZIP(), []int{12}
 }
 
+// Deprecated: Marked as deprecated in api/proto/room.proto.
 func (x *MatchRoomRequest) GetGameMode() string {
 	if x != nil {
 		return x.GameMode
@@ -1049,6 +1067,7 @@ func (x *MatchRoomRequest) GetGameMode() string {
 	return ""
 }
 
+// Deprecated: Marked as deprecated in api/proto/room.proto.
 func (x *MatchRoomRequest) GetRounds() int32 {
 	if x != nil {
 		return x.Rounds
@@ -1056,6 +1075,7 @@ func (x *MatchRoomRequest) GetRounds() int32 {
 	return 0
 }
 
+// Deprecated: Marked as deprecated in api/proto/room.proto.
 func (x *MatchRoomRequest) GetRules() *GameRuleConfig {
 	if x != nil {
 		return x.Rules
@@ -1063,6 +1083,7 @@ func (x *MatchRoomRequest) GetRules() *GameRuleConfig {
 	return nil
 }
 
+// Deprecated: Marked as deprecated in api/proto/room.proto.
 func (x *MatchRoomRequest) GetLat() float64 {
 	if x != nil {
 		return x.Lat
@@ -1070,6 +1091,7 @@ func (x *MatchRoomRequest) GetLat() float64 {
 	return 0
 }
 
+// Deprecated: Marked as deprecated in api/proto/room.proto.
 func (x *MatchRoomRequest) GetLng() float64 {
 	if x != nil {
 		return x.Lng
@@ -1077,6 +1099,7 @@ func (x *MatchRoomRequest) GetLng() float64 {
 	return 0
 }
 
+// Deprecated: Marked as deprecated in api/proto/room.proto.
 func (x *MatchRoomRequest) GetAvoidRoomId() string {
 	if x != nil {
 		return x.AvoidRoomId
@@ -1729,7 +1752,10 @@ type RoomPlayer struct {
 	AvatarUrl string `protobuf:"bytes,9,opt,name=avatar_url,json=avatarUrl,proto3" json:"avatar_url,omitempty"`
 	// 玩家手动选择的托管模式：空=未托管；normal=普通托管；smart=智能托管。
 	// 掉线自动托管只体现在 trustee 字段，不会改写本字段。
-	TrusteeMode   string `protobuf:"bytes,10,opt,name=trustee_mode,json=trusteeMode,proto3" json:"trustee_mode,omitempty"`
+	TrusteeMode string `protobuf:"bytes,10,opt,name=trustee_mode,json=trusteeMode,proto3" json:"trustee_mode,omitempty"`
+	// 匹配房中玩家已主动退出但座位保留：本场由服务端普通托管代打，
+	// 本场结束前重新匹配可回到原座位。好友房不会置位。
+	Left          bool `protobuf:"varint,11,opt,name=left,proto3" json:"left,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1834,6 +1860,13 @@ func (x *RoomPlayer) GetTrusteeMode() string {
 	return ""
 }
 
+func (x *RoomPlayer) GetLeft() bool {
+	if x != nil {
+		return x.Left
+	}
+	return false
+}
+
 // DissolveVote 牌局进行中的解散投票状态。
 type DissolveVote struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1931,9 +1964,12 @@ type RoomState struct {
 	// 是否为匹配房。匹配房固定 3 人、无房主，一场打满后保留房间并重新准备。
 	Matchmaking bool `protobuf:"varint,21,opt,name=matchmaking,proto3" json:"matchmaking,omitempty"`
 	// 是否为训练房。训练房固定 1 真人 + 2 机器人，机器人昵称明示「机器人xxx」。
-	Training      bool `protobuf:"varint,22,opt,name=training,proto3" json:"training,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Training bool `protobuf:"varint,22,opt,name=training,proto3" json:"training,omitempty"`
+	// 匹配场结算后的等待截止时间（Unix 毫秒）；到点仍无人开局则解散房间。
+	// 0 表示未开始计时（未结算或已开始新一场）。
+	WaitDeadlineMs int64 `protobuf:"varint,23,opt,name=wait_deadline_ms,json=waitDeadlineMs,proto3" json:"wait_deadline_ms,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *RoomState) Reset() {
@@ -2118,6 +2154,13 @@ func (x *RoomState) GetTraining() bool {
 		return x.Training
 	}
 	return false
+}
+
+func (x *RoomState) GetWaitDeadlineMs() int64 {
+	if x != nil {
+		return x.WaitDeadlineMs
+	}
+	return 0
 }
 
 // PlayerScore 本场战绩中的单个玩家得分。
@@ -2946,14 +2989,14 @@ const file_api_proto_room_proto_rawDesc = "" +
 	"\blast_seq\x18\x03 \x01(\rR\alastSeq\"D\n" +
 	"\x13VoteDissolveRequest\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x14\n" +
-	"\x05agree\x18\x02 \x01(\bR\x05agree\"\xbf\x01\n" +
-	"\x10MatchRoomRequest\x12\x1b\n" +
-	"\tgame_mode\x18\x01 \x01(\tR\bgameMode\x12\x16\n" +
-	"\x06rounds\x18\x02 \x01(\x05R\x06rounds\x12.\n" +
-	"\x05rules\x18\x03 \x01(\v2\x18.daer.api.GameRuleConfigR\x05rules\x12\x10\n" +
-	"\x03lat\x18\x04 \x01(\x01R\x03lat\x12\x10\n" +
-	"\x03lng\x18\x05 \x01(\x01R\x03lng\x12\"\n" +
-	"\ravoid_room_id\x18\x06 \x01(\tR\vavoidRoomId\"\x14\n" +
+	"\x05agree\x18\x02 \x01(\bR\x05agree\"\xd7\x01\n" +
+	"\x10MatchRoomRequest\x12\x1f\n" +
+	"\tgame_mode\x18\x01 \x01(\tB\x02\x18\x01R\bgameMode\x12\x1a\n" +
+	"\x06rounds\x18\x02 \x01(\x05B\x02\x18\x01R\x06rounds\x122\n" +
+	"\x05rules\x18\x03 \x01(\v2\x18.daer.api.GameRuleConfigB\x02\x18\x01R\x05rules\x12\x14\n" +
+	"\x03lat\x18\x04 \x01(\x01B\x02\x18\x01R\x03lat\x12\x14\n" +
+	"\x03lng\x18\x05 \x01(\x01B\x02\x18\x01R\x03lng\x12&\n" +
+	"\ravoid_room_id\x18\x06 \x01(\tB\x02\x18\x01R\vavoidRoomId\"\x14\n" +
 	"\x12ChangeTableRequest\"A\n" +
 	"\x11SetTrusteeRequest\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x12\n" +
@@ -2998,7 +3041,7 @@ const file_api_proto_room_proto_rawDesc = "" +
 	"has_result\x18\x05 \x01(\bR\thasResult\x12)\n" +
 	"\x10protocol_version\x18\x06 \x01(\x05R\x0fprotocolVersion\x12:\n" +
 	"\flast_session\x18\b \x01(\v2\x17.daer.api.SessionResultR\vlastSession\x12(\n" +
-	"\x10has_last_session\x18\t \x01(\bR\x0ehasLastSession\"\xd0\x02\n" +
+	"\x10has_last_session\x18\t \x01(\bR\x0ehasLastSession\"\xe4\x02\n" +
 	"\n" +
 	"RoomPlayer\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x1a\n" +
@@ -3012,13 +3055,14 @@ const file_api_proto_room_proto_rawDesc = "" +
 	"\n" +
 	"avatar_url\x18\t \x01(\tR\tavatarUrl\x12!\n" +
 	"\ftrustee_mode\x18\n" +
-	" \x01(\tR\vtrusteeModeB\a\n" +
+	" \x01(\tR\vtrusteeMode\x12\x12\n" +
+	"\x04left\x18\v \x01(\bR\x04leftB\a\n" +
 	"\x05_seat\"{\n" +
 	"\fDissolveVote\x12%\n" +
 	"\x0einitiator_seat\x18\x01 \x01(\x05R\rinitiatorSeat\x12\x1f\n" +
 	"\vagree_seats\x18\x02 \x03(\x05R\n" +
 	"agreeSeats\x12#\n" +
-	"\rpending_seats\x18\x03 \x03(\x05R\fpendingSeats\"\xaa\a\n" +
+	"\rpending_seats\x18\x03 \x03(\x05R\fpendingSeats\"\xd4\a\n" +
 	"\tRoomState\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x19\n" +
 	"\bowner_id\x18\x02 \x01(\tR\aownerId\x12\x1b\n" +
@@ -3044,7 +3088,8 @@ const file_api_proto_room_proto_rawDesc = "" +
 	"\x16vote_cooldown_until_ms\x18\x13 \x01(\x03R\x13voteCooldownUntilMs\x126\n" +
 	"\tlocations\x18\x14 \x03(\v2\x18.daer.api.PlayerLocationR\tlocations\x12 \n" +
 	"\vmatchmaking\x18\x15 \x01(\bR\vmatchmaking\x12\x1a\n" +
-	"\btraining\x18\x16 \x01(\bR\btraining\"l\n" +
+	"\btraining\x18\x16 \x01(\bR\btraining\x12(\n" +
+	"\x10wait_deadline_ms\x18\x17 \x01(\x03R\x0ewaitDeadlineMs\"l\n" +
 	"\vPlayerScore\x12\x12\n" +
 	"\x04seat\x18\x01 \x01(\x05R\x04seat\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\x12\x1a\n" +
@@ -3124,7 +3169,7 @@ const file_api_proto_room_proto_rawDesc = "" +
 	"\x10QIA_LUAN_DEFAULT\x10\x01\x12\x10\n" +
 	"\fQIA_LUAN_5_6\x10\x02\x12\x10\n" +
 	"\fQIA_LUAN_8_8\x10\x03\x12\x11\n" +
-	"\rQIA_LUAN_8_10\x10\x04*\xb6\x02\n" +
+	"\rQIA_LUAN_8_10\x10\x04*\x83\x03\n" +
 	"\vSpecialPlay\x12\x1c\n" +
 	"\x18SPECIAL_PLAY_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bSPECIAL_THREE_LONG_FOUR_KAN\x10\x03\x12\x0f\n" +
@@ -3138,7 +3183,10 @@ const file_api_proto_room_proto_rawDesc = "" +
 	"\x12\x1b\n" +
 	"\x17SPECIAL_HALL_BOTTOM_GUI\x10\v\x12\x13\n" +
 	"\x0fSPECIAL_QR_CODE\x10\f\x12\x18\n" +
-	"\x14SPECIAL_BLOOD_BATTLE\x10\rB*Z(github.com/muque777777/daer_code/api;apib\x06proto3"
+	"\x14SPECIAL_BLOOD_BATTLE\x10\r\x12\x17\n" +
+	"\x13SPECIAL_WATER_DRIFT\x10\x0e\x12\x16\n" +
+	"\x12SPECIAL_SEA_BOTTOM\x10\x0f\x12\x1a\n" +
+	"\x16SPECIAL_SEA_BOTTOM_PAO\x10\x10B*Z(github.com/muque777777/daer_code/api;apib\x06proto3"
 
 var (
 	file_api_proto_room_proto_rawDescOnce sync.Once

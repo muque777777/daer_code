@@ -26,7 +26,30 @@ const (
 	QiaLuan810 QiaLuanMode = 4
 )
 
-// SpecialPlay 是手册第 3～13 项特殊玩法；自摸翻倍和放炮包赔沿用独立开关。
+// CircleCards 是圈牌循环顺序：贰→柒→拾→二→七→十，全部为红牌。
+var CircleCards = [...]Card{
+	{Suit: SuitUpper, Rank: 2},
+	{Suit: SuitUpper, Rank: 7},
+	{Suit: SuitUpper, Rank: 10},
+	{Suit: SuitLower, Rank: 2},
+	{Suit: SuitLower, Rank: 7},
+	{Suit: SuitLower, Rank: 10},
+}
+
+// CircleCardAt 返回第 index 圈的圈牌；index 越界时按循环取模，首圈固定贰。
+func CircleCardAt(index int) Card {
+	n := len(CircleCards)
+	if n == 0 {
+		return Card{}
+	}
+	index %= n
+	if index < 0 {
+		index += n
+	}
+	return CircleCards[index]
+}
+
+// SpecialPlay 是手册第 3～16 项特殊玩法；自摸翻倍和放炮包赔沿用独立开关。
 type SpecialPlay int
 
 const (
@@ -41,6 +64,9 @@ const (
 	SpecialHallBottomGui    SpecialPlay = 11
 	SpecialQRCode           SpecialPlay = 12
 	SpecialBloodBattle      SpecialPlay = 13
+	SpecialWaterDrift       SpecialPlay = 14
+	SpecialSeaBottom        SpecialPlay = 15
+	SpecialSeaBottomPao     SpecialPlay = 16
 )
 
 // RuleConfig 是创建房间时由客户端选择的行牌与计分规则。
@@ -53,15 +79,15 @@ type RuleConfig struct {
 	QiaLuan        QiaLuanMode
 	SelfDrawDouble bool
 	DiscardPayAll  bool
-	// SpecialPlays 存放 SpecialThreeLongFourKan～SpecialBloodBattle。
+	// SpecialPlays 存放 SpecialThreeLongFourKan～SpecialSeaBottomPao。
 	SpecialPlays []SpecialPlay
 }
 
-// 允许的底分档与封顶档；280 为手册记载的兴文本地上封顶。
+// 允许的底分档与封顶档；280 为手册记载的兴文本地上封顶，512 为高封顶档。
 var (
 	addBaseScores   = map[int]bool{3: true, 4: true, 5: true, 6: true, 7: true}
 	plainBaseScores = map[int]bool{2: true, 3: true, 4: true}
-	validCaps       = map[int]bool{48: true, 96: true, 128: true, 256: true, 280: true}
+	validCaps       = map[int]bool{48: true, 96: true, 128: true, 256: true, 280: true, 512: true}
 )
 
 // DefaultRuleConfig 返回加底 4 底、封顶 96 颗、默认恰乱、自摸翻倍的配置。
@@ -76,11 +102,11 @@ func DefaultRuleConfig() RuleConfig {
 	}
 }
 
-// FullRuleConfig 返回打开全部 13 项特殊玩法的配置，便于客户端全玩法开局。
+// FullRuleConfig 返回打开全部 16 项特殊玩法的配置，便于客户端全玩法开局。
 func FullRuleConfig() RuleConfig {
 	cfg := DefaultRuleConfig()
 	cfg.DiscardPayAll = true
-	for play := SpecialThreeLongFourKan; play <= SpecialBloodBattle; play++ {
+	for play := SpecialThreeLongFourKan; play <= SpecialSeaBottomPao; play++ {
 		cfg.SpecialPlays = append(cfg.SpecialPlays, play)
 	}
 	return cfg
@@ -118,7 +144,7 @@ func (c *RuleConfig) Validate() error {
 		c.Cap = 96
 	}
 	if !validCaps[c.Cap] {
-		return fmt.Errorf("封顶必须为 48/96/128/256/280，当前为 %d", c.Cap)
+		return fmt.Errorf("封顶必须为 48/96/128/256/280/512，当前为 %d", c.Cap)
 	}
 	if c.QiaLuan == 0 {
 		c.QiaLuan = QiaLuanDefault
@@ -129,7 +155,7 @@ func (c *RuleConfig) Validate() error {
 
 	seen := make(map[SpecialPlay]bool, len(c.SpecialPlays))
 	for _, play := range c.SpecialPlays {
-		if play < SpecialThreeLongFourKan || play > SpecialBloodBattle {
+		if play < SpecialThreeLongFourKan || play > SpecialSeaBottomPao {
 			return fmt.Errorf("未知特殊玩法 %d", play)
 		}
 		if seen[play] {

@@ -67,8 +67,8 @@ func TestAnalyzeSameRankChi(t *testing.T) {
 	if !ok {
 		t.Fatal("同点吃加六个坎应能成型")
 	}
-	if analysis.HuShu != 30 {
-		t.Fatalf("胡数 = %d，期望同点吃 0 胡加六坎 30 胡（二、七为红坎各 9 胡）", analysis.HuShu)
+	if analysis.HuShu != 42 {
+		t.Fatalf("胡数 = %d，期望同点吃 0 胡加六坎 42 胡（二、七为红坎各 9 胡，其余各 6 胡）", analysis.HuShu)
 	}
 	if len(analysis.Groups) != WinSlots {
 		t.Fatalf("分组数 = %d，期望 %d", len(analysis.Groups), WinSlots)
@@ -92,8 +92,8 @@ func TestAnalyzeKeepsTriplesAsKan(t *testing.T) {
 	if !ok {
 		t.Fatal("七个坎应能成型")
 	}
-	if analysis.HuShu != 27 {
-		t.Fatalf("胡数 = %d，期望 27", analysis.HuShu)
+	if analysis.HuShu != 45 {
+		t.Fatalf("胡数 = %d，期望 45", analysis.HuShu)
 	}
 	for i, group := range analysis.Groups {
 		if group.Kind != MeldKan || len(group.Cards) != 3 {
@@ -146,9 +146,9 @@ func TestAnalyzeChiWithComparisonCard(t *testing.T) {
 	if !ok {
 		t.Fatal("带第四张比牌的吃组合应能参与胡牌分析")
 	}
-	// 小一二三 3 胡；五个小写黑坎各 3 胡，大写四坎 6 胡。
-	if analysis.HuShu != 24 {
-		t.Fatalf("胡数 = %d，期望 24，比牌不应额外计胡", analysis.HuShu)
+	// 小一二三 3 胡；五个小写黑坎各 6 胡共 30，大写四坎 9 胡。
+	if analysis.HuShu != 42 {
+		t.Fatalf("胡数 = %d，期望 42，比牌不应额外计胡", analysis.HuShu)
 	}
 	if len(analysis.Groups) != WinSlots || len(analysis.Groups[0].Cards) != 4 {
 		t.Fatalf("分组应保留四张吃组合且总数为 7：%+v", analysis.Groups)
@@ -169,9 +169,9 @@ func TestAnalyzePairAsTrumpAfterQuad(t *testing.T) {
 	if !ok {
 		t.Fatal("招之后手牌 17 张、有且仅有一对应能作为将牌成型")
 	}
-	// 小一二三 3 胡 + 四个黑坎 12 胡 + 大壹招 9 胡。
-	if analysis.HuShu != 24 {
-		t.Fatalf("胡数 = %d，期望 24", analysis.HuShu)
+	// 小一二三 3 胡 + 四个黑坎 24 胡 + 大壹招 12 胡。
+	if analysis.HuShu != 39 {
+		t.Fatalf("胡数 = %d，期望 39", analysis.HuShu)
 	}
 	if len(analysis.Groups) != WinSlots {
 		t.Fatalf("分组数 = %d，期望 %d", len(analysis.Groups), WinSlots)
@@ -258,9 +258,9 @@ func TestAnalyzeSelectsMaxHuAndReturnsGroups(t *testing.T) {
 	if !ok {
 		t.Fatal("两个一二三列加五个坎应能成型")
 	}
-	// 五个小写黑坎共 15 胡，最大列路径 9 胡。
-	if analysis.HuShu != 24 {
-		t.Fatalf("最大胡数 = %d，期望 24", analysis.HuShu)
+	// 五个小写黑坎共 30 胡，最大列路径 9 胡。
+	if analysis.HuShu != 39 {
+		t.Fatalf("最大胡数 = %d，期望 39", analysis.HuShu)
 	}
 	if len(analysis.Groups) != WinSlots {
 		t.Fatalf("分组数 = %d，期望 %d", len(analysis.Groups), WinSlots)
@@ -284,5 +284,39 @@ func TestAnalyzeSelectsMaxHuAndReturnsGroups(t *testing.T) {
 	ok, wrappedHu := AnalyzeHand(hand, nil)
 	if !ok || wrappedHu != analysis.HuShu {
 		t.Fatalf("AnalyzeHand 包装结果 = (%v, %d)，期望 (true, %d)", ok, wrappedHu, analysis.HuShu)
+	}
+}
+
+// TestAnalyzeHandQuadDoubleWait 覆盖「手牌33322」双听口：
+// 胡3时四张3先声明为垅，只留22作将；胡2时拆成333与222两坎。
+func TestAnalyzeHandQuadDoubleWait(t *testing.T) {
+	melds := make([]Meld, 0, 5)
+	for _, rank := range []Rank{1, 4, 5, 6, 7} {
+		melds = append(melds, Meld{Kind: MeldKan, Cards: analysisRepeat(analysisCard(SuitLower, rank), 3)})
+	}
+	// 胡 3：3333 已声明为垅，手牌只剩 22 作将。
+	withLong := append(append([]Meld(nil), melds...), Meld{
+		Kind: MeldLong, Cards: analysisRepeat(analysisCard(SuitLower, 3), 4),
+	})
+	pairHand := []Card{analysisCard(SuitLower, 2), analysisCard(SuitLower, 2)}
+	analysis, ok := Analyze(pairHand, withLong)
+	if !ok {
+		t.Fatal("胡3：3333成垅后22应能作为将牌成型")
+	}
+	if analysis.HuShu != 45 {
+		t.Fatalf("胡3胡数 = %d，期望 45", analysis.HuShu)
+	}
+
+	// 胡 2：333 + 222 两坎，无将牌要求。
+	winOnTwo := []Card{
+		analysisCard(SuitLower, 3), analysisCard(SuitLower, 3), analysisCard(SuitLower, 3),
+		analysisCard(SuitLower, 2), analysisCard(SuitLower, 2), analysisCard(SuitLower, 2),
+	}
+	analysis, ok = Analyze(winOnTwo, melds)
+	if !ok {
+		t.Fatal("胡2：333与222应作为两坎成型")
+	}
+	if analysis.HuShu != 48 {
+		t.Fatalf("胡2胡数 = %d，期望 48", analysis.HuShu)
 	}
 }

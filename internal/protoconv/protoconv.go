@@ -8,6 +8,7 @@ import (
 )
 
 // CardFromProto 把协议牌转换为引擎牌；空指针返回零值牌。
+// 客户端不能指定二维码标记，一律忽略服务端专属的 qr 字段。
 func CardFromProto(c *daerapi.Card) game.Card {
 	if c == nil {
 		return game.Card{}
@@ -17,7 +18,7 @@ func CardFromProto(c *daerapi.Card) game.Card {
 
 // CardToProto 把引擎牌转换为协议牌。
 func CardToProto(c game.Card) *daerapi.Card {
-	return &daerapi.Card{Suit: daerapi.Suit(c.Suit), Rank: int32(c.Rank)}
+	return &daerapi.Card{Suit: daerapi.Suit(c.Suit), Rank: int32(c.Rank), Qr: c.QR}
 }
 
 // CardsToProto 批量转换牌。

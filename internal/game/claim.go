@@ -221,6 +221,12 @@ func (e *Engine) ClaimChiWithCompare(seat int, cards [2]Card, compare []Card) er
 // 翻牌人过牌即放弃自摸/自吃/自碰，翻牌随后由系统自动打入牌河，不需要手动出牌。
 func (e *Engine) Pass(seat int) error {
 	if e.turn.phase == PhaseDeclaring {
+		if e.declare.stage == DeclareStageSpecial {
+			return e.DeclineSpecial(seat)
+		}
+		return e.DeclineBao(seat)
+	}
+	if e.turn.phase == PhaseDealerBao {
 		return e.DeclineBao(seat)
 	}
 	if e.turn.phase == PhaseClaiming && e.turn.lastCardIsDraw && seat == e.claim.lastDiscardSeat {
@@ -273,13 +279,13 @@ func (p *PlayerState) markPassedChi(cards []Card) {
 		if p.PassedChi == nil {
 			p.PassedChi = make(map[Card]bool, len(cards))
 		}
-		p.PassedChi[card] = true
+		p.PassedChi[card.Face()] = true
 	}
 }
 
 // passedChi 判断该牌面是否已被主动过张。
 func (p *PlayerState) passedChi(card Card) bool {
-	return p.PassedChi[card]
+	return p.PassedChi[card.Face()]
 }
 
 func (e *Engine) submitClaim(seat int, claim Claim) error {
@@ -321,6 +327,8 @@ func (e *Engine) submitClaim(seat int, claim Claim) error {
 			} else {
 				chosen, ok := matchCompareOption(candidates, claim.Compare)
 				if !ok {
+					// 比牌无法完成时不能吃，该牌面视为已过张。
+					e.players[seat].markPassedChi(e.claim.lastDiscard)
 					return ErrCannotClaim
 				}
 				claim.Compare = append([]Card(nil), chosen[:]...)
@@ -331,6 +339,8 @@ func (e *Engine) submitClaim(seat int, claim Claim) error {
 			}
 			chosen, ok := matchCompareOption(candidates, claim.Compare)
 			if !ok {
+				// 比牌无法完成时不能吃，该牌面视为已过张。
+				e.players[seat].markPassedChi(e.claim.lastDiscard)
 				return ErrCannotClaim
 			}
 			claim.Compare = append([]Card(nil), chosen[:]...)
@@ -402,8 +412,11 @@ func (e *Engine) Abandon(seat int) bool {
 	}
 	switch e.turn.phase {
 	case PhaseDeclaring:
-		// 掉线玩家未示众的起手垅由系统自动亮出，避免其他玩家等到超时。
-		e.revealRemainingLongs(e.players[seat])
+		if e.declare.stage == DeclareStageSpecial {
+			return e.DeclineSpecial(seat) == nil
+		}
+		return e.DeclineBao(seat) == nil
+	case PhaseDealerBao:
 		return e.DeclineBao(seat) == nil
 	case PhasePlaying:
 		if !e.turn.awaiting || e.turn.current != seat {
@@ -447,7 +460,11 @@ func (e *Engine) TrusteeAct(seat int) bool {
 	}
 	switch e.turn.phase {
 	case PhaseDeclaring:
-		e.revealRemainingLongs(e.players[seat])
+		if e.declare.stage == DeclareStageSpecial {
+			return e.DeclineSpecial(seat) == nil
+		}
+		return e.DeclineBao(seat) == nil
+	case PhaseDealerBao:
 		return e.DeclineBao(seat) == nil
 	case PhasePlaying:
 		if !e.turn.awaiting || e.turn.current != seat {
@@ -515,7 +532,8 @@ func (e *Engine) resolveClaims() {
 		if isDraw && winner == source {
 			bao := p.baoNextBao()
 			special := SpecialWinNormal
-			if e.cfg.Enabled(SpecialAirFly) {
+			// 庄家爆牌后的第 21 张自摸按天胡 + 爆胡结算，不叠加空中飞/顶爆。
+			if e.cfg.Enabled(SpecialAirFly) && !e.turn.dealerOpeningDraw {
 				special = SpecialWinAirFly
 				bao = "顶爆"
 			}
@@ -528,6 +546,8 @@ func (e *Engine) resolveClaims() {
 	if winner, ok := e.pickClaim(ClaimZhao); ok {
 		if isDraw {
 			e.takeDrawnCard(source, d)
+			// 翻牌被招走后不再存在“第 21 张”，天胡窗口立即关闭。
+			e.turn.dealerOpeningDraw = false
 		} else {
 			e.removeLastDiscard(source)
 		}
@@ -537,6 +557,7 @@ func (e *Engine) resolveClaims() {
 	if winner, ok := e.pickClaim(ClaimPeng); ok {
 		if isDraw {
 			e.takeDrawnCard(source, d)
+			e.turn.dealerOpeningDraw = false
 		} else {
 			e.removeLastDiscard(source)
 		}
@@ -546,6 +567,7 @@ func (e *Engine) resolveClaims() {
 	if winner, ok := e.pickClaim(ClaimChi); ok {
 		if isDraw {
 			e.takeDrawnCard(source, d)
+			e.turn.dealerOpeningDraw = false
 		} else {
 			e.removeLastDiscard(source)
 		}
@@ -559,7 +581,7 @@ func (e *Engine) resolveClaims() {
 	}
 }
 
-// pickClaim 同类冲突取距来源最近的一家，即上家优先。
+// pickClaim 同类冲突取距来源最近的一家，即出牌者下家优先（逆时针顺序）。
 func (e *Engine) pickClaim(t ClaimType) (int, bool) {
 	best, bestDist := -1, len(e.players)+1
 	for seat, claim := range e.claim.claims {
@@ -576,9 +598,11 @@ func (e *Engine) pickClaim(t ClaimType) (int, bool) {
 
 func (e *Engine) applyPeng(seat, source int, d Card) {
 	p := e.players[seat]
+	hasQR := d.QR || hasQRFace(allCards(p), d)
 	removeNAny(p, d, 2)
-	p.Melds = append(p.Melds, Meld{Kind: MeldPeng, Cards: repeatCards(d, 3), FromSeat: source})
-	e.recordAction("peng", seat, repeatCards(d, 3), source, "")
+	cards := buildMeldCards(d, 3, hasQR)
+	p.Melds = append(p.Melds, Meld{Kind: MeldPeng, Cards: cards, FromSeat: source})
+	e.recordAction("peng", seat, append([]Card(nil), cards...), source, "")
 	// 碰同样占用一次进牌，避免闲家起手有垅时因必须先碰而无法示众。
 	p.HasEntered = true
 	// 碰没有摸牌，清空上一轮残留的摸牌标记，避免误判空中飞/地爆或直接自摸。
@@ -586,6 +610,8 @@ func (e *Engine) applyPeng(seat, source int, d Card) {
 	p.baoNext = false
 	e.turn.justDrew = false
 	e.clearClaimState()
+	e.turn.inPlayFirstWall = false
+	e.turn.inPlayLastWall = false
 	e.turn.current = seat
 	e.turn.awaiting = true
 	e.turn.opening = false
@@ -594,9 +620,11 @@ func (e *Engine) applyPeng(seat, source int, d Card) {
 
 func (e *Engine) applyZhao(seat, source int, d Card) {
 	p := e.players[seat]
+	hasQR := d.QR || hasQRFace(allCards(p), d)
 	removeNAny(p, d, 3)
-	p.Melds = append(p.Melds, Meld{Kind: MeldZhao, Cards: repeatCards(d, 4), FromSeat: source})
-	e.recordAction("zhao", seat, repeatCards(d, 4), source, "")
+	cards := buildMeldCards(d, 4, hasQR)
+	p.Melds = append(p.Melds, Meld{Kind: MeldZhao, Cards: cards, FromSeat: source})
+	e.recordAction("zhao", seat, append([]Card(nil), cards...), source, "")
 	p.ZhaoCount++
 	p.QuadActionCount++
 	p.HasEntered = true
@@ -605,6 +633,8 @@ func (e *Engine) applyZhao(seat, source int, d Card) {
 	// 招与自行声明一样必须先补牌；爆牌玩家招牌后免出，第二次及以后（八块）同样免出。
 	p.skipDiscard = p.Bao || p.QuadActionCount > 1
 	e.clearClaimState()
+	e.turn.inPlayFirstWall = false
+	e.turn.inPlayLastWall = false
 	e.turn.current = seat
 	e.turn.awaiting = false
 	e.turn.opening = false
@@ -619,18 +649,34 @@ func (e *Engine) applyZhao(seat, source int, d Card) {
 func (e *Engine) applyChi(seat, source int, d Card) {
 	p := e.players[seat]
 	claim := e.claim.claims[seat]
-	c1, c2 := claim.Cards[0], claim.Cards[1]
+	c1, c2 := claim.Cards[0].Face(), claim.Cards[1].Face()
+	hasQR := d.QR || hasQRFace(p.Hand, c1) || hasQRFace(p.Hand, c2)
 	removeOne(p, c1)
 	removeOne(p, c2)
-	meld := Meld{Kind: MeldChi, Cards: []Card{c1, c2, d}, FromSeat: source}
+	cards := []Card{c1, c2, d.Face()}
+	if hasQR {
+		cards[0].QR = true
+	}
+	meld := Meld{Kind: MeldChi, Cards: cards, FromSeat: source}
 	p.Melds = append(p.Melds, meld)
 	e.recordAction("chi", seat, append([]Card(nil), meld.Cards...), source, "")
 	// 比牌：同大小写吃后，手牌中与舍牌同面的牌若能与另两张手牌组成一列，
 	// 则整列移入明牌；同点吃免比。
 	if len(claim.Compare) == 3 {
-		compare := append([]Card(nil), claim.Compare...)
-		for _, card := range compare {
+		compare := make([]Card, 0, 3)
+		compareQR := false
+		for _, card := range claim.Compare {
+			face := card.Face()
+			if !compareQR && hasQRFace(p.Hand, face) {
+				compareQR = true
+			}
+			compare = append(compare, face)
+		}
+		for _, card := range claim.Compare {
 			removeOne(p, card)
+		}
+		if compareQR {
+			compare[0].QR = true
 		}
 		p.Melds = append(p.Melds, Meld{Kind: MeldChi, Cards: compare, FromSeat: -1})
 		e.recordAction("chi", seat, compare, -1, "比牌")
@@ -641,6 +687,8 @@ func (e *Engine) applyChi(seat, source int, d Card) {
 	p.baoNext = false
 	e.turn.justDrew = false
 	e.clearClaimState()
+	e.turn.inPlayFirstWall = false
+	e.turn.inPlayLastWall = false
 	e.turn.current = seat
 	e.turn.awaiting = true
 	e.turn.opening = false

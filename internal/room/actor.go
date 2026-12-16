@@ -156,11 +156,18 @@ func (o *Options) applyDefaults() {
 type member struct {
 	userID    string
 	sessionID string
+	// connID 是当前连接的连接级标识：同一账号重连后 sessionID 不变、connID 变化，
+	// 断线回调据此忽略已被新连接顶替的旧连接。
+	connID    string
 	nickname  string
 	avatarURL string
 	seat      int
 	ready     bool
 	conn      Conn
+	// left 表示匹配房玩家已主动退出但座位保留：本场由服务端普通托管代打，
+	// 本场结束前重新匹配可回到原座位；本场结算后座位释放。
+	left   bool
+	leftAt time.Time
 	// 位置相近校验：located 表示上报了合法坐标；confirmed 表示已接受当前冲突集合。
 	lat        float64
 	lng        float64
@@ -224,6 +231,9 @@ type Room struct {
 	engine   *game.Engine
 	round    int
 	nextDeal int
+	// circleIndex 是本场当前圈序下标（0=大贰）；circleStartDeal 是本圈起始庄座位。
+	circleIndex     int
+	circleStartDeal int
 
 	totalDeltas  []int
 	roundSettled bool
@@ -242,6 +252,8 @@ type Room struct {
 	lastMatchSync time.Time
 	// botFillDeadline 是匹配房等待补位机器人的到期时间；零值表示不计时。
 	botFillDeadline time.Time
+	// waitDeadline 是匹配场结算后等待继续/换桌/退出的截止时间；零值表示不回收。
+	waitDeadline time.Time
 
 	// 场（一场 = 房间内打满设定局数的一段牌局）的状态。
 	sessionID        string
@@ -350,6 +362,7 @@ func newRoom(id string, epoch uint16, owner Conn, req *daerapi.CreateRoomRequest
 	ownerMember := &member{
 		userID:    owner.UserID(),
 		sessionID: owner.SessionID(),
+		connID:    connID(owner),
 		nickname:  connNickname(owner),
 		avatarURL: connAvatar(owner),
 		clientIP:  connClientIP(owner),
@@ -457,6 +470,16 @@ func (r *Room) doOnce(clientMsgID string, fn func()) error {
 				if !now.Before(expiry) {
 					delete(r.dedup, id)
 				}
+			}
+			// 窗口内全是未过期条目时淘汰最早到期的一条，保证表大小有界。
+			for len(r.dedup) >= dedupMaxEntries {
+				oldestID, oldest := "", time.Time{}
+				for id, expiry := range r.dedup {
+					if oldestID == "" || expiry.Before(oldest) {
+						oldestID, oldest = id, expiry
+					}
+				}
+				delete(r.dedup, oldestID)
 			}
 		}
 		r.dedup[key] = now.Add(dedupTTL)
@@ -572,6 +595,7 @@ func (r *Room) joinLocked(conn Conn, lat, lng float64) error {
 		// 同一玩家重连：替换连接并补发全量快照。
 		m.conn = conn
 		m.sessionID = conn.SessionID()
+		m.connID = connID(conn)
 		m.nickname = connNickname(conn)
 		m.avatarURL = connAvatar(conn)
 		if ip := connClientIP(conn); ip != "" {
@@ -579,6 +603,12 @@ func (r *Room) joinLocked(conn Conn, lat, lng float64) error {
 		}
 		m.offlineSince = time.Time{}
 		m.trusteeAuto = false
+		// 匹配场退出后重新匹配：回到原座位并取消托管。
+		if m.left {
+			m.left = false
+			m.leftAt = time.Time{}
+			r.clearReserveLocked(userID)
+		}
 		r.lastActionAt = r.opts.Now()
 		if r.applyLocationLocked(m, lat, lng) {
 			r.refreshLocationLocked(true)
@@ -607,7 +637,7 @@ func (r *Room) joinLocked(conn Conn, lat, lng float64) error {
 	if seat < 0 {
 		return ErrRoomFull
 	}
-	m := &member{userID: userID, sessionID: conn.SessionID(), nickname: connNickname(conn), avatarURL: connAvatar(conn), clientIP: connClientIP(conn), seat: seat, conn: conn, confirmed: true}
+	m := &member{userID: userID, sessionID: conn.SessionID(), connID: connID(conn), nickname: connNickname(conn), avatarURL: connAvatar(conn), clientIP: connClientIP(conn), seat: seat, conn: conn, confirmed: true}
 	r.members[userID] = m
 	r.log.Info("player joined",
 		"user_id", userID, "seat", seat, "session_id", conn.SessionID())
@@ -804,6 +834,7 @@ func (r *Room) startGame() error {
 	r.status = StatusPlaying
 	r.dissolveVote = nil
 	r.botFillDeadline = time.Time{}
+	r.waitDeadline = time.Time{}
 	for _, m := range r.members {
 		m.ready = false
 		m.botActAt = time.Time{}
@@ -823,7 +854,13 @@ func (r *Room) startGame() error {
 		}
 	}
 	r.nextDeal = dealer
+	if r.round == 1 {
+		// 新一场首圈固定大贰，起始庄为本场第一位庄家。
+		r.circleIndex = 0
+		r.circleStartDeal = dealer
+	}
 	engine := game.NewEngine(ids, r.rules, dealer, now.UnixNano())
+	engine.SetCircleCard(game.CircleCardAt(r.circleIndex))
 	engine.SetDeclareTimeout(r.opts.DeclareTimeout)
 	engine.SetClaimTimeout(r.opts.ClaimTimeout)
 	engine.SetTurnTimeout(r.opts.TurnTimeout)
@@ -862,7 +899,26 @@ func (r *Room) leaveLocked(userID string) error {
 		return ErrNotInRoom
 	}
 	if r.inSession() {
-		return ErrCannotLeaveDuringRound
+		// 匹配场允许行牌中退出：座位保留并转普通托管继续本场，
+		// 本场结束前重新匹配可回到原座位；好友房仍禁止。
+		if !r.isMatch {
+			return ErrCannotLeaveDuringRound
+		}
+		now := r.opts.Now()
+		m.left = true
+		m.leftAt = now
+		m.trusteeMode = ""
+		m.trusteeAuto = true
+		m.ready = false
+		m.conn = nil
+		m.offlineSince = now
+		r.setReserveLocked(m)
+		r.lastActionAt = now
+		r.log.Info("player left match room, seat kept as trustee",
+			"user_id", userID, "seat", m.seat)
+		r.broadcastRoomState()
+		r.syncMatchLocked()
+		return nil
 	}
 	if userID == r.ownerID {
 		r.dissolveLocked("dissolved")
@@ -1047,6 +1103,9 @@ func (r *Room) dissolveLocked(reason string) {
 		r.opts.Bots.Release(r.id, botIDs)
 	}
 	for _, m := range r.members {
+		if !m.isBot {
+			r.clearReserveLocked(m.userID)
+		}
 		m.conn = nil
 	}
 	r.members = make(map[string]*member)
@@ -1059,14 +1118,22 @@ func (r *Room) dissolveLocked(reason string) {
 }
 
 // disconnect 在连接断开时保留成员关系：未开局宽限期后移出房间，行牌中转托管。
-func (r *Room) disconnect(userID, sessionID string) {
+// connID 用于区分同一登录会话的多条连接：只有当前连接断开才影响成员状态。
+func (r *Room) disconnect(userID, sessionID, connID string) {
+	if connID == "" {
+		connID = sessionID
+	}
 	_ = r.do(func() {
 		m := r.members[userID]
 		if m == nil {
 			return
 		}
-		if sessionID != "" && m.sessionID != sessionID {
-			// 已被新会话顶替，旧连接断开不影响。
+		current := m.connID
+		if current == "" {
+			current = m.sessionID
+		}
+		if connID != "" && current != "" && current != connID {
+			// 已被新连接顶替，旧连接断开不影响。
 			return
 		}
 		now := r.opts.Now()
@@ -1172,6 +1239,10 @@ func (r *Room) removeMemberLocked(userID string) {
 	}
 	delete(r.members, userID)
 	delete(r.acks, m.seat)
+	// 清理该玩家在本匹配房的座位预留；其他房间的预留不受影响。
+	if !m.isBot {
+		r.clearReserveLocked(userID)
+	}
 	pairs := r.locationPairs[:0]
 	for _, pair := range r.locationPairs {
 		if pair.a != userID && pair.b != userID {
@@ -1387,6 +1458,8 @@ func (r *Room) tick() {
 		switch r.engine.Phase() {
 		case game.PhaseDeclaring:
 			changed = r.engine.ExpireDeclare(now)
+		case game.PhaseDealerBao:
+			changed = r.engine.ExpireDealerBao(now)
 		case game.PhaseClaiming:
 			changed = r.engine.ExpireClaims(now)
 		case game.PhasePlaying:
@@ -1405,6 +1478,10 @@ func (r *Room) tick() {
 		return
 	}
 	r.checkInactivity()
+	if r.status == StatusDissolved {
+		return
+	}
+	r.checkMatchWaitDeadline(now)
 	if r.status == StatusDissolved {
 		return
 	}
@@ -1441,6 +1518,10 @@ func (r *Room) handleMemberOffline(now time.Time) {
 	for _, m := range r.membersBySeat() {
 		// 机器人没有连接但始终在线，不参与掉线与托管判定。
 		if m.isBot {
+			continue
+		}
+		// 已主动退出匹配场的成员由普通托管代打，不再按掉线宽限处理。
+		if m.left {
 			continue
 		}
 		if m.conn != nil {
@@ -1568,6 +1649,21 @@ func (r *Room) checkInactivity() {
 	}
 }
 
+// checkMatchWaitDeadline 在匹配场结算后的等待期到点或真人全部离开时回收房间。
+func (r *Room) checkMatchWaitDeadline(now time.Time) {
+	if !r.isMatch || r.status != StatusWaiting {
+		return
+	}
+	if !r.waitDeadline.IsZero() && !now.Before(r.waitDeadline) {
+		r.log.Info("match room wait deadline reached, dissolving")
+		r.dissolveLocked("timeout")
+		return
+	}
+	if r.realMemberCountLocked() == 0 {
+		r.dissolveLocked("timeout")
+	}
+}
+
 // checkOffline 在全员掉线超过保留时长后解散房间。
 // 等待、局间与行牌阶段都保留 OfflineTimeout，供玩家重连恢复。
 func (r *Room) checkOffline(now time.Time) {
@@ -1679,9 +1775,17 @@ func (r *Room) afterGameAction() {
 	}
 }
 
+// advanceCircle 在庄家移动且回到本圈起始庄时切到下一张圈牌；连庄不换圈。
+func (r *Room) advanceCircle(prevDealer, nextDealer int) {
+	if nextDealer != prevDealer && nextDealer == r.circleStartDeal {
+		r.circleIndex = (r.circleIndex + 1) % len(game.CircleCards)
+	}
+}
+
 func (r *Room) finishRound() {
 	res := r.engine.Result()
 	if res != nil {
+		r.advanceCircle(r.engine.DealerSeat(), res.NextDealerSeat)
 		r.nextDeal = res.NextDealerSeat
 	}
 	r.dissolveVote = nil
@@ -1698,6 +1802,8 @@ func (r *Room) finishRound() {
 		if r.isMatch {
 			// 匹配房一场结束后机器人退出，真人留在房内等待下一场。
 			r.removeBotsLocked()
+			// 已主动退出的成员本场结束即释放座位与预留，不再保留。
+			r.removeLeftMembersLocked()
 		}
 		r.resetSession()
 		// 训练房机器人跨场次常驻，场结算后立即重新准备。
@@ -1724,10 +1830,21 @@ func (r *Room) finishRound() {
 	r.persist()
 }
 
+// removeLeftMembersLocked 在匹配场结算后清理已主动退出的成员并释放座位预留。
+func (r *Room) removeLeftMembersLocked() {
+	for _, m := range r.membersBySeat() {
+		if m.left {
+			r.removeMemberLocked(m.userID)
+		}
+	}
+}
+
 // resetSession 清空本场局数与累计分，回到等待阶段，可再开一场。
 func (r *Room) resetSession() {
 	r.round = 0
 	r.nextDeal = 0
+	r.circleIndex = 0
+	r.circleStartDeal = 0
 	r.finalRound = false
 	r.roundSettled = false
 	r.lastResult = 0
@@ -1749,6 +1866,12 @@ func (r *Room) resetSession() {
 	r.status = StatusWaiting
 	now := r.opts.Now()
 	r.lastActionAt = now
+	// 匹配场结算后保留房间等待玩家选择继续/换桌/退出，最长 5 分钟。
+	if r.isMatch {
+		r.waitDeadline = now.Add(matchWaitTimeout)
+	} else {
+		r.waitDeadline = time.Time{}
+	}
 	r.resetOfflineTimersLocked(now)
 }
 

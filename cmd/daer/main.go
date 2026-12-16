@@ -75,10 +75,24 @@ func run(ctx context.Context, log *slog.Logger, mode string) error {
 	}
 }
 
+// clusterSecret 返回跨节点消息签名密钥：优先专用密钥，回退 JWT 密钥；
+// 两者都未配置时返回 nil，由节点跳过校验（仅适合本地开发）。
+func clusterSecret() []byte {
+	for _, key := range []string{"DAER_CLUSTER_SECRET", "META_JWT_SECRET"} {
+		if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+			return []byte(value)
+		}
+	}
+	return nil
+}
+
 func runMeta(ctx context.Context, log *slog.Logger) error {
 	cfg, err := meta.LoadConfig()
 	if err != nil {
 		return err
+	}
+	if cfg.Production && cfg.DeviceLogin {
+		log.Warn("device login is enabled in production", "env", "DAER_DEVICE_LOGIN")
 	}
 
 	db, err := openDatabase(ctx, cfg.DatabaseURL)
@@ -110,6 +124,7 @@ func runMeta(ctx context.Context, log *slog.Logger) error {
 		Registry:  backend,
 		Transport: backend,
 		Log:       log,
+		Secret:    clusterSecret(),
 	})
 	if err := node.Start(ctx); err != nil {
 		return fmt.Errorf("start cluster node: %w", err)
@@ -128,6 +143,9 @@ func runAll(ctx context.Context, log *slog.Logger) error {
 	cfg, err := meta.LoadConfig()
 	if err != nil {
 		return err
+	}
+	if cfg.Production && cfg.DeviceLogin {
+		log.Warn("device login is enabled in production", "env", "DAER_DEVICE_LOGIN")
 	}
 
 	db, err := openDatabase(ctx, cfg.DatabaseURL)
@@ -247,6 +265,7 @@ func runGateway(ctx context.Context, log *slog.Logger, tickets *cache.TicketStor
 		Registry:  backend,
 		Transport: backend,
 		Log:       log,
+		Secret:    clusterSecret(),
 	})
 	// 匹配池独立连接，房间节点发布摘要、网关查询候选并加分布式锁。
 	matchPool := matchpool.New(redisCfg.Address, redisCfg.Password, redisCfg.DB)
@@ -419,6 +438,7 @@ func runRoom(ctx context.Context, log *slog.Logger) error {
 		Registry:  backend,
 		Transport: backend,
 		Log:       log,
+		Secret:    clusterSecret(),
 	})
 	matchPool := matchpool.New(redisCfg.Address, redisCfg.Password, redisCfg.DB)
 	matchPool.SetNodeID(node.ID())

@@ -14,10 +14,42 @@ const (
 	PhasePlaying Phase = iota + 1
 	PhaseClaiming
 	PhaseFinished
-	// PhaseDeclaring 是发牌后的开局声明阶段：三家同时决定是否爆牌，
-	// 并在庄家打出第一张牌前把起手垅全部示众。
+	// PhaseDeclaring 是发牌后的开局声明阶段：先自动示众起手垅，再依次处理摆牌、
+	// 双垅补牌与爆牌，全部结束后由庄家补摸第 21 张。
 	PhaseDeclaring
+	// PhaseDealerBao 是庄家打出本局第一张牌后的爆牌窗口：
+	// 庄家此时若已下叫，可以补爆牌；超时或放弃则按过处理。
+	PhaseDealerBao
 )
+
+// DeclareStage 是开局声明阶段内部的子阶段，按顺序推进：
+// 示众垅（自动）→ 摆牌 → 双垅补牌 → 再摆牌循环 → 爆牌 → 庄家首摸。
+type DeclareStage int
+
+const (
+	DeclareStageShowLongs DeclareStage = iota + 1
+	DeclareStageSpecial
+	DeclareStageLongBonus
+	DeclareStageBao
+	DeclareStageDone
+)
+
+func (s DeclareStage) String() string {
+	switch s {
+	case DeclareStageShowLongs:
+		return "show_longs"
+	case DeclareStageSpecial:
+		return "special"
+	case DeclareStageLongBonus:
+		return "long_bonus"
+	case DeclareStageBao:
+		return "bao"
+	case DeclareStageDone:
+		return "done"
+	default:
+		return "unknown"
+	}
+}
 
 func (p Phase) String() string {
 	switch p {
@@ -29,6 +61,8 @@ func (p Phase) String() string {
 		return "finished"
 	case PhaseDeclaring:
 		return "declaring"
+	case PhaseDealerBao:
+		return "dealer_bao"
 	default:
 		return "unknown"
 	}
@@ -84,10 +118,11 @@ type PlayerState struct {
 	// DeclareResponded 表示该座位已在发牌声明阶段表态（爆牌或放弃）。
 	DeclareResponded bool
 
-	lastDraw    Card
-	dealtQuads  map[Card]bool // 发牌时即已凑齐四张的牌面，仅这些可声明为垅
-	skipDiscard bool
-	baoNext     bool
+	lastDraw       Card
+	dealtQuads     map[Card]bool // 发牌时即已凑齐四张的牌面，仅这些可声明为垅
+	longCandidates map[Card]bool // 补牌凑成第 4 张的牌面，声明时按垅处理
+	skipDiscard    bool
+	baoNext        bool
 }
 
 // ClaimType 是翻牌/舍牌的响应类型。
@@ -154,6 +189,18 @@ type turnState struct {
 	// lastDrawInHand 表示最近一次摸牌是否已加入手牌（招/垅补牌、庄家首摸为 true）。
 	lastDrawInHand      bool
 	dealerFirstDrawDone bool
+	// dealerOpeningDraw 表示庄家尚未行动，当前仍可能用起手补摸的第 21 张自摸。
+	dealerOpeningDraw bool
+	// opening21Discarded 表示庄家已爆牌时把第 21 张公开打出（自动过），
+	// 该牌被闲家胡属于点炮而不是地胡。
+	opening21Discarded bool
+	// discardCount 记录本局已产生的弃牌数（含翻牌自动过），用于地胡判定。
+	discardCount int
+	// playDrawSeq 记录行牌阶段的摸牌次数，用于水上漂（第一张摸牌）判定。
+	playDrawSeq int
+	// inPlayFirstWall / inPlayLastWall 标记当前待响应牌是否为行牌第一张或牌墙最后一张。
+	inPlayFirstWall bool
+	inPlayLastWall  bool
 	// justDrew 表示当前回合在完成判定时刚摸过牌；碰/吃/招后不摸牌，不能直接自摸。
 	justDrew bool
 	// deadline 是当前自由行动玩家的出牌截止时间，超时由 ExpireTurn 自动代打。
@@ -172,15 +219,23 @@ type claimState struct {
 	timeout         time.Duration
 }
 
-// declareState 聚合发牌后的开局声明（爆牌 + 示众垅）阶段状态。
+// declareState 聚合发牌后的开局声明阶段状态。
+// specialPending 为当前等待“摆牌/过”的座位，baoPending 为等待“爆牌/过”的座位，
+// bonusDue 为本次需要补摸一张的座位（初始为双垅玩家，补牌成垅后进入下一轮）。
 type declareState struct {
-	expiry  time.Time
-	timeout time.Duration
+	stage            DeclareStage
+	expiry           time.Time
+	timeout          time.Duration
+	specialPending   map[int]bool
+	baoPending       map[int]bool
+	bonusDue         map[int]bool
+	dealerBaoPending bool
 }
 
-// settleState 聚合底牌、结算结果与行牌流水。
+// settleState 聚合牌堆末尾牌、结算结果与行牌流水。
 type settleState struct {
-	exposedWall Card
+	// bottomCard 是发牌时牌堆最后一张，仅在牌墙摸空时作为红底判定兜底，不对外展示。
+	bottomCard  Card
 	circleCard  Card
 	firstWinner int
 	result      *RoundResult
@@ -243,7 +298,10 @@ func (e *Engine) SetTurnTimeout(d time.Duration) { e.turn.timeout = d }
 // 传 0 表示不设超时，一直等待玩家操作。
 func (e *Engine) SetDeclareTimeout(d time.Duration) { e.declare.timeout = d }
 
-// Start 洗牌发牌：三家各 20 张、底牌 20 张，示众底牌最后一张，随后进入开局声明阶段。
+// SetCircleCard 设置本局圈牌；由房间按跨局圈序传入，未设置时默认首圈大贰。
+func (e *Engine) SetCircleCard(card Card) { e.settle.circleCard = card }
+
+// Start 洗牌发牌：三家各 20 张、底牌 20 张，随后进入开局声明阶段。
 // 有人可爆牌或持有起手垅时，必须先完成爆牌与垅示众；否则直接由庄家补牌起手。
 // 声明结束时庄家未爆牌补摸 1 张底牌；有 2 个及以上垅的玩家各补摸 1 张。
 func (e *Engine) Start() error {
@@ -255,6 +313,8 @@ func (e *Engine) Start() error {
 	}
 	deck := NewDeck()
 	Shuffle(deck, e.rng)
+	// 每局小一、大拾各有一张带二维码，洗牌后指定，保证随机分布。
+	MarkQRCards(deck)
 	idx := 0
 	for seat := range e.players {
 		const count = 20
@@ -266,23 +326,26 @@ func (e *Engine) Start() error {
 		e.players[seat].HasEntered = seat == e.dealer
 	}
 	e.turn.wall = append([]Card(nil), deck[idx:]...)
-	e.settle.exposedWall = e.turn.wall[len(e.turn.wall)-1]
-	e.settle.circleCard = e.settle.exposedWall
-	if !e.settle.circleCard.IsRed() {
-		e.settle.circleCard = Card{Suit: SuitLower, Rank: 2}
+	e.settle.bottomCard = e.turn.wall[len(e.turn.wall)-1]
+	if !e.settle.circleCard.Valid() {
+		e.settle.circleCard = CircleCardAt(0)
 	}
 	e.turn.phase = PhaseDeclaring
 	e.turn.current = e.dealer
 	e.turn.awaiting = false
-	// 声明阶段仍属于“开局未行牌”，允许所有座位先声明起手特殊胡。
+	// 声明阶段仍属于“开局未行牌”，摆牌只在庄家摸第 21 张之前有效。
 	e.turn.opening = true
+	e.declare.stage = DeclareStageShowLongs
 	e.recordAction("start", e.dealer, nil, -1, fmt.Sprintf("底牌 %d 张", len(e.turn.wall)))
-	// 无人可爆牌且无人持有起手垅时跳过声明阶段，直接由庄家补牌起手。
-	if !e.anyCanDeclareBao() && !e.anyDealtQuads() {
-		e.finishDeclaring()
-		return nil
+	// 起手垅全部自动示众，且示众本身不补牌。
+	for _, p := range e.players {
+		e.revealRemainingLongs(p)
 	}
-	e.armDeclareDeadline()
+	// 双垅及以上玩家进入补牌队列，补牌在首轮摆牌判定之后执行。
+	e.declare.bonusDue = e.collectLongBonusSeats()
+	// 首轮摆牌：黑摆 / 三拢四坎可在庄家首摸前声明。
+	e.beginSpecialStage(nil)
+	e.advanceDeclare()
 	return nil
 }
 
@@ -318,15 +381,16 @@ func (e *Engine) Result() *RoundResult { return e.settle.result }
 
 func (e *Engine) ResultSeq() int { return e.settle.resultSeq }
 
-func (e *Engine) ExposedWallCard() Card { return e.settle.exposedWall }
-
 // DeclareExpiry 返回开局声明阶段的截止时间；未设超时或不在声明阶段时为零值。
 func (e *Engine) DeclareExpiry() time.Time {
-	if e.turn.phase != PhaseDeclaring {
+	if e.turn.phase != PhaseDeclaring && e.turn.phase != PhaseDealerBao {
 		return time.Time{}
 	}
 	return e.declare.expiry
 }
+
+// DeclareStage 返回开局声明阶段的当前子阶段，便于房间层与前端区分摆牌/爆牌。
+func (e *Engine) DeclareStage() DeclareStage { return e.declare.stage }
 
 func (e *Engine) CircleCard() Card { return e.settle.circleCard }
 

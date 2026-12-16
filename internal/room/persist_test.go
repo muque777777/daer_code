@@ -221,6 +221,55 @@ func assertRoomMapsInitialized(t *testing.T, room *Room) {
 	}
 }
 
+func TestRestoreRoomKeepsCircleState(t *testing.T) {
+	base := roomSnapshot{
+		Version:         snapshotVersion,
+		RoomID:          "room-circle",
+		OwnerID:         "user-1",
+		GameMode:        "classic",
+		Rounds:          1,
+		Status:          StatusWaiting,
+		TotalDeltas:     make([]int, defaultMaxPlayers),
+		CircleIndex:     3,
+		CircleStartDeal: 2,
+		Members: []memberSnapshot{
+			{UserID: "user-1", Nickname: "a", Seat: 0},
+			{UserID: "user-2", Nickname: "b", Seat: 1},
+			{UserID: "user-3", Nickname: "c", Seat: 2},
+		},
+	}
+	opts := snapshotOptions(newMemStore())
+	opts.applyDefaults()
+	restored, err := restoreRoom(base, opts)
+	if err != nil {
+		t.Fatalf("restore room: %v", err)
+	}
+	if restored.circleIndex != 3 || restored.circleStartDeal != 2 {
+		t.Fatalf("圈状态未恢复: index=%d startDeal=%d", restored.circleIndex, restored.circleStartDeal)
+	}
+}
+
+func TestAdvanceCircleOnDealerReturn(t *testing.T) {
+	r := &Room{circleIndex: 0, circleStartDeal: 0}
+	r.advanceCircle(0, 0) // 连庄不换圈
+	if r.circleIndex != 0 {
+		t.Fatalf("连庄不应换圈: %d", r.circleIndex)
+	}
+	r.advanceCircle(0, 1) // 庄家移动但未回到起始庄
+	if r.circleIndex != 0 {
+		t.Fatalf("未跑完一圈不应换圈: %d", r.circleIndex)
+	}
+	r.advanceCircle(1, 0) // 庄家回到本圈起始庄
+	if r.circleIndex != 1 {
+		t.Fatalf("跑完一圈应切到下一张圈牌: %d", r.circleIndex)
+	}
+	r.circleIndex = len(game.CircleCards) - 1
+	r.advanceCircle(2, 0)
+	if r.circleIndex != 0 {
+		t.Fatalf("圈牌应循环回大贰: %d", r.circleIndex)
+	}
+}
+
 func TestRecoverHonorsClaimRoom(t *testing.T) {
 	store := newMemStore()
 	ctx := context.Background()

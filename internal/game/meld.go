@@ -66,7 +66,14 @@ func (m Meld) Face() Card {
 }
 
 // meldHu 按手册「对外四级动作」表计算碰/坎/招/垅的胡数。
-// 黑小：1/3/6/9；黑大：3/6/9/12；红小：6/9/12/15；红大：9/12/15/18。
+// 黑小：1/6/9/12；黑大：3/9/12/15；红小：6/9/12/15；红大：9/12/15/18。
+var meldHuByBase = map[int][3]int{
+	1: {6, 9, 12},   // 黑小：坎/招/垅
+	3: {9, 12, 15},  // 黑大：坎/招/垅
+	6: {9, 12, 15},  // 红小：坎/招/垅
+	9: {12, 15, 18}, // 红大：坎/招/垅
+}
+
 func meldHu(kind MeldKind, face Card) int {
 	var base int
 	switch {
@@ -79,27 +86,12 @@ func meldHu(kind MeldKind, face Card) int {
 	default:
 		base = 1 // 黑小 碰
 	}
-
-	switch kind {
-	case MeldPeng:
+	if kind == MeldPeng {
 		return base
-	case MeldKan:
-		// 黑小 碰→坎 为 1→3（+2），其余 +3。
-		if base == 1 {
-			return 3
-		}
-		return base + 3
-	case MeldZhao:
-		if base == 1 {
-			return 6
-		}
-		return base + 6
-	case MeldLong:
-		if base == 1 {
-			return 9
-		}
-		return base + 9
-	default:
+	}
+	pos := int(kind) - int(MeldKan)
+	if pos < 0 || pos > 2 {
 		return 0
 	}
+	return meldHuByBase[base][pos]
 }

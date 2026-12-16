@@ -3,7 +3,8 @@ package game
 // WinSlots 是一副成型手牌需要的「列」数：7 列 × 3 张 = 21 张。
 const WinSlots = 7
 
-// isRun 判断 3 张牌能否构成相连列：点数相连或「二七十」，且三张大小写必须统一。
+// isRun 判断 3 张牌能否构成相连列：「一二三」/「壹贰叁」或「二七十」/「贰柒拾」，
+// 且三张大小写必须统一；其余相连组合不成立。
 func isRun(cards []Card) bool {
 	if len(cards) != 3 {
 		return false
@@ -22,8 +23,8 @@ func isRun(cards []Card) bool {
 	if r0 == 2 && r1 == 7 && r2 == 10 {
 		return true
 	}
-	// 相连三张
-	return r0+1 == r1 && r1+1 == r2
+	// 一二三
+	return r0 == 1 && r1 == 2 && r2 == 3
 }
 
 // sortRanks 对三张牌的点数做定长排序，避免为判型分配临时切片。
@@ -67,8 +68,7 @@ func isValidChi(cards []Card) bool {
 }
 
 // runHu 计算一列的胡数：
-// 小写顺子（含小一二三）3、大写顺子（含大壹贰叁）6；
-// 小二七十 6、大贰柒拾 9；同点吃 0 胡。
+// 小一二三 3、大壹贰叁 6；小二七十 6、大贰柒拾 9；同点吃 0 胡。
 func runHu(cards []Card) int {
 	if !isRun(cards) {
 		return 0

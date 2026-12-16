@@ -2,6 +2,7 @@ package voice
 
 import (
 	"crypto/sha1"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -131,11 +132,12 @@ func (h *HTTPHandler) HandleWechatCheck(w http.ResponseWriter, r *http.Request) 
 	_, _ = w.Write([]byte("success"))
 }
 
-// verifyWechatSignature 校验微信消息推送签名；未配置 Token 时跳过（开发环境）。
+// verifyWechatSignature 校验微信消息推送签名；未配置 Token 时仅开发环境跳过校验，
+// 生产环境必须拒绝，避免匿名伪造审核回调。
 func (h *HTTPHandler) verifyWechatSignature(r *http.Request) bool {
 	token := h.svc.cfg.WechatToken
 	if token == "" {
-		return true
+		return !h.svc.cfg.Production
 	}
 	query := r.URL.Query()
 	signature := query.Get("signature")
@@ -147,7 +149,7 @@ func (h *HTTPHandler) verifyWechatSignature(r *http.Request) bool {
 	items := []string{token, timestamp, nonce}
 	sort.Strings(items)
 	sum := sha1.Sum([]byte(strings.Join(items, "")))
-	return hex.EncodeToString(sum[:]) == signature
+	return subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(signature)) == 1
 }
 
 func (h *HTTPHandler) writeAppError(w http.ResponseWriter, err error) {

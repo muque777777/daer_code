@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"strings"
 
 	daerapi "github.com/muque777777/daer_code/api"
 	"github.com/muque777777/daer_code/internal/apperr"
@@ -16,7 +17,12 @@ func (s *Server) handleVoiceUpload(ctx context.Context, userID string, body []by
 	if err := decode(body, &req); err != nil {
 		return nil, err
 	}
-	result, err := s.voice.Upload(ctx, userID, req.GetRoomId(), req.GetAudio(),
+	// 语音必须绑定房间，否则无法在广播前校验归属。
+	roomID := strings.TrimSpace(req.GetRoomId())
+	if roomID == "" {
+		return nil, apperr.New(apperr.CodeInvalidArgument, "room_id is required")
+	}
+	result, err := s.voice.Upload(ctx, userID, roomID, req.GetAudio(),
 		req.GetDurationMs(), req.GetContentType())
 	if err != nil {
 		return nil, err

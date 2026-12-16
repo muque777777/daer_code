@@ -1,6 +1,9 @@
 package game
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // baoListeningHand 返回 20 张已下叫的手牌：六坎 + 大贰大四，补大叁即可成牌。
 func baoListeningHand() []Card {
@@ -28,11 +31,30 @@ func baoJunkHand() []Card {
 	return hand
 }
 
-// resetDealtQuads 在测试改写发牌手牌后重算起手垅，避免残留旧发牌的待示众标记。
+// resetDealtQuads 在测试改写发牌手牌后重算起手垅，并清掉旧发牌已自动示众的明牌。
 func resetDealtQuads(e *Engine) {
 	for _, p := range e.players {
+		p.Melds = nil
+		p.ExposedDraws = nil
+		p.Discards = nil
+		p.DiscardTags = nil
+		p.Bao = false
+		p.DeclareResponded = false
+		p.longCandidates = nil
 		p.dealtQuads = dealtQuads(p.Hand)
 	}
+	e.declare.stage = DeclareStageShowLongs
+	e.declare.specialPending = nil
+	e.declare.baoPending = nil
+	e.declare.bonusDue = nil
+	e.declare.expiry = time.Time{}
+}
+
+// enterBaoStage 跳过摆牌与补牌，直接把声明流程推到爆牌窗口。
+func enterBaoStage(e *Engine) {
+	e.declare.specialPending = nil
+	e.declare.bonusDue = nil
+	e.beginBaoStage()
 }
 
 func TestDeclareBaoRequiresTingHand(t *testing.T) {
@@ -43,6 +65,7 @@ func TestDeclareBaoRequiresTingHand(t *testing.T) {
 	e.Player(0).Hand = baoListeningHand()
 	e.Player(1).Hand = baoJunkHand()
 	e.Player(2).Hand = baoJunkHand()
+	enterBaoStage(e)
 
 	if !e.CanDeclareBao(0) || e.CanDeclareBao(1) || e.CanDeclareBao(2) {
 		t.Fatalf("爆牌资格判定错误: 0=%v 1=%v 2=%v",
@@ -60,7 +83,7 @@ func TestDeclareBaoRequiresTingHand(t *testing.T) {
 }
 
 func TestDeclareBaoWindowAndDealerExtraDraw(t *testing.T) {
-	t.Run("庄家爆牌不补摸", func(t *testing.T) {
+	t.Run("庄家爆牌第21张公开示众", func(t *testing.T) {
 		e := NewEngine([]string{"u0", "u1", "u2"}, DefaultRuleConfig(), 0, 930)
 		if err := e.Start(); err != nil {
 			t.Fatalf("Start 失败: %v", err)
@@ -69,29 +92,22 @@ func TestDeclareBaoWindowAndDealerExtraDraw(t *testing.T) {
 		e.Player(1).Hand = baoJunkHand()
 		e.Player(2).Hand = baoJunkHand()
 		resetDealtQuads(e)
+		enterBaoStage(e)
+		opening := c(SuitUpper, 4)
+		e.turn.wall = []Card{opening}
 
 		if err := e.DeclareBao(0); err != nil {
 			t.Fatal(err)
 		}
-		if err := e.Pass(1); err != nil {
-			t.Fatal(err)
-		}
-		if err := e.Pass(2); err != nil {
-			t.Fatal(err)
-		}
-		if e.Phase() != PhasePlaying || e.CurrentSeat() != 0 || !e.turn.awaiting {
-			t.Fatalf("声明结束后状态错误: phase=%v current=%d awaiting=%v",
-				e.Phase(), e.CurrentSeat(), e.turn.awaiting)
-		}
 		if got := len(e.Player(0).Hand); got != 20 {
-			t.Fatalf("爆牌庄家不应补摸，手牌 = %d, 期望 20", got)
+			t.Fatalf("爆牌庄家第21张应公开，手牌 = %d, 期望 20", got)
 		}
-		if e.WallRemain() != 20 {
-			t.Fatalf("爆牌庄家不应消耗底牌，剩余 = %d, 期望 20", e.WallRemain())
+		if e.WallRemain() != 0 {
+			t.Fatalf("第21张公开后底牌 = %d, 期望 0", e.WallRemain())
 		}
-		// 庄家首舍仍可正常打出非坎牌。
-		if err := e.Discard(0, c(SuitUpper, 2)); err != nil {
-			t.Fatalf("爆牌庄家首舍失败: %v", err)
+		p0 := e.Player(0)
+		if indexOf(p0.ExposedDraws, opening) < 0 && indexOf(p0.Discards, opening) < 0 {
+			t.Fatalf("第21张应在公开区或已自动过入牌河: exposed=%v discards=%v", p0.ExposedDraws, p0.Discards)
 		}
 	})
 
@@ -104,24 +120,21 @@ func TestDeclareBaoWindowAndDealerExtraDraw(t *testing.T) {
 		e.Player(1).Hand = baoListeningHand()
 		e.Player(2).Hand = baoJunkHand()
 		resetDealtQuads(e)
+		enterBaoStage(e)
+		e.turn.wall = []Card{c(SuitUpper, 4), c(SuitLower, 1)}
 
 		if err := e.DeclareBao(1); err != nil {
 			t.Fatal(err)
 		}
-		if err := e.Pass(0); err != nil {
-			t.Fatal(err)
-		}
-		if err := e.Pass(2); err != nil {
-			t.Fatal(err)
-		}
+		closeDeclaring(t, e)
 		if e.Phase() != PhasePlaying || e.CurrentSeat() != 0 {
 			t.Fatalf("声明结束后应轮到庄家: phase=%v current=%d", e.Phase(), e.CurrentSeat())
 		}
 		if got := len(e.Player(0).Hand); got != 21 {
 			t.Fatalf("未爆牌庄家应补摸到 21 张，实际 %d", got)
 		}
-		if e.WallRemain() != 19 {
-			t.Fatalf("庄家补摸后底牌 = %d, 期望 19", e.WallRemain())
+		if e.WallRemain() != 1 {
+			t.Fatalf("庄家补摸后底牌 = %d, 期望 1", e.WallRemain())
 		}
 	})
 }
@@ -180,8 +193,8 @@ func TestBaoFanTypes(t *testing.T) {
 	}{
 		{"爆胡", ScoreInput{Config: cfg, HuShu: 11, WinType: WinDiscard, BaoCount: 1, WinnerBao: true}, 2, "bao_hu"},
 		{"杀爆", ScoreInput{Config: cfg, HuShu: 11, WinType: WinDiscard, BaoCount: 1}, 2, "sha_bao"},
-		{"顶爆胡", ScoreInput{Config: cfg, HuShu: 11, WinType: WinDiscard, BaoCount: 2, WinnerBao: true}, 4, "ding_bao_hu"},
-		{"顶爆胡覆盖爆胡", ScoreInput{Config: cfg, HuShu: 11, WinType: WinDiscard, BaoCount: 2}, 4, "ding_bao_hu"},
+		{"顶爆胡与爆胡叠加", ScoreInput{Config: cfg, HuShu: 11, WinType: WinDiscard, BaoCount: 2, WinnerBao: true}, 6, "ding_bao_hu"},
+		{"顶爆胡与杀爆叠加", ScoreInput{Config: cfg, HuShu: 11, WinType: WinDiscard, BaoCount: 2}, 6, "ding_bao_hu"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

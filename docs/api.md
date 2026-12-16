@@ -300,7 +300,7 @@ message GetProfileResponse {
 | `qia_luan_mode` | QiaLuanMode | `1` 默认(2/2)、`2` 恰五乱六(5/6)、`3` 恰八乱八(8/8)、`4` 恰八乱十(8/10) |
 | `self_draw_double` | bool | 特殊玩法 1：自摸翻倍 |
 | `discard_pay_all` | bool | 特殊玩法 2：放炮包赔 |
-| `special_plays` | repeated SpecialPlay | 特殊玩法 3～13：三垅四坎、归、三招胡、圈、空中飞、黑摆、昆归、红底、堂底归、二维码、血战 |
+| `special_plays` | repeated SpecialPlay | 特殊玩法 3～16：三垅四坎、归、三招胡、圈、空中飞、黑摆、昆归、红底、堂底归、二维码、血战、水上漂、海底捞、海底炮 |
 | `max_players` | int32 | 房间人数，属于开局配置；首期仅支持 `3`，传 `0` 也按 3 处理 |
 
 **响应：CreateRoomResponse**
@@ -1431,8 +1431,7 @@ async function reconnect(newToken, newRefreshToken, location) {
 | `draw_ack_required` | bool | 翻牌人是否仍可胡/碰/砍/吃而需要表态；过牌后必须打出翻牌 |
 | `claim_options` | ClaimOptions | 本人对翻牌或舍牌的胡/碰/砍/吃选项及 `must_claim`（碰/砍自动执行，通常不下发） |
 | `self_quad_cards` | repeated Card | 当前可声明的招/垅 |
-| `exposed_wall_card` | Card | 发牌后示众的底牌最后一张 |
-| `circle_card` | Card | 本局圈牌 |
+| `circle_card` | Card | 本局圈牌（跨局圈序：贰→柒→拾→二→七→十） |
 | `result_seq` | int32 | 已产生的结算序号，血战递增 |
 | `self_can_special_win` | bool | 本人当前可声明起手特殊胡 |
 | `self_can_declare_bao` | bool | 声明阶段本人当前是否满足爆牌条件 |
@@ -1460,7 +1459,7 @@ async function reconnect(newToken, newRefreshToken, location) {
 | `total_deltas` | repeated int32 | 血战累计得失分 |
 | `red_count` / `tier` | int32 / string | 红牌数 / 台数档位 |
 | `special` / `bao_type` | string | 特殊胡 / 爆牌类型 |
-| `bottom_card` | Card | 红底、二维码等判定使用的底牌 |
+| `bottom_card` | Card | 红底判定牌：胡牌后牌堆第一张，牌墙为空时取最后一张 |
 | `ting_seats` | repeated int32 | 黄庄查叫时已下叫座位 |
 | `bao_seats` | repeated int32 | 本局爆牌（叫牌）座位 |
 | `round` | int32 | 本场第几局，1 起 |
@@ -1515,7 +1514,7 @@ message GameState {
   bool draw_ack_required = 13;
   ClaimOptions claim_options = 14;
   repeated Card self_quad_cards = 15;
-  Card exposed_wall_card = 16;
+  reserved 16; // 原 exposed_wall_card：底牌不再对外展示
   Card circle_card = 17;
   int32 result_seq = 18;
   bool self_can_special_win = 19;

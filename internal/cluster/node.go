@@ -2,9 +2,13 @@ package cluster
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -16,6 +20,8 @@ import (
 const (
 	defaultHeartbeatInterval = 5 * time.Second
 	defaultRequestTimeout    = 5 * time.Second
+	// signatureWindow 是签名时间戳的容忍窗口，覆盖节点间的时钟偏差。
+	signatureWindow = 2 * time.Minute
 )
 
 // Executor 在房间属主节点上执行其他网关节点转发来的指令。
@@ -36,6 +42,8 @@ type Options struct {
 	Registry  Registry
 	Transport Transport
 	Log       *slog.Logger
+	// Secret 是节点间消息的 HMAC 密钥；为空时不校验签名，仅用于本地开发。
+	Secret []byte
 	// HeartbeatInterval 是刷新节点存活键的间隔。
 	HeartbeatInterval time.Duration
 	// RequestTimeout 是跨节点指令的等待上限。
@@ -53,6 +61,8 @@ type Node struct {
 	log            *slog.Logger
 	heartbeatEvery time.Duration
 	requestTimeout time.Duration
+	secret         []byte
+	unsignedOnce   sync.Once
 
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -92,6 +102,7 @@ func NewNode(opts Options) *Node {
 		log:            opts.Log,
 		heartbeatEvery: opts.HeartbeatInterval,
 		requestTimeout: opts.RequestTimeout,
+		secret:         opts.Secret,
 		pending:        make(map[string]chan envelope),
 		stats:          opts.Stats,
 	}
@@ -187,8 +198,21 @@ func (n *Node) handle(data []byte) {
 		n.log.Warn("discard malformed cluster message", "error", err)
 		return
 	}
+	if err := n.verify(msg); err != nil {
+		n.log.Warn("discard unauthenticated cluster message",
+			"type", msg.Type, "from", msg.From, "error", err)
+		return
+	}
 	switch msg.Type {
 	case msgCommand:
+		// 丢弃已失联节点的指令，避免其重启前的残留消息触发房间操作。
+		aliveCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		alive, aliveErr := n.registry.NodeAlive(aliveCtx, msg.From)
+		cancel()
+		if aliveErr == nil && !alive {
+			n.log.Warn("discard command from dead node", "from", msg.From)
+			return
+		}
 		// 指令可能触发房间 actor 等待，放到独立协程避免阻塞下行帧投递。
 		go n.execute(msg)
 	case msgReply:
@@ -219,6 +243,51 @@ func (n *Node) handle(data []byte) {
 	}
 }
 
+// verify 校验跨节点消息的签名与新鲜度。未配置密钥时跳过校验，兼容本地开发；
+// 未签名消息仅在滚动升级期间放行，并提示一次。
+func (n *Node) verify(msg envelope) error {
+	if len(n.secret) == 0 {
+		return nil
+	}
+	if msg.Signature == "" {
+		n.unsignedOnce.Do(func() {
+			n.log.Warn("accepted unsigned cluster message; upgrade all nodes and configure DAER_CLUSTER_SECRET")
+		})
+		return nil
+	}
+	now := time.Now()
+	sentAt := time.Unix(msg.Timestamp, 0)
+	if now.Sub(sentAt) > signatureWindow || sentAt.Sub(now) > signatureWindow {
+		return errors.New("message timestamp outside allowed window")
+	}
+	if !hmac.Equal([]byte(msg.Signature), []byte(signEnvelope(n.secret, msg))) {
+		return errors.New("message signature mismatch")
+	}
+	return nil
+}
+
+// sign 为消息补充时间戳与签名；未配置密钥时保持原样。
+func (n *Node) sign(msg *envelope) {
+	if len(n.secret) == 0 {
+		return
+	}
+	msg.Timestamp = time.Now().Unix()
+	msg.Signature = signEnvelope(n.secret, *msg)
+}
+
+// signEnvelope 对除 signature 外的完整消息做 HMAC-SHA256。
+// 结构体序列化字段顺序固定，收发双方重新序列化可得到一致字节。
+func signEnvelope(secret []byte, msg envelope) string {
+	msg.Signature = ""
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		return ""
+	}
+	mac := hmac.New(sha256.New, secret)
+	mac.Write(raw)
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
 func (n *Node) execute(msg envelope) {
 	n.mu.Lock()
 	exec := n.executor
@@ -235,6 +304,7 @@ func (n *Node) execute(msg envelope) {
 			From:           msg.From,
 			UserID:         msg.UserID,
 			SessionID:      msg.SessionID,
+			ConnID:         msg.ConnID,
 			Nickname:       msg.Nickname,
 			AvatarURL:      msg.AvatarURL,
 			ClientMsgID:    msg.ClientMsg,
@@ -320,7 +390,7 @@ func (n *Node) Send(ctx context.Context, target string, cmd Command) error {
 
 // PublishFrame 把下行帧投递到成员所在网关节点。
 func (n *Node) PublishFrame(ctx context.Context, target string, frame Frame) error {
-	data, err := json.Marshal(envelope{
+	msg := envelope{
 		Type:       msgFrame,
 		From:       n.id,
 		SessionID:  frame.SessionID,
@@ -328,7 +398,9 @@ func (n *Node) PublishFrame(ctx context.Context, target string, frame Frame) err
 		FrameEpoch: frame.Epoch,
 		FrameSeq:   frame.Seq,
 		Payload:    frame.Payload,
-	})
+	}
+	n.sign(&msg)
+	data, err := json.Marshal(msg)
 	if err != nil {
 		return err
 	}
@@ -342,6 +414,7 @@ func (n *Node) publish(target string, msg envelope) error {
 }
 
 func (n *Node) publishContext(ctx context.Context, target string, msg envelope) error {
+	n.sign(&msg)
 	data, err := json.Marshal(msg)
 	if err != nil {
 		return err
@@ -364,6 +437,7 @@ func commandEnvelope(from string, cmd Command) envelope {
 		From:      from,
 		UserID:    cmd.UserID,
 		SessionID: cmd.SessionID,
+		ConnID:    cmd.ConnID,
 		Nickname:  cmd.Nickname,
 		AvatarURL: cmd.AvatarURL,
 		ClientMsg: cmd.ClientMsgID,

@@ -19,11 +19,19 @@ const (
 	roomsKey = "daer:match:rooms"
 	poolKey  = "daer:match:pool:"
 	lockKey  = "daer:match:lock:"
+	// reserveKeyPrefix 保存匹配场退出后的座位预留，TTL 到期自动清理。
+	reserveKeyPrefix = "daer:match:reserve:"
 
 	lockTTL      = 5 * time.Second
 	lockWait     = 1500 * time.Millisecond
 	lockRetry    = 40 * time.Millisecond
 	janitorEvery = 10 * time.Second
+
+	// candidateBatch 是匹配候选的每批扫描量；candidateMaxBatches 限制总扫描量，
+	// candidateTarget 是收集到足够候选后提前停止的阈值，避免大池子拖慢匹配。
+	candidateBatch      = 200
+	candidateMaxBatches = 5
+	candidateTarget     = 20
 )
 
 // ErrLockTimeout 表示同一匹配配置的匹配锁在等待窗口内未释放。
@@ -32,6 +40,14 @@ var ErrLockTimeout = errors.New("match lock timeout")
 var releaseLockScript = redis.NewScript(`
 if redis.call("GET", KEYS[1]) == ARGV[1] then
   return redis.call("DEL", KEYS[1])
+end
+return 0
+`)
+
+// renewLockScript 只在仍持有锁时续期，避免误延长他人持有的锁。
+var renewLockScript = redis.NewScript(`
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("PEXPIRE", KEYS[1], ARGV[2])
 end
 return 0
 `)
@@ -128,6 +144,52 @@ func (p *Pool) GetRoom(ctx context.Context, roomID string) (room.MatchRoomMeta, 
 	return meta, true, nil
 }
 
+// SetReserve 记录匹配场退出后的座位预留。
+func (p *Pool) SetReserve(ctx context.Context, userID string, reserve room.MatchReserve, ttl time.Duration) error {
+	if userID == "" || reserve.RoomID == "" {
+		return nil
+	}
+	data, err := json.Marshal(reserve)
+	if err != nil {
+		return err
+	}
+	return p.rdb.Set(ctx, reserveKeyPrefix+userID, data, ttl).Err()
+}
+
+// GetReserve 查询玩家的座位预留。
+func (p *Pool) GetReserve(ctx context.Context, userID string) (room.MatchReserve, bool, error) {
+	if userID == "" {
+		return room.MatchReserve{}, false, nil
+	}
+	data, err := p.rdb.Get(ctx, reserveKeyPrefix+userID).Bytes()
+	if errors.Is(err, redis.Nil) {
+		return room.MatchReserve{}, false, nil
+	}
+	if err != nil {
+		return room.MatchReserve{}, false, err
+	}
+	var reserve room.MatchReserve
+	if json.Unmarshal(data, &reserve) != nil || reserve.RoomID == "" {
+		return room.MatchReserve{}, false, nil
+	}
+	return reserve, true, nil
+}
+
+// ClearReserve 清理预留；用于清除过期预留，或房间解散时批量清理。
+func (p *Pool) ClearReserve(ctx context.Context, userID, roomID string) error {
+	if userID == "" {
+		return nil
+	}
+	reserve, ok, err := p.GetReserve(ctx, userID)
+	if err != nil || !ok {
+		return err
+	}
+	if roomID != "" && reserve.RoomID != roomID {
+		return nil
+	}
+	return p.rdb.Del(ctx, reserveKeyPrefix+userID).Err()
+}
+
 // Candidates 返回指定配置下可加入的房间，按匹配优先级升序。
 // 过期条目会被顺手清理；avoidRoomID 用于换桌时排除原房间。
 func (p *Pool) Candidates(ctx context.Context, fingerprint, avoidRoomID string) ([]room.MatchRoomMeta, error) {
@@ -135,46 +197,56 @@ func (p *Pool) Candidates(ctx context.Context, fingerprint, avoidRoomID string) 
 		return nil, nil
 	}
 	key := poolKey + fingerprint
-	ids, err := p.rdb.ZRange(ctx, key, 0, 199).Result()
-	if err != nil {
-		return nil, err
-	}
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	pipe := p.rdb.Pipeline()
-	cmds := make([]*redis.StringCmd, len(ids))
-	for i, id := range ids {
-		cmds[i] = pipe.HGet(ctx, roomsKey, id)
-	}
-	_, _ = pipe.Exec(ctx)
-
 	now := time.Now().Unix()
-	out := make([]room.MatchRoomMeta, 0, len(ids))
-	for i, id := range ids {
-		data, err := cmds[i].Result()
-		if errors.Is(err, redis.Nil) {
-			_ = p.rdb.ZRem(ctx, key, id).Err()
-			continue
-		}
+	out := make([]room.MatchRoomMeta, 0, candidateTarget)
+	// 分批扫描有序集合：只取排在前面的候选，池子过大时不一次性拉全量房号。
+	for batch := 0; batch < candidateMaxBatches && len(out) < candidateTarget; batch++ {
+		start := int64(batch * candidateBatch)
+		ids, err := p.rdb.ZRange(ctx, key, start, start+candidateBatch-1).Result()
 		if err != nil {
-			continue
+			return nil, err
 		}
-		var meta room.MatchRoomMeta
-		if err := json.Unmarshal([]byte(data), &meta); err != nil {
-			_ = p.rdb.HDel(ctx, roomsKey, id).Err()
-			_ = p.rdb.ZRem(ctx, key, id).Err()
-			continue
+		if len(ids) == 0 {
+			break
 		}
-		if meta.ExpiresAt > 0 && meta.ExpiresAt < now {
-			_ = p.rdb.HDel(ctx, roomsKey, id).Err()
-			_ = p.rdb.ZRem(ctx, key, id).Err()
-			continue
+		pipe := p.rdb.Pipeline()
+		cmds := make([]*redis.StringCmd, len(ids))
+		for i, id := range ids {
+			cmds[i] = pipe.HGet(ctx, roomsKey, id)
 		}
-		if !meta.Match || id == avoidRoomID {
-			continue
+		_, _ = pipe.Exec(ctx)
+
+		for i, id := range ids {
+			data, err := cmds[i].Result()
+			if errors.Is(err, redis.Nil) {
+				_ = p.rdb.ZRem(ctx, key, id).Err()
+				continue
+			}
+			if err != nil {
+				continue
+			}
+			var meta room.MatchRoomMeta
+			if err := json.Unmarshal([]byte(data), &meta); err != nil {
+				_ = p.rdb.HDel(ctx, roomsKey, id).Err()
+				_ = p.rdb.ZRem(ctx, key, id).Err()
+				continue
+			}
+			if meta.ExpiresAt > 0 && meta.ExpiresAt < now {
+				_ = p.rdb.HDel(ctx, roomsKey, id).Err()
+				_ = p.rdb.ZRem(ctx, key, id).Err()
+				continue
+			}
+			if !meta.Match || id == avoidRoomID {
+				continue
+			}
+			out = append(out, meta)
+			if len(out) >= candidateTarget {
+				break
+			}
 		}
-		out = append(out, meta)
+		if len(ids) < candidateBatch {
+			break
+		}
 	}
 	return out, nil
 }
@@ -204,7 +276,27 @@ func (p *Pool) WithLock(ctx context.Context, fingerprint string, fn func() error
 		case <-time.After(lockRetry):
 		}
 	}
+	// 看门狗在匹配决策超过 lockTTL 时续期，避免 fn 尚未返回锁就被其他节点抢走。
+	stopRenew := make(chan struct{})
+	renewDone := make(chan struct{})
+	go func() {
+		defer close(renewDone)
+		ticker := time.NewTicker(lockTTL / 3)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopRenew:
+				return
+			case <-ticker.C:
+				renewCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+				_ = renewLockScript.Run(renewCtx, p.rdb, []string{key}, token, lockTTL.Milliseconds()).Err()
+				cancel()
+			}
+		}
+	}()
 	defer func() {
+		close(stopRenew)
+		<-renewDone
 		releaseCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		_ = releaseLockScript.Run(releaseCtx, p.rdb, []string{key}, token).Err()

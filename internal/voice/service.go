@@ -217,8 +217,9 @@ func (s *Service) ValidateForRoom(ctx context.Context, userID, roomID, voiceKey 
 	if msg.UserID != userID {
 		return apperr.New(apperr.CodePermissionDenied, "voice does not belong to current user")
 	}
-	if roomID != "" && msg.RoomID != "" && msg.RoomID != roomID {
-		return apperr.New(apperr.CodePermissionDenied, "voice belongs to another room")
+	// 语音必须绑定到当前房间：上传时强制 room_id，广播时再核对，防止跨房复用 voice_key。
+	if roomID == "" || msg.RoomID != roomID {
+		return apperr.New(apperr.CodePermissionDenied, "voice does not belong to current room")
 	}
 	switch msg.Status {
 	case database.VoiceStatusRevoked, database.VoiceStatusDeleted:

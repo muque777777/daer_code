@@ -226,6 +226,17 @@ while (true) {
 | `dissolve_vote` | 当前投票：发起者座位、已同意座位、在线未表态座位 |
 | `vote_cooldown_until_ms` | 下一轮投票可发起时间（Unix 毫秒），冷却中为未来时间 |
 
+匹配场（`matchmaking=true`，一场固定 1 局，参数全部由服务端设置）：
+
+| 字段 | 说明 |
+|---|---|
+| `players[].left` | 玩家已主动退出但座位保留，本场由普通托管代打；本场结束前重新匹配可回原座，结算后座位释放 |
+| `wait_deadline_ms` | 结算后等待继续 / 换桌 / 退出的截止时间（Unix 毫秒）；到点或无真人时房间解散 |
+
+- 匹配场行牌中退出不再返回 2009，座位保留并转普通托管；好友房仍返回 2009。
+- `MatchRoomRequest` 的 `game_mode` / `rounds` / `rules` / `lat` / `lng` / `avoid_room_id`
+  均为兼容旧客户端保留，客户端传值会被忽略；服务端固定 3 人、1 局、默认规则。
+
 `closed.reason` 语义：
 
 - `dissolved`：未开局时房主主动解散，或房主离开房间；

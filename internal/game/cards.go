@@ -34,7 +34,7 @@ func cardLess(a, b Card) bool {
 
 func indexOf(hand []Card, c Card) int {
 	for i, h := range hand {
-		if h == c {
+		if sameFace(h, c) {
 			return i
 		}
 	}
@@ -44,7 +44,7 @@ func indexOf(hand []Card, c Card) int {
 func countOf(hand []Card, c Card) int {
 	count := 0
 	for _, h := range hand {
-		if h == c {
+		if sameFace(h, c) {
 			count++
 		}
 	}
@@ -61,7 +61,7 @@ func allCards(p *PlayerState) []Card {
 
 func lastIndexOf(cards []Card, c Card) int {
 	for i := len(cards) - 1; i >= 0; i-- {
-		if cards[i] == c {
+		if sameFace(cards[i], c) {
 			return i
 		}
 	}
@@ -92,7 +92,7 @@ func (e *Engine) takeDrawnCard(seat int, d Card) {
 		removeOne(p, d)
 		return
 	}
-	if n := len(p.ExposedDraws); n > 0 && p.ExposedDraws[n-1] == d {
+	if n := len(p.ExposedDraws); n > 0 && sameFace(p.ExposedDraws[n-1], d) {
 		p.ExposedDraws = p.ExposedDraws[:n-1]
 		return
 	}
@@ -122,6 +122,42 @@ func repeatCards(card Card, n int) []Card {
 		cards[i] = card
 	}
 	return cards
+}
+
+// buildMeldCards 构造 n 张同面明牌；来源含带二维码的牌时仅第一张保留标记。
+func buildMeldCards(face Card, n int, hasQR bool) []Card {
+	face.QR = false
+	cards := repeatCards(face, n)
+	if hasQR && n > 0 {
+		cards[0].QR = true
+	}
+	return cards
+}
+
+// keepSingleQR 若一组牌中有多张带码标记，只保留第一张。
+func keepSingleQR(cards []Card) []Card {
+	seen := false
+	for i := range cards {
+		if !cards[i].QR {
+			continue
+		}
+		if seen {
+			cards[i].QR = false
+		} else {
+			seen = true
+		}
+	}
+	return cards
+}
+
+// hasQRFace 判断一组牌中是否有指定牌面的带二维码牌。
+func hasQRFace(cards []Card, face Card) bool {
+	for _, c := range cards {
+		if c.QR && sameFace(c, face) {
+			return true
+		}
+	}
+	return false
 }
 
 func quadCards(hand []Card) []Card {
@@ -222,9 +258,10 @@ func matchChiOptionIndex(options [][2]Card, chosen []Card) int {
 	if len(chosen) != 2 {
 		return -1
 	}
-	want := [2]Card{chosen[0], chosen[1]}
+	want := [2]Card{chosen[0].Face(), chosen[1].Face()}
 	for i, opt := range options {
-		if (opt[0] == want[0] && opt[1] == want[1]) || (opt[0] == want[1] && opt[1] == want[0]) {
+		a, b := opt[0].Face(), opt[1].Face()
+		if (a == want[0] && b == want[1]) || (a == want[1] && b == want[0]) {
 			return i
 		}
 	}
@@ -307,12 +344,12 @@ func compareColumns(hand []Card, used [2]Card, d Card) [][3]Card {
 func sameFaceRemains(hand []Card, used [2]Card, d Card) bool {
 	count := 0
 	for _, card := range hand {
-		if card == d {
+		if sameFace(card, d) {
 			count++
 		}
 	}
 	for _, card := range used {
-		if card == d {
+		if sameFace(card, d) {
 			count--
 		}
 	}
@@ -323,10 +360,11 @@ func matchCompareOption(options [][3]Card, chosen []Card) ([3]Card, bool) {
 	if len(chosen) != 3 {
 		return [3]Card{}, false
 	}
-	key := [3]Card{chosen[0], chosen[1], chosen[2]}
+	key := [3]Card{chosen[0].Face(), chosen[1].Face(), chosen[2].Face()}
 	sortCards3(&key)
 	for _, opt := range options {
-		if opt == key {
+		norm := [3]Card{opt[0].Face(), opt[1].Face(), opt[2].Face()}
+		if norm == key {
 			return opt, true
 		}
 	}

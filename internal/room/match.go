@@ -37,44 +37,50 @@ type MatchRoomMeta struct {
 type MatchPool interface {
 	UpsertRoom(ctx context.Context, meta MatchRoomMeta) error
 	RemoveRoom(ctx context.Context, roomID string) error
+	// SetReserve 记录匹配场退出后的座位预留，供重新匹配时优先回原房原座。
+	SetReserve(ctx context.Context, userID string, reserve MatchReserve, ttl time.Duration) error
+	// GetReserve 查询玩家的座位预留；不存在时 ok=false。
+	GetReserve(ctx context.Context, userID string) (MatchReserve, bool, error)
+	// ClearReserve 清理预留；仅当预留属于 roomID 时才删除，避免误删其他房间的预留。
+	ClearReserve(ctx context.Context, userID, roomID string) error
+}
+
+// MatchReserve 是匹配场退出后保留的座位信息。
+type MatchReserve struct {
+	RoomID string `json:"room_id"`
+	Seat   int    `json:"seat"`
+	NodeID string `json:"node_id"`
 }
 
 const (
-	defaultMatchRounds    = 4
+	// defaultMatchRounds 匹配场固定一场 1 局。
+	defaultMatchRounds = 1
+	// defaultMatchGameMode 匹配房固定玩法。
+	defaultMatchGameMode  = "classic"
 	matchMetaHeartbeat    = 5 * time.Second
 	matchMetaTTL          = 30 * time.Second
 	matchPoolWriteTimeout = 500 * time.Millisecond
+	// matchWaitTimeout 是匹配场结算后等待继续/换桌/退出的最长时长，到点解散房间。
+	matchWaitTimeout = 5 * time.Minute
+	// matchReserveTTL 是匹配场退出后座位预留的兜底时长，避免异常退出长期占用。
+	matchReserveTTL = 30 * time.Minute
 )
 
-// MatchFingerprint 返回匹配请求的池指纹，网关与房间节点必须使用同一算法。
-func MatchFingerprint(req *daerapi.MatchRoomRequest) string {
-	gameMode := req.GetGameMode()
-	if gameMode == "" {
-		gameMode = "classic"
-	}
-	rounds := int(req.GetRounds())
-	if rounds <= 0 {
-		rounds = defaultMatchRounds
-	}
-	return matchFingerprint(gameMode, rounds, req.GetRules())
+// MatchFingerprint 返回匹配池的固定指纹：匹配房参数全部由服务端设置，
+// 所有玩家共享同一个匹配池，客户端传入的配置一律忽略。
+func MatchFingerprint(_ *daerapi.MatchRoomRequest) string {
+	return matchFingerprint(defaultMatchGameMode, defaultMatchRounds, nil)
 }
 
-// normalizeMatchRequest 补齐匹配房默认配置，并返回其指纹与线格式。
-func normalizeMatchRequest(req *daerapi.MatchRoomRequest) (string, int, *daerapi.GameRuleConfig, string, []byte) {
-	gameMode := req.GetGameMode()
-	if gameMode == "" {
-		gameMode = "classic"
-	}
-	rounds := int(req.GetRounds())
-	if rounds <= 0 {
-		rounds = defaultMatchRounds
-	}
-	rules := req.GetRules()
+// normalizeMatchRequest 使用服务端固定配置构造匹配房参数，返回其指纹与线格式。
+func normalizeMatchRequest(_ *daerapi.MatchRoomRequest) (string, int, *daerapi.GameRuleConfig, string, []byte) {
+	gameMode := defaultMatchGameMode
+	rounds := defaultMatchRounds
+	rules := (*daerapi.GameRuleConfig)(nil)
 	fingerprint := matchFingerprint(gameMode, rounds, rules)
 	normalized := &daerapi.MatchRoomRequest{
 		GameMode: gameMode,
 		Rounds:   int32(rounds),
-		Rules:    rules,
 	}
 	encoded, _ := proto.MarshalOptions{Deterministic: true}.Marshal(normalized)
 	return gameMode, rounds, rules, fingerprint, encoded
@@ -102,7 +108,7 @@ func matchRules(rules *daerapi.GameRuleConfig) game.RuleConfig {
 	return cfg
 }
 
-// newMatchRoom 构造匹配房：无房主、固定 3 人，默认一场 4 局。
+// newMatchRoom 构造匹配房：无房主、固定 3 人、一场 1 局，参数全部由服务端设置。
 func newMatchRoom(id string, epoch uint16, conn Conn, req *daerapi.MatchRoomRequest, opts Options) (*Room, error) {
 	gameMode, rounds, rulesProto, fingerprint, encoded := normalizeMatchRequest(req)
 	rules := matchRules(rulesProto)
@@ -113,8 +119,6 @@ func newMatchRoom(id string, epoch uint16, conn Conn, req *daerapi.MatchRoomRequ
 		GameMode: gameMode,
 		Rounds:   int32(rounds),
 		Rules:    rulesProto,
-		Lat:      req.GetLat(),
-		Lng:      req.GetLng(),
 	}
 	r := newRoom(id, epoch, conn, createReq, rules, opts)
 	// 匹配房没有房主，避免房主解散/离线逻辑误伤整桌。
@@ -191,5 +195,30 @@ func (r *Room) removeMatchLocked() {
 	defer cancel()
 	if err := r.opts.MatchPool.RemoveRoom(ctx, r.id); err != nil {
 		r.log.Warn("remove match room failed", "error", err)
+	}
+}
+
+// setReserveLocked 记录匹配场退出后的座位预留，供重新匹配时优先回到原房原座。
+func (r *Room) setReserveLocked(m *member) {
+	if !r.isMatch || r.opts.MatchPool == nil || m == nil || m.isBot {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), matchPoolWriteTimeout)
+	defer cancel()
+	reserve := MatchReserve{RoomID: r.id, Seat: m.seat, NodeID: r.opts.NodeID}
+	if err := r.opts.MatchPool.SetReserve(ctx, m.userID, reserve, matchReserveTTL); err != nil {
+		r.log.Warn("set match reserve failed", "user_id", m.userID, "error", err)
+	}
+}
+
+// clearReserveLocked 清理本房间的座位预留；其他房间的预留不会被误删。
+func (r *Room) clearReserveLocked(userID string) {
+	if !r.isMatch || r.opts.MatchPool == nil || userID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), matchPoolWriteTimeout)
+	defer cancel()
+	if err := r.opts.MatchPool.ClearReserve(ctx, userID, r.id); err != nil {
+		r.log.Warn("clear match reserve failed", "user_id", userID, "error", err)
 	}
 }

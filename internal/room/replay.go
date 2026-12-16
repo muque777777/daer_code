@@ -1,6 +1,10 @@
 package room
 
-import "github.com/muque777777/daer_code/internal/protocol"
+import (
+	"time"
+
+	"github.com/muque777777/daer_code/internal/protocol"
+)
 
 // replayEvent 是环形缓冲中的一条下行事件。
 // 广播事件只保存一份 payload；私发事件按座位保存，补发时只取该座位可见的那份。
@@ -33,11 +37,17 @@ func (r *Room) resumeLocked(conn Conn, epoch, lastSeq uint32) error {
 	}
 	m.conn = conn
 	m.sessionID = conn.SessionID()
+	m.connID = connID(conn)
+	// 重连即恢复在线：清除掉线标记，取消断线自动托管，避免服务端继续代打。
+	m.offlineSince = time.Time{}
+	m.trusteeAuto = false
 	r.lastActionAt = r.opts.Now()
 	if uint32(r.epoch) == epoch {
 		r.replayFromLocked(m, lastSeq)
 	}
 	r.sendSnapshot(m)
+	// 托管状态可能已随重连清除，放在补发之后广播，保证下行 seq 单调递增。
+	r.broadcastRoomState()
 	return nil
 }
 

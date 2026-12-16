@@ -54,12 +54,35 @@ func (e *Engine) RecommendationFor(seat int) *Recommendation {
 	}
 	switch e.turn.phase {
 	case PhaseDeclaring:
-		if p.DeclareResponded || !e.CanDeclareBao(seat) {
+		switch e.declare.stage {
+		case DeclareStageSpecial:
+			if !e.declare.specialPending[seat] {
+				return nil
+			}
+			return &Recommendation{
+				Action: RecommendSelfDrawWin,
+				Reason: "满足摆牌条件，建议摆牌结算",
+				Score:  300000,
+			}
+		case DeclareStageBao:
+			if !e.declare.baoPending[seat] || !e.CanDeclareBao(seat) {
+				return nil
+			}
+			return &Recommendation{
+				Action: RecommendDeclareBao,
+				Reason: "手牌已下叫，建议爆牌（叫牌）",
+				Score:  250000,
+			}
+		default:
+			return nil
+		}
+	case PhaseDealerBao:
+		if seat != e.dealer || !e.declare.dealerBaoPending || !e.CanDeclareBao(seat) {
 			return nil
 		}
 		return &Recommendation{
 			Action: RecommendDeclareBao,
-			Reason: "手牌已下叫，建议爆牌（叫牌）",
+			Reason: "首舍后已下叫，可以补爆牌",
 			Score:  250000,
 		}
 	case PhaseClaiming:
@@ -90,7 +113,9 @@ func (e *Engine) NeedsAction(seat int) bool {
 	}
 	switch e.turn.phase {
 	case PhaseDeclaring:
-		return !p.DeclareResponded
+		return !e.declareResponded(seat)
+	case PhaseDealerBao:
+		return seat == e.dealer && e.declare.dealerBaoPending
 	case PhaseClaiming:
 		if _, ok := e.claim.pending[seat]; !ok {
 			return false
@@ -327,14 +352,14 @@ func (e *Engine) discardCandidates(p *PlayerState, all []Card) []Card {
 	seen := make(map[Card]bool, len(source))
 	var out []Card
 	for _, c := range source {
-		if !c.Valid() || seen[c] {
+		if !c.Valid() || seen[c.Face()] {
 			continue
 		}
 		// 手牌中三张成坎不能拆；翻牌则必须打出，不受此限制。
-		if len(p.ExposedDraws) == 0 && counts[c] >= 3 {
+		if len(p.ExposedDraws) == 0 && counts[c.Face()] >= 3 {
 			continue
 		}
-		seen[c] = true
+		seen[c.Face()] = true
 		out = append(out, c)
 	}
 	sortHand(out)
@@ -457,7 +482,7 @@ func (e *Engine) visibleCards(seat int) map[Card]int {
 	visible := make(map[Card]int)
 	add := func(cards []Card) {
 		for _, c := range cards {
-			visible[c]++
+			visible[c.Face()]++
 		}
 	}
 	for _, p := range e.players {
@@ -471,11 +496,8 @@ func (e *Engine) visibleCards(seat int) map[Card]int {
 		}
 	}
 	add(e.claim.lastDiscard)
-	if e.settle.exposedWall.Valid() {
-		visible[e.settle.exposedWall]++
-	}
 	if e.settle.circleCard.Valid() {
-		visible[e.settle.circleCard]++
+		visible[e.settle.circleCard.Face()]++
 	}
 	return visible
 }
@@ -498,11 +520,11 @@ func uniqueFaces(cards []Card) []Card {
 	seen := make(map[Card]bool, len(cards))
 	var out []Card
 	for _, c := range cards {
-		if !c.Valid() || seen[c] {
+		if !c.Valid() || seen[c.Face()] {
 			continue
 		}
-		seen[c] = true
-		out = append(out, c)
+		seen[c.Face()] = true
+		out = append(out, c.Face())
 	}
 	sortHand(out)
 	return out

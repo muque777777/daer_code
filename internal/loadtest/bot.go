@@ -392,6 +392,16 @@ func (c *botClient) step(st *daerapi.GameState, lastDeclare *int64, done *atomic
 		if c.act(&daerapi.GameCmd{Body: &daerapi.GameCmd_Pass{Pass: &daerapi.PassRequest{}}}) {
 			done.Add(1)
 		}
+	case game.PhaseDealerBao.String():
+		// 庄家首舍后的补爆窗口：机器人按过处理，同一倒计时只发一次。
+		deadline := st.GetDeclareDeadlineMs()
+		if deadline == *lastDeclare {
+			return
+		}
+		*lastDeclare = deadline
+		if c.act(&daerapi.GameCmd{Body: &daerapi.GameCmd_Pass{Pass: &daerapi.PassRequest{}}}) {
+			done.Add(1)
+		}
 	case game.PhaseClaiming.String():
 		if opts := st.GetClaimOptions(); opts != nil {
 			if c.act(claimCommand(opts)) {

@@ -16,6 +16,17 @@ type Conn interface {
 	SendFrame(kind protocol.Kind, epoch uint16, seq uint32, payload []byte) error
 }
 
+// connID 返回连接级 ID，用于区分同一登录会话的多条连接。
+// 未实现 ConnID 的测试替身退回登录级 sessionID。
+func connID(conn Conn) string {
+	if c, ok := conn.(interface{ ConnID() string }); ok {
+		if id := c.ConnID(); id != "" {
+			return id
+		}
+	}
+	return conn.SessionID()
+}
+
 // connNickname 读取连接携带的昵称；未实现该方法的连接返回空串。
 func connNickname(conn Conn) string {
 	if n, ok := conn.(interface{ Nickname() string }); ok {

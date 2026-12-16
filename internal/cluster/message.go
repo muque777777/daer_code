@@ -33,6 +33,8 @@ type Command struct {
 	From      string
 	UserID    string
 	SessionID string
+	// ConnID 是连接级标识，用于断线回调区分同一登录会话的多条连接。
+	ConnID string
 	// Nickname 是票据携带的展示昵称；房间属主节点据此渲染成员，避免再查库。
 	Nickname string
 	// AvatarURL 是票据携带的展示头像 URL，房间属主节点据此渲染成员。
@@ -41,16 +43,16 @@ type Command struct {
 	ClientMsgID string
 	RoomID      string
 	// Lat/Lng 是加入房间时的可选坐标，用于服务端位置相近校验。
-	Lat   float64
-	Lng   float64
+	Lat float64
+	Lng float64
 	// ClientIP 是网关握手时解析的客户端 IP，用于风控提示；跨节点透传。
 	ClientIP string
-	Op    string
-	Ready bool
-	Agree bool
-	Epoch uint32
-	Seq   uint32
-	Game  []byte
+	Op       string
+	Ready    bool
+	Agree    bool
+	Epoch    uint32
+	Seq      uint32
+	Game     []byte
 	// Create 是 proto 编码的 CreateRoomRequest，仅 OpCreate 使用。
 	Create []byte
 	// Match 是 proto 编码的 MatchRoomRequest，仅 OpCreateMatch 使用。
@@ -101,6 +103,7 @@ type envelope struct {
 	From      string  `json:"from,omitempty"`
 	UserID    string  `json:"user_id,omitempty"`
 	SessionID string  `json:"session_id,omitempty"`
+	ConnID    string  `json:"conn_id,omitempty"`
 	Nickname  string  `json:"nickname,omitempty"`
 	AvatarURL string  `json:"avatar_url,omitempty"`
 	ClientMsg string  `json:"client_msg_id,omitempty"`
@@ -125,4 +128,9 @@ type envelope struct {
 	Payload        []byte `json:"payload,omitempty"`
 	Code           int32  `json:"code,omitempty"`
 	Error          string `json:"error,omitempty"`
+	// Timestamp 是发送时间（Unix 秒），接收方据此限制消息新鲜度，抵御重放。
+	Timestamp int64 `json:"timestamp,omitempty"`
+	// Signature 是 HMAC-SHA256(secret, 除 signature 外的完整消息)，
+	// 防止能访问 Redis 的第三方伪造跨节点指令。
+	Signature string `json:"signature,omitempty"`
 }

@@ -21,4 +21,7 @@ package api
 //	9  新增风控提示事件（AntiCheatAlert）与匹配房位置风控字段。
 //	10 新增录音语音：VoiceRequest/VoiceEvent 扩展 voice_key、duration_ms、url；
 //	   RoomEvent 新增 voice_revoked（VoiceRevokedEvent）。
-const ProtocolVersion int32 = 10
+//	11 匹配场调整：一场固定 1 局、MatchRoomRequest 参数全部由服务端设置；
+//	   行牌中可退出并由服务端托管保留座位（RoomPlayer.left）；
+//	   RoomState 新增结算后等待截止时间 wait_deadline_ms。
+const ProtocolVersion int32 = 11

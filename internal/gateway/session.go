@@ -122,6 +122,9 @@ func (s *Session) UserID() string { return s.userID }
 
 func (s *Session) SessionID() string { return s.sessionID }
 
+// ConnID 返回连接级标识；同一 access token 重连时不变的是 SessionID，ConnID 每次不同。
+func (s *Session) ConnID() string { return s.connID }
+
 // ConnectedAt 返回会话建立时间。
 func (s *Session) ConnectedAt() time.Time { return s.connectedAt }
 
@@ -461,7 +464,8 @@ func (s *Session) dispatchRoom(frame protocol.Frame) error {
 		if body.Match == nil {
 			return errMalformedFrame
 		}
-		err = s.router.Match(s.ctx, s, body.Match)
+		// 匹配房参数全部由服务端设置（3 人 / 一场 1 局 / 默认规则），忽略客户端传参。
+		err = s.router.Match(s.ctx, s, &daerapi.MatchRoomRequest{})
 	case *daerapi.RoomCmd_ChangeTable:
 		err = s.router.ChangeTable(s.ctx, s)
 	case *daerapi.RoomCmd_SetTrustee:

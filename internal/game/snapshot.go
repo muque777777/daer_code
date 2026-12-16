@@ -25,7 +25,6 @@ type Snapshot struct {
 	ClaimExpiry       time.Time
 	ActionExpiry      time.Time
 	DeclareExpiry     time.Time
-	ExposedWallCard   Card
 	CircleCard        Card
 	ResultSeq         int
 	Result            *RoundResult
@@ -59,8 +58,7 @@ func (e *Engine) SnapshotCommon() Snapshot {
 		WallRemain: len(e.turn.wall), LastDiscard: append([]Card(nil), e.claim.lastDiscard...),
 		LastDiscardSeat: e.claim.lastDiscardSeat, LastCardIsDraw: e.turn.lastCardIsDraw,
 		ClaimExpiry: e.claim.expiry, ActionExpiry: e.turn.deadline, DeclareExpiry: e.DeclareExpiry(),
-		ExposedWallCard: e.settle.exposedWall,
-		CircleCard:      e.settle.circleCard, ResultSeq: e.settle.resultSeq,
+		CircleCard: e.settle.circleCard, ResultSeq: e.settle.resultSeq,
 		Result: cloneRoundResult(e.settle.result),
 	}
 	// 仅在本局结束时对外公示所有玩家手牌，避免行牌中经快照泄牌。
@@ -79,10 +77,28 @@ func (e *Engine) SnapshotCommon() Snapshot {
 			DiscardTags: append([]string(nil), p.DiscardTags...),
 			HasEntered:  p.HasEntered, NoChi: len(p.PassedChi) > 0, NoPeng: false,
 			ZhaoCount: p.ZhaoCount, QuadActionCount: p.QuadActionCount, Out: p.Out,
-			Bao: p.Bao, DeclareResponded: p.DeclareResponded,
+			Bao: p.Bao, DeclareResponded: e.declareResponded(p.Seat),
 		})
 	}
 	return snap
+}
+
+// declareResponded 按当前子阶段折算座位是否已表态，供前端展示与按钮控制。
+func (e *Engine) declareResponded(seat int) bool {
+	if e.turn.phase == PhaseDealerBao {
+		return !e.declare.dealerBaoPending || seat != e.dealer
+	}
+	if e.turn.phase != PhaseDeclaring {
+		return true
+	}
+	switch e.declare.stage {
+	case DeclareStageSpecial:
+		return !e.declare.specialPending[seat]
+	case DeclareStageBao:
+		return !e.declare.baoPending[seat]
+	default:
+		return true
+	}
 }
 
 // WithSeat 在公共快照基础上补全指定座位的私有字段。
@@ -97,7 +113,7 @@ func (e *Engine) WithSeat(base Snapshot, seat int) Snapshot {
 		if e.turn.current == seat && e.turn.phase == PhasePlaying && e.turn.awaiting {
 			snap.SelfQuadCards = quadCards(allCards(p))
 		}
-		// 开局声明阶段：下发尚未示众的起手垅，三家都可在庄家首牌前亮出。
+		// 开局声明阶段：起手垅已自动示众；此处保留兜底，避免恢复存档时漏亮。
 		if e.turn.phase == PhaseDeclaring && len(p.dealtQuads) > 0 {
 			cards := make([]Card, 0, len(p.dealtQuads))
 			for card := range p.dealtQuads {
@@ -106,11 +122,15 @@ func (e *Engine) WithSeat(base Snapshot, seat int) Snapshot {
 			sortHand(cards)
 			snap.SelfQuadCards = cards
 		}
-		if e.turn.opening {
-			_, snap.SelfCanSpecialWin = e.openingSpecial(seat)
+		// 摆牌只在庄家首摸之前、且当前正等待该座位表态时开放。
+		if e.turn.phase == PhaseDeclaring && e.declare.stage == DeclareStageSpecial {
+			snap.SelfCanSpecialWin = e.declare.specialPending[seat]
 		}
-		if e.turn.phase == PhaseDeclaring {
-			snap.SelfCanDeclareBao = e.CanDeclareBao(seat)
+		switch {
+		case e.turn.phase == PhaseDeclaring && e.declare.stage == DeclareStageBao:
+			snap.SelfCanDeclareBao = e.declare.baoPending[seat]
+		case e.turn.phase == PhaseDealerBao:
+			snap.SelfCanDeclareBao = e.declare.dealerBaoPending && seat == e.dealer
 		}
 		if opts, ok := e.claim.pending[seat]; ok && e.turn.phase == PhaseClaiming {
 			snap.ClaimOptions = cloneClaimOptions(&opts)
