@@ -75,6 +75,10 @@ type Options struct {
 	OnMemberRemoved func(userID, roomID string)
 	// History 负责把每局结算与行牌记录落库；为空时关闭历史写入。
 	History HistoryStore
+	// TestDeals 提供测试比赛标记与测试房发牌配置；为空时关闭预设手牌。
+	TestDeals TestDealStore
+	// RoundDeals 保存每局开局牌堆，供后台按 round_id 复用；为空时跳过。
+	RoundDeals RoundDealStore
 	// RiskHistory 负责风控历史比对与提示落库；为空时只做本地 IP/位置评分。
 	RiskHistory RiskHistory
 	// VoiceValidate 在录音语音广播前校验 voice_key 的归属与状态；nil 时只做格式校验。
@@ -241,8 +245,10 @@ type Room struct {
 	lastResult   int
 	roundID      string
 
-	// 训练房：1 真人 + 2 机器人，机器人明示身份并跨场次常驻。
+	// training 表示训练房：1 真人 + 2 机器人，机器人明示身份并跨场次常驻。
 	training bool
+	// isTest 表示房间归属后台标记的测试比赛，可应用预设手牌。
+	isTest bool
 	// 匹配房：无房主，固定 3 人；一场结束后保留房间重新准备。
 	isMatch          bool
 	matchFingerprint string
@@ -864,6 +870,11 @@ func (r *Room) startGame() error {
 	engine.SetDeclareTimeout(r.opts.DeclareTimeout)
 	engine.SetClaimTimeout(r.opts.ClaimTimeout)
 	engine.SetTurnTimeout(r.opts.TurnTimeout)
+	// 测试房在发牌前注入后台配置的牌堆；无效配置回退随机发牌。
+	dealPreset := ""
+	if r.isTest {
+		dealPreset = r.applyTestDeal(engine, dealer)
+	}
 	if err := engine.Start(); err != nil {
 		r.round--
 		r.status = StatusWaiting
@@ -880,6 +891,7 @@ func (r *Room) startGame() error {
 		r.sessionSettled = false
 		r.lastSession = nil
 	}
+	r.recordRoundDeal(dealPreset)
 	r.lastActionAt = r.opts.Now()
 	r.log.Info("round started", "round", r.round, "dealer", r.nextDeal, "round_id", r.roundID)
 

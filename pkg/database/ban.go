@@ -4,31 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 )
-
-// userBanMigration 记录账号封禁状态并保留封禁/解封审计。
-// daer_users 上的 banned_at/ban_until 是实时鉴权依据，daer_user_bans 只用于追溯。
-var userBanMigration = migration{version: 15, statements: []string{
-	`ALTER TABLE daer_users
-		ADD COLUMN IF NOT EXISTS banned_at TIMESTAMPTZ,
-		ADD COLUMN IF NOT EXISTS ban_until TIMESTAMPTZ,
-		ADD COLUMN IF NOT EXISTS ban_reason TEXT NOT NULL DEFAULT ''`,
-	`CREATE TABLE IF NOT EXISTS daer_user_bans (
-		id BIGSERIAL PRIMARY KEY,
-		user_id INTEGER NOT NULL REFERENCES daer_users(user_id) ON DELETE CASCADE,
-		action TEXT NOT NULL,
-		reason TEXT NOT NULL DEFAULT '',
-		operator TEXT NOT NULL DEFAULT '',
-		source_ip TEXT NOT NULL DEFAULT '',
-		expires_at TIMESTAMPTZ,
-		created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-	)`,
-	`CREATE INDEX IF NOT EXISTS idx_daer_user_bans_user
-		ON daer_user_bans (user_id, created_at DESC)`,
-}}
 
 // UserBanRecord 是一条封禁/解封审计记录。
 type UserBanRecord struct {
@@ -51,27 +29,29 @@ func (s *Store) BanUser(ctx context.Context, userID, reason, operator, sourceIP 
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	row := tx.QueryRowContext(ctx, `UPDATE daer_users
-		SET banned_at = now(), ban_until = $2, ban_reason = $3
-		WHERE user_id = $1
-		RETURNING `+userColumns, userID, until, reason)
-	user, err := scanUser(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return User{}, ErrUserNotFound
+	if _, err = s.lockUser(ctx, tx, userID); err != nil {
+		return User{}, err
 	}
-	if err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE daer_users
+		SET banned_at = UTC_TIMESTAMP(6), ban_until = ?, ban_reason = ?
+		WHERE user_id = ?`, until, reason, userID); err != nil {
 		return User{}, err
 	}
 
 	if _, err = tx.ExecContext(ctx, `INSERT INTO daer_user_bans
 		(user_id, action, reason, operator, source_ip, expires_at)
-		VALUES ($1, 'ban', $2, $3, $4, $5)`,
+		VALUES (?, 'ban', ?, ?, ?, ?)`,
 		userID, reason, operator, sourceIP, until); err != nil {
 		return User{}, err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE daer_refresh_tokens
-		SET revoked_at = now()
-		WHERE user_id = $1 AND revoked_at IS NULL`, userID); err != nil {
+		SET revoked_at = UTC_TIMESTAMP(6)
+		WHERE user_id = ? AND revoked_at IS NULL`, userID); err != nil {
+		return User{}, err
+	}
+
+	user, err := s.lockUser(ctx, tx, userID)
+	if err != nil {
 		return User{}, err
 	}
 	if err = tx.Commit(); err != nil {
@@ -88,22 +68,24 @@ func (s *Store) UnbanUser(ctx context.Context, userID, reason, operator, sourceI
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	row := tx.QueryRowContext(ctx, `UPDATE daer_users
-		SET banned_at = NULL, ban_until = NULL, ban_reason = ''
-		WHERE user_id = $1
-		RETURNING `+userColumns, userID)
-	user, err := scanUser(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return User{}, ErrUserNotFound
+	if _, err = s.lockUser(ctx, tx, userID); err != nil {
+		return User{}, err
 	}
-	if err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE daer_users
+		SET banned_at = NULL, ban_until = NULL, ban_reason = ''
+		WHERE user_id = ?`, userID); err != nil {
 		return User{}, err
 	}
 
 	if _, err = tx.ExecContext(ctx, `INSERT INTO daer_user_bans
 		(user_id, action, reason, operator, source_ip)
-		VALUES ($1, 'unban', $2, $3, $4)`,
+		VALUES (?, 'unban', ?, ?, ?)`,
 		userID, reason, operator, sourceIP); err != nil {
+		return User{}, err
+	}
+
+	user, err := s.lockUser(ctx, tx, userID)
+	if err != nil {
 		return User{}, err
 	}
 	if err = tx.Commit(); err != nil {
@@ -112,11 +94,23 @@ func (s *Store) UnbanUser(ctx context.Context, userID, reason, operator, sourceI
 	return user, nil
 }
 
+// lockUser 在事务内读取并锁定用户行，不存在时返回 ErrUserNotFound。
+func (s *Store) lockUser(ctx context.Context, tx *sql.Tx, userID string) (User, error) {
+	row := tx.QueryRowContext(ctx, `SELECT `+userColumns+` FROM daer_users
+		WHERE user_id = ? FOR UPDATE`, userID)
+	u, err := scanUser(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, ErrUserNotFound
+	}
+	return u, err
+}
+
 // IsUserBanned 判断账号当前是否处于封禁期，供网关握手前复核。
 func (s *Store) IsUserBanned(ctx context.Context, userID string) (bool, error) {
 	var banned bool
-	err := s.db.QueryRowContext(ctx, `SELECT banned_at IS NOT NULL AND (ban_until IS NULL OR ban_until > now())
-		FROM daer_users WHERE user_id = $1`, userID).Scan(&banned)
+	err := s.db.QueryRowContext(ctx, `SELECT banned_at IS NOT NULL
+			AND (ban_until IS NULL OR ban_until > UTC_TIMESTAMP(6))
+		FROM daer_users WHERE user_id = ?`, userID).Scan(&banned)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, ErrUserNotFound
 	}
@@ -134,14 +128,14 @@ func (s *Store) BannedUserIDs(ctx context.Context, userIDs []string) ([]string, 
 	placeholders := make([]string, len(userIDs))
 	args := make([]any, len(userIDs))
 	for i, userID := range userIDs {
-		placeholders[i] = fmt.Sprintf("$%d", i+1)
+		placeholders[i] = "?"
 		args[i] = userID
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT user_id
 		FROM daer_users
 		WHERE user_id IN (`+strings.Join(placeholders, ", ")+`)
 			AND banned_at IS NOT NULL
-			AND (ban_until IS NULL OR ban_until > now())`, args...)
+			AND (ban_until IS NULL OR ban_until > UTC_TIMESTAMP(6))`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -162,14 +156,14 @@ func (s *Store) BannedUserIDs(ctx context.Context, userIDs []string) ([]string, 
 func (s *Store) ListUserBans(ctx context.Context, userID string, page, pageSize int) ([]UserBanRecord, int, error) {
 	page, pageSize = normalizePage(page, pageSize)
 	var total int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM daer_user_bans WHERE user_id = $1`, userID).Scan(&total); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM daer_user_bans WHERE user_id = ?`, userID).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, user_id, action, reason, operator, source_ip, expires_at, created_at
 		FROM daer_user_bans
-		WHERE user_id = $1
+		WHERE user_id = ?
 		ORDER BY created_at DESC, id DESC
-		LIMIT $2 OFFSET $3`, userID, pageSize, (page-1)*pageSize)
+		LIMIT ? OFFSET ?`, userID, pageSize, (page-1)*pageSize)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -251,6 +251,10 @@ type Engine struct {
 	rng     *rand.Rand
 	players []*PlayerState
 	dealer  int
+	// deck 是后台预设的完整牌堆；非空时 Start 不再洗牌。
+	deck []Card
+	// initialDeck 保存本局实际发出的完整牌堆，用于发牌记录与复盘。
+	initialDeck []Card
 
 	turn    turnState
 	claim   claimState
@@ -301,6 +305,21 @@ func (e *Engine) SetDeclareTimeout(d time.Duration) { e.declare.timeout = d }
 // SetCircleCard 设置本局圈牌；由房间按跨局圈序传入，未设置时默认首圈大贰。
 func (e *Engine) SetCircleCard(card Card) { e.settle.circleCard = card }
 
+// SetDeck 注入预设牌堆（80 张，已按座位与牌墙排列）；Start 时跳过洗牌。
+// 牌堆非法时忽略注入并返回错误，由调用方决定是否回退随机发牌。
+func (e *Engine) SetDeck(cards []Card) error {
+	if err := ValidateDeck(cards); err != nil {
+		return err
+	}
+	e.deck = append([]Card(nil), cards...)
+	return nil
+}
+
+// InitialDeck 返回本局实际发出的完整牌堆（三家手牌 + 牌墙）；未发牌时为空。
+func (e *Engine) InitialDeck() []Card {
+	return append([]Card(nil), e.initialDeck...)
+}
+
 // Start 洗牌发牌：三家各 20 张、底牌 20 张，随后进入开局声明阶段。
 // 有人可爆牌或持有起手垅时，必须先完成爆牌与垅示众；否则直接由庄家补牌起手。
 // 声明结束时庄家未爆牌补摸 1 张底牌；有 2 个及以上垅的玩家各补摸 1 张。
@@ -312,9 +331,16 @@ func (e *Engine) Start() error {
 		return err
 	}
 	deck := NewDeck()
-	Shuffle(deck, e.rng)
-	// 每局小一、大拾各有一张带二维码，洗牌后指定，保证随机分布。
-	MarkQRCards(deck)
+	if len(e.deck) == 80 {
+		deck = append([]Card(nil), e.deck...)
+		// 预设牌堆可能只标了其中一张码牌，补齐小一与大拾各一张。
+		EnsureQRCards(deck)
+	} else {
+		Shuffle(deck, e.rng)
+		// 每局小一、大拾各有一张带二维码，洗牌后指定，保证随机分布。
+		MarkQRCards(deck)
+	}
+	e.initialDeck = append([]Card(nil), deck...)
 	idx := 0
 	for seat := range e.players {
 		const count = 20

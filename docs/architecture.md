@@ -1,6 +1,6 @@
 # 后端架构说明
 
-本文描述泸州大贰 Go 后端在多进程部署形态下的结构：`meta` / `gateway` / `room` 三类进程 + PostgreSQL / Redis 两个依赖，以及房间路由、故障恢复与运维方式。
+本文描述泸州大贰 Go 后端在多进程部署形态下的结构：`meta` / `gateway` / `room` 三类进程 + MySQL / Redis 两个依赖，以及房间路由、故障恢复与运维方式。
 
 ## 1. 进程角色
 
@@ -72,7 +72,7 @@ internal/
 └── protocol/             WS 二进制帧格式
 pkg/
 ├── cache/                Redis：票据、房间快照
-└── database/             PostgreSQL DAO 与建表
+└── database/             MySQL DAO 与建表
 ```
 
 职责边界：
@@ -86,8 +86,8 @@ pkg/
 
 ```
 docker compose
-├── postgres:16.8   :5432   （账号、牌局历史）
-└── redis:7.4       :16379  （票据、房间快照、节点与属主、Pub/Sub）
+├── mysql:8.4       :3306   （账号、牌局历史）
+└── redis:7.4       :6379   （票据、房间快照、节点与属主、Pub/Sub）
 
 nginx 边缘层（对外只暴露 3 个端口）
 ├── :18080  -> meta 实例池     18090, 18095 ...
@@ -122,7 +122,7 @@ DAER_GATEWAY_INSTANCES=2 \
 DAER_ROOM_INSTANCES=3 ./scripts/stack-up.sh              # 本地多实例联调
 DAER_WITH_NGINX=0 ./scripts/stack-up.sh                  # 关闭 nginx，直接暴露应用端口
 ./scripts/stack-down.sh                                  # 停 nginx + 全部应用进程
-./scripts/stack-down.sh --with-deps                      # 连 postgres/redis 一起停
+./scripts/stack-down.sh --with-deps                      # 连 mysql/redis 一起停
 ```
 
 默认（`DAER_WITH_NGINX=1`）的端口分配：
@@ -165,7 +165,7 @@ DAER_WITH_NGINX=0 ./scripts/stack-up.sh                  # 关闭 nginx，直接
 | `DAER_GATEWAY_ADDR` | gateway 监听地址 |
 | `DAER_ADMIN_ADDR` | 管理后台监听地址，仅 room / all 生效 |
 | `REDIS_ADDRESS` / `REDIS_PASSWORD` | Redis 连接参数 |
-| `DAER_DATABASE_URL` | PostgreSQL 连接串 |
+| `DAER_DATABASE_URL` | MySQL 连接串（utf8mb4、UTC、READ-COMMITTED） |
 
 完整示例见 [configs/.env.example](../configs/.env.example)。
 

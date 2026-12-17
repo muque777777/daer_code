@@ -136,6 +136,41 @@
     transition: opacity .2s; pointer-events: none; z-index: 60; max-width: 420px;
   }
   .toast.show { opacity: 1; }
+  .deal-editor { display: none; margin-top: 12px; }
+  .deal-editor.open { display: block; }
+  .deal-board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .deal-hand { border: 1px dashed var(--line); border-radius: 10px; padding: 8px; min-height: 120px; }
+  .deal-hand.target { border-color: var(--accent); box-shadow: inset 0 0 0 1px rgba(79,140,255,.45); }
+  .deal-hand.target .deal-hand-head b { color: var(--accent); }
+  .deal-wall-box { margin-top: 10px; border: 1px solid var(--line); border-radius: 10px; padding: 8px; }
+  .deal-wall-box.drop-target, .deal-hand.drop-target { border-color: var(--accent); background: rgba(79,140,255,.08); }
+  .deal-hand-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  .deal-hand-head b { color: var(--text); font-size: 13px; }
+  .deal-hand-head .hint { color: var(--accent); }
+  .deal-hand-cards { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 4px; }
+  .deal-wall-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(34px, 1fr)); gap: 4px; max-height: 238px; overflow-y: auto; }
+  .game-card {
+    position: relative; display: flex; align-items: center; justify-content: center;
+    height: 40px; border: 1px solid var(--line); border-radius: 6px;
+    background: rgba(255,255,255,.04); font-size: 12px; cursor: pointer;
+    user-select: none; min-width: 0; overflow: hidden;
+  }
+  .game-card.red { color: var(--red); }
+  .game-card.dragging { opacity: .3; }
+  .game-card.qr {
+    border-color: var(--yellow); background: rgba(210,153,34,.16);
+    box-shadow: inset 0 0 0 1px rgba(210,153,34,.55);
+    padding-bottom: 10px;
+  }
+  .game-card .code {
+    position: absolute; left: 0; right: 0; bottom: 0; text-align: center;
+    font-style: normal; font-size: 8px; line-height: 10px; padding: 0;
+    border-radius: 0 0 5px 5px; background: var(--yellow); color: #111;
+  }
+  .deal-slot-empty { border: 1px dashed var(--line); border-radius: 6px; height: 40px; opacity: .45; }
+  .deal-wall-cards .game-card { height: 34px; font-size: 11px; }
+  .room-chip { margin-right: 6px; cursor: pointer; }
+  .room-chip.active { border-color: var(--accent); color: var(--text); background: rgba(79,140,255,.16); }
   @media (max-width: 980px) {
     .cards { grid-template-columns: repeat(2, 1fr); }
     main { padding: 16px 14px 40px; }
@@ -187,6 +222,7 @@
     <button class="tab" data-tab="sessions">场次查询</button>
     <button class="tab" data-tab="recharge">充值情况</button>
     <button class="tab" data-tab="users">用户查询</button>
+    <button class="tab" data-tab="preset">预设手牌</button>
     <button class="tab" data-tab="nodes">集群节点</button>
   </nav>
 
@@ -354,6 +390,84 @@
     <div class="detail" id="user-detail"></div>
   </section>
 
+  <section class="tab-body" id="tab-preset">
+    <div class="panel">
+      <div class="panel-head">
+        <h2>测试比赛</h2>
+        <span class="muted">测试比赛下的房间才能应用预设手牌，其他房间不受影响</span>
+      </div>
+      <form class="toolbar" id="test-comp-form">
+        <input id="test-comp-id" placeholder="比赛 ID（6 位）" style="min-width:220px" />
+        <button class="primary" type="submit">添加测试比赛</button>
+        <button class="ghost" type="button" id="test-comp-refresh">刷新</button>
+      </form>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>比赛 ID</th><th>测试房</th><th>操作</th></tr></thead>
+          <tbody id="test-comp-body"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <h2>房间发牌</h2>
+        <span class="muted" id="deal-room-label">请先在上方选择测试房</span>
+      </div>
+      <div class="toolbar">
+        <select id="deal-mode">
+          <option value="preset">内置预设</option>
+          <option value="custom">自定义牌堆</option>
+        </select>
+        <select id="deal-preset"></select>
+        <label class="muted"><input type="checkbox" id="deal-rotate" checked /> 按实际庄家旋转</label>
+        <button class="ghost" type="button" id="deal-load-preset">载入内置预设</button>
+        <button class="ghost" type="button" id="deal-reset" title="清空三家手牌，80 张牌全部放回牌墙并清除二维码标记">重置发牌</button>
+        <button class="ghost" type="button" id="deal-validate">校验牌堆</button>
+        <button class="primary" type="button" id="deal-save">保存（下一局生效）</button>
+        <button class="ghost" type="button" id="deal-clear">清除配置</button>
+        <button class="ghost" type="button" id="deal-source">使用当前局</button>
+        <button class="ghost" type="button" id="deal-log-btn">发牌记录</button>
+      </div>
+      <div class="deal-editor" id="deal-editor">
+        <div class="deal-board" id="deal-board"></div>
+        <div class="deal-wall-box" id="deal-wall-box">
+          <div class="deal-hand-head">
+            <b>牌墙</b>
+            <span id="deal-wall-count">0 张</span>
+            <span class="hint">从左到右为摸牌顺序，点击自动填入手牌；右键一或拾可切换二维码标记</span>
+          </div>
+          <div class="deal-wall-cards" id="deal-wall-cards"></div>
+        </div>
+        <div class="muted" id="deal-meta" style="margin-top:6px"></div>
+      </div>
+      <div class="detail" id="deal-log"></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <h2>预设手牌库</h2>
+        <div class="toolbar" style="margin:0">
+          <input id="preset-q" placeholder="名称 / 备注" />
+          <button class="ghost" type="button" id="preset-search">搜索</button>
+        </div>
+      </div>
+      <div class="toolbar">
+        <input id="preset-name" placeholder="预设名称" style="min-width:180px" />
+        <input id="preset-note" placeholder="备注" style="min-width:180px" />
+        <button class="primary" type="button" id="preset-save">保存当前牌堆为预设</button>
+        <input id="preset-round" placeholder="牌局记录 ID（round_id）" style="min-width:240px" />
+        <button class="ghost" type="button" id="preset-import">按牌局导入</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>ID</th><th>名称</th><th>来源</th><th>庄家</th><th>更新时间</th><th>操作</th></tr></thead>
+          <tbody id="preset-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
   <section class="tab-body" id="tab-nodes">
     <div class="toolbar"><button class="ghost" id="nodes-refresh">刷新</button></div>
     <div class="table-wrap">
@@ -392,6 +506,7 @@
     users: { page: 1, size: 20, q: "" },
     recharge: { granularity: "5m", page: 1, size: 20, q: "", status: "", from: "", to: "", points: [], summary: {}, range: null },
     billing: { userID: "", type: "recharge", page: 1, size: 5, target: null },
+    preset: { comps: [], competitionID: "", roomID: "", mode: "preset", hands: [[], [], []], wall: [], presets: [], drag: null },
   };
 
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({
@@ -1307,6 +1422,502 @@
     return (from ? fmt(from) : "最早") + " ~ " + (to ? fmt(to) : "现在");
   }
 
+  const PRESET_LABELS = {
+    tianhu: "天胡", black: "黑摆", three: "三拢四坎", kun: "困牌", red: "红底", circle: "圈牌", qr: "二维码",
+  };
+  const CARD_FACES = (() => {
+    const lower = "一二三四五六七八九十";
+    const upper = "壹贰叁肆伍陆柒捌玖拾";
+    const faces = [];
+    for (const [suit, chars] of [[1, lower], [2, upper]]) {
+      for (let rank = 1; rank <= 10; rank++) {
+        faces.push({ suit, rank, text: chars[rank - 1] });
+      }
+    }
+    return faces;
+  })();
+  const cardKey = (suit, rank) => suit + ":" + rank;
+  const presetLabel = (name) => PRESET_LABELS[name] ? PRESET_LABELS[name] + "（" + name + "）" : (name || "-");
+
+  const SEAT_LABELS = ["庄家", "下家", "上家"];
+  const CARD_LABELS = new Map(CARD_FACES.map((face) => [cardKey(face.suit, face.rank), face.text]));
+
+  function defaultDeck() {
+    const deck = [];
+    for (const face of CARD_FACES) {
+      for (let i = 0; i < 4; i++) deck.push({ Suit: face.suit, Rank: face.rank, QR: false });
+    }
+    return deck;
+  }
+
+  function compareCards(a, b) {
+    return (a.Suit - b.Suit) || (a.Rank - b.Rank);
+  }
+
+  function cardIsRed(card) {
+    return card.Rank === 2 || card.Rank === 7 || card.Rank === 10;
+  }
+
+  function insertSorted(hand, card) {
+    hand.push(card);
+    hand.sort(compareCards);
+  }
+
+  function firstOpenSeat() {
+    for (let seat = 0; seat < 3; seat++) {
+      if (state.preset.hands[seat].length < 20) return seat;
+    }
+    return -1;
+  }
+
+  function dealComplete() {
+    return state.preset.hands.every((hand) => hand.length === 20) && state.preset.wall.length === 20;
+  }
+
+  function collectDeck() {
+    return [...state.preset.hands[0], ...state.preset.hands[1], ...state.preset.hands[2], ...state.preset.wall];
+  }
+
+  function cardAt(ref) {
+    if (ref.zone === "wall") return state.preset.wall[ref.index] || null;
+    const hand = state.preset.hands[ref.seat];
+    return hand ? hand[ref.index] || null : null;
+  }
+
+  function setCardAt(ref, card) {
+    if (ref.zone === "wall") {
+      state.preset.wall[ref.index] = card;
+    } else {
+      state.preset.hands[ref.seat][ref.index] = card;
+    }
+  }
+
+  function takeCard(ref) {
+    if (ref.zone === "wall") return state.preset.wall.splice(ref.index, 1)[0] || null;
+    return state.preset.hands[ref.seat].splice(ref.index, 1)[0] || null;
+  }
+
+  function cardHTML(card, zone, seat, index) {
+    const label = CARD_LABELS.get(cardKey(card.Suit, card.Rank)) || "?";
+    const classes = ["game-card"];
+    if (cardIsRed(card)) classes.push("red");
+    if (card.QR) classes.push("qr");
+    const code = card.QR ? '<em class="code">二维码</em>' : "";
+    return `<div class="${classes.join(" ")}" draggable="true" data-zone="${zone}" data-seat="${seat}" data-index="${index}" title="${label}${card.QR ? "（二维码）" : ""}">${label}${code}</div>`;
+  }
+
+  function renderPresetDeck() {
+    const target = firstOpenSeat();
+    $("#deal-board").innerHTML = [0, 1, 2].map((seat) => {
+      const hand = state.preset.hands[seat];
+      const cards = hand.map((card, index) => cardHTML(card, "hand", seat, index)).join("");
+      const empty = Array.from({ length: 20 - hand.length }, () => '<span class="deal-slot-empty"></span>').join("");
+      const classes = seat === target ? "deal-hand target" : "deal-hand";
+      const hint = seat === target ? '<span class="hint">点击牌墙填入</span>' : "";
+      return `<div class="${classes}" data-seat="${seat}">
+        <div class="deal-hand-head"><b>${SEAT_LABELS[seat]}</b>${hint}<span>${hand.length}/20</span></div>
+        <div class="deal-hand-cards">${cards}${empty}</div>
+      </div>`;
+    }).join("");
+    $("#deal-wall-cards").innerHTML = state.preset.wall.length
+      ? state.preset.wall.map((card, index) => cardHTML(card, "wall", -1, index)).join("")
+      : '<span class="muted">牌墙已空</span>';
+    $("#deal-wall-count").textContent = `${state.preset.wall.length} 张`;
+    renderDealMeta(target);
+  }
+
+  function renderDealMeta(target) {
+    const deck = collectDeck();
+    const counts = {};
+    deck.forEach((card) => {
+      const key = cardKey(card.Suit, card.Rank);
+      counts[key] = (counts[key] || 0) + 1;
+    });
+    const overflow = Object.values(counts).filter((count) => count > 4).length;
+    const meta = $("#deal-meta");
+    if (overflow) {
+      meta.textContent = `有 ${overflow} 个牌面超过 4 张，请调整后再保存`;
+      meta.style.color = "var(--red)";
+      return;
+    }
+    if (dealComplete()) {
+      meta.textContent = "三家各 20 张、牌墙 20 张，共 80 张，牌面合法";
+      meta.style.color = "var(--muted)";
+      return;
+    }
+    const progress = `庄家 ${state.preset.hands[0].length}/20 · 下家 ${state.preset.hands[1].length}/20 · 上家 ${state.preset.hands[2].length}/20 · 牌墙 ${state.preset.wall.length} 张`;
+    const locked = target < 0 ? "；三家手牌已满，点击牌墙不再填入，仍可拖拽换牌" : "";
+    meta.textContent = `${progress}，共 ${deck.length}/80 张${locked}`;
+    meta.style.color = "var(--muted)";
+  }
+
+  // resetDealBoard 回到初始状态：80 张全部在牌墙，三家手牌为空。
+  function resetDealBoard(open = true) {
+    state.preset.hands = [[], [], []];
+    state.preset.wall = defaultDeck();
+    state.preset.drag = null;
+    renderPresetDeck();
+    if (open) $("#deal-editor").classList.add("open");
+  }
+
+  function fillPresetDeck(cards, open = true) {
+    if (!Array.isArray(cards) || cards.length !== 80) {
+      resetDealBoard(open);
+      return;
+    }
+    const deck = cards.map((card) => ({ Suit: Number(card.Suit), Rank: Number(card.Rank), QR: !!card.QR }));
+    state.preset.hands = [deck.slice(0, 20), deck.slice(20, 40), deck.slice(40, 60)]
+      .map((hand) => hand.slice().sort(compareCards));
+    state.preset.wall = deck.slice(60);
+    renderPresetDeck();
+    if (open) $("#deal-editor").classList.add("open");
+  }
+
+  function sortSeat(ref) {
+    if (ref.zone === "hand") state.preset.hands[ref.seat].sort(compareCards);
+  }
+
+  function moveCardToSeat(ref, seat) {
+    if (ref.zone === "hand" && ref.seat === seat) return;
+    if (state.preset.hands[seat].length >= 20) {
+      toast("该手牌已满，可拖到已有牌上交换");
+      return;
+    }
+    const card = takeCard(ref);
+    if (card) insertSorted(state.preset.hands[seat], card);
+  }
+
+  function moveCardToWall(ref) {
+    if (ref.zone === "wall") return;
+    const card = takeCard(ref);
+    if (card) state.preset.wall.push(card);
+  }
+
+  function swapCards(a, b) {
+    if (a.zone === b.zone && a.seat === b.seat && a.index === b.index) return;
+    const cardA = cardAt(a);
+    const cardB = cardAt(b);
+    if (!cardA || !cardB) return;
+    setCardAt(a, cardB);
+    setCardAt(b, cardA);
+    sortSeat(a);
+    sortSeat(b);
+  }
+
+  function clearDropHints() {
+    document.querySelectorAll("#deal-editor .drop-target, #deal-editor .dragging")
+      .forEach((node) => node.classList.remove("drop-target", "dragging"));
+  }
+
+  function toggleCardQR(ref) {
+    const card = cardAt(ref);
+    if (!card) return;
+    const key = cardKey(card.Suit, card.Rank);
+    if (key !== "1:1" && key !== "2:10") return;
+    const on = !card.QR;
+    card.QR = on;
+    if (on) {
+      // 同一牌面只有一张物理牌带码，打开时清除其他同面牌的标记。
+      const clear = (other) => {
+        if (other !== card && other.Suit === card.Suit && other.Rank === card.Rank) other.QR = false;
+      };
+      state.preset.hands.forEach((hand) => hand.forEach(clear));
+      state.preset.wall.forEach(clear);
+    }
+    renderPresetDeck();
+  }
+
+  function renderPresetNames(names) {
+    const select = $("#deal-preset");
+    const list = (names && names.length ? names : Object.keys(PRESET_LABELS));
+    select.innerHTML = list.map((name) => `<option value="${esc(name)}">${esc(presetLabel(name))}</option>`).join("");
+  }
+
+  async function loadPresetTab() {
+    if (!state.preset.wall.length && state.preset.hands.every((hand) => !hand.length)) {
+      resetDealBoard();
+    }
+    renderPresetNames();
+    await loadTestCompetitions();
+    loadPresets(1);
+  }
+
+  async function loadTestCompetitions() {
+    try {
+      const data = await api("/api/test-competitions");
+      state.preset.comps = data.competitions || [];
+      renderTestCompetitions();
+    } catch (err) {
+      if (err.message !== "unauthorized") toast(err.message);
+    }
+  }
+
+  function renderTestCompetitions() {
+    const body = $("#test-comp-body");
+    if (!state.preset.comps.length) {
+      body.innerHTML = `<tr><td colspan="3" class="empty">暂无测试比赛，先添加比赛 ID</td></tr>`;
+      return;
+    }
+    body.innerHTML = state.preset.comps.map((comp) => {
+      const chips = (comp.rooms || []).map((roomID) =>
+        `<span class="chip room-chip${roomID === state.preset.roomID ? " active" : ""}" data-comp="${esc(comp.competition_id)}" data-room="${esc(roomID)}">${esc(roomID)}</span>`
+      ).join("") || `<span class="muted">暂无测试房（用该比赛 ID 建房后自动出现）</span>`;
+      return `<tr><td>${esc(comp.competition_id)}</td><td>${chips}</td>
+        <td><button class="ghost" data-comp-del="${esc(comp.competition_id)}">删除</button></td></tr>`;
+    }).join("");
+  }
+
+  async function selectTestRoom(competitionID, roomID) {
+    state.preset.competitionID = competitionID;
+    state.preset.roomID = roomID;
+    renderTestCompetitions();
+    $("#deal-room-label").textContent = `当前测试房 ${roomID}（比赛 ${competitionID}）`;
+    $("#deal-log").innerHTML = "";
+    try {
+      const data = await api("/api/test-rooms/" + encodeURIComponent(roomID) + "/deal");
+      renderPresetNames(data.preset_names);
+      const deal = data.deal;
+      if (!deal) {
+        $("#deal-editor").classList.remove("open");
+        $("#deal-meta").textContent = "该房间尚未配置发牌，下一局将随机发牌";
+        return;
+      }
+      $("#deal-mode").value = deal.mode;
+      state.preset.mode = deal.mode;
+      $("#deal-rotate").checked = !!deal.rotate;
+      if (deal.mode === "preset") {
+        $("#deal-preset").value = deal.preset;
+        $("#deal-preset").disabled = false;
+        const validated = await api("/api/preset-deals/validate", { method: "POST", body: { preset: deal.preset } });
+        fillPresetDeck(validated.cards);
+      } else {
+        $("#deal-preset").disabled = true;
+        fillPresetDeck(deal.cards);
+      }
+    } catch (err) {
+      if (err.message !== "unauthorized") toast(err.message);
+    }
+  }
+
+  async function loadBuiltinPreset() {
+    const preset = $("#deal-preset").value;
+    if (!preset) return;
+    try {
+      const data = await api("/api/preset-deals/validate", { method: "POST", body: { preset } });
+      fillPresetDeck(data.cards);
+      $("#deal-mode").value = "custom";
+      $("#deal-preset").disabled = true;
+      toast("已载入" + presetLabel(preset) + "，可编辑后保存");
+    } catch (err) {
+      if (err.message !== "unauthorized") toast(err.message);
+    }
+  }
+
+  async function saveTestDeal() {
+    if (!state.preset.roomID) {
+      toast("请先选择测试房");
+      return;
+    }
+    const mode = $("#deal-mode").value;
+    const rotate = $("#deal-rotate").checked;
+    let body;
+    if (mode === "preset") {
+      const preset = $("#deal-preset").value;
+      if (!preset) {
+        toast("请选择内置预设");
+        return;
+      }
+      body = { mode, preset, rotate };
+    } else {
+      if (!dealComplete()) {
+        toast(`请先填满三家手牌和牌墙（当前 ${collectDeck().length}/80）`);
+        return;
+      }
+      body = { mode, cards: collectDeck(), rotate };
+    }
+    try {
+      await api("/api/test-rooms/" + encodeURIComponent(state.preset.roomID) + "/deal", { method: "PUT", body });
+      toast(rotate ? "已保存，下一局按实际庄家旋转生效" : "已保存，下一局生效");
+    } catch (err) {
+      if (err.message !== "unauthorized") toast(err.message);
+    }
+  }
+
+  async function clearTestDeal() {
+    if (!state.preset.roomID) {
+      toast("请先选择测试房");
+      return;
+    }
+    if (!confirm("清除该房间的发牌配置？下一局将恢复随机发牌。")) return;
+    try {
+      await api("/api/test-rooms/" + encodeURIComponent(state.preset.roomID) + "/deal", { method: "DELETE" });
+      $("#deal-editor").classList.remove("open");
+      $("#deal-meta").textContent = "该房间尚未配置发牌，下一局将随机发牌";
+      toast("已清除发牌配置");
+    } catch (err) {
+      if (err.message !== "unauthorized") toast(err.message);
+    }
+  }
+
+  async function useCurrentDeal() {
+    if (!state.preset.roomID) {
+      toast("请先选择测试房");
+      return;
+    }
+    try {
+      const data = await api("/api/test-rooms/" + encodeURIComponent(state.preset.roomID) + "/deal-source");
+      if (!data.deal) {
+        toast(data.message || "当前局没有牌堆记录");
+        return;
+      }
+      $("#deal-mode").value = "custom";
+      $("#deal-preset").disabled = true;
+      fillPresetDeck(data.deal.cards);
+      $("#deal-room-label").textContent = `当前测试房 ${state.preset.roomID} · 已载入第 ${data.round} 局 ${data.round_id}`;
+      toast("已载入当前局手牌，可编辑后保存");
+    } catch (err) {
+      if (err.message !== "unauthorized") toast(err.message);
+    }
+  }
+
+  async function showDealLog() {
+    if (!state.preset.roomID) {
+      toast("请先选择测试房");
+      return;
+    }
+    try {
+      const data = await api("/api/test-rooms/" + encodeURIComponent(state.preset.roomID) + "/deal/log?limit=20");
+      const entries = data.entries || [];
+      const target = $("#deal-log");
+      if (!entries.length) {
+        target.innerHTML = `<div class="empty">暂无发牌记录</div>`;
+        return;
+      }
+      target.innerHTML = `<h3>最近发牌</h3><div class="table-wrap"><table>
+        <thead><tr><th>时间</th><th>局号</th><th>发牌</th><th>庄家</th><th>摘要</th></tr></thead>
+        <tbody>${entries.map((entry) => `<tr>
+          <td>${fmtTime(entry.at)}</td><td>${esc(entry.round)}</td>
+          <td>${esc(entry.preset ? presetLabel(entry.preset) : "随机")}</td>
+          <td>${esc(entry.dealer)}</td><td>${esc(entry.deck_hash)}</td>
+        </tr>`).join("")}</tbody></table></div>`;
+    } catch (err) {
+      if (err.message !== "unauthorized") toast(err.message);
+    }
+  }
+
+  async function validateDeck() {
+    const mode = $("#deal-mode").value;
+    const body = mode === "preset" ? { preset: $("#deal-preset").value } : { cards: collectDeck() };
+    try {
+      const data = await api("/api/preset-deals/validate", { method: "POST", body });
+      fillPresetDeck(data.cards);
+      toast("牌堆合法，摘要 " + data.deck_hash);
+    } catch (err) {
+      if (err.message !== "unauthorized") toast(err.message);
+    }
+  }
+
+  async function loadPresets(page = 1) {
+    const q = ($("#preset-q") && $("#preset-q").value.trim()) || "";
+    try {
+      const data = await api("/api/preset-deals?q=" + encodeURIComponent(q) + "&page=" + page + "&page_size=20");
+      state.preset.presets = data.presets || [];
+      renderPresets();
+    } catch (err) {
+      if (err.message !== "unauthorized") toast(err.message);
+    }
+  }
+
+  function renderPresets() {
+    const body = $("#preset-body");
+    if (!state.preset.presets.length) {
+      body.innerHTML = `<tr><td colspan="6" class="empty">暂无预设</td></tr>`;
+      return;
+    }
+    body.innerHTML = state.preset.presets.map((preset) => `<tr>
+      <td>${esc(preset.id)}</td>
+      <td>${esc(preset.name)}</td>
+      <td>${preset.source === "round" ? "牌局 " + esc(preset.source_ref) : "手工"}</td>
+      <td>${esc(preset.dealer_seat)}</td>
+      <td>${fmtTime(preset.updated_at)}</td>
+      <td>
+        <button class="ghost" data-preset-load="${esc(preset.id)}">载入编辑器</button>
+        <button class="ghost" data-preset-apply="${esc(preset.id)}">应用到当前房</button>
+        <button class="ghost" data-preset-del="${esc(preset.id)}">删除</button>
+      </td>
+    </tr>`).join("");
+  }
+
+  async function loadPresetToEditor(id, apply) {
+    try {
+      const preset = await api("/api/preset-deals/" + encodeURIComponent(id));
+      $("#deal-mode").value = "custom";
+      $("#deal-preset").disabled = true;
+      fillPresetDeck(preset.cards);
+      $("#preset-name").value = preset.name;
+      $("#preset-note").value = preset.note || "";
+      if (apply) {
+        await saveTestDeal();
+      } else {
+        toast("已载入预设 " + preset.name);
+      }
+    } catch (err) {
+      if (err.message !== "unauthorized") toast(err.message);
+    }
+  }
+
+  async function savePresetFromDeck() {
+    const name = $("#preset-name").value.trim();
+    if (!name) {
+      toast("请填写预设名称");
+      return;
+    }
+    if (!dealComplete()) {
+      toast("请先填满三家手牌和牌墙后再保存预设");
+      return;
+    }
+    try {
+      await api("/api/preset-deals", {
+        method: "POST",
+        body: { name, note: $("#preset-note").value.trim(), dealer_seat: 0, cards: collectDeck() },
+      });
+      toast("预设已保存");
+      loadPresets(1);
+    } catch (err) {
+      if (err.message !== "unauthorized") toast(err.message);
+    }
+  }
+
+  async function importRoundPreset() {
+    const roundID = $("#preset-round").value.trim();
+    if (!roundID) {
+      toast("请填写牌局记录 ID");
+      return;
+    }
+    try {
+      const preset = await api("/api/preset-deals/import-round", {
+        method: "POST",
+        body: { round_id: roundID, name: $("#preset-name").value.trim(), note: $("#preset-note").value.trim() },
+      });
+      fillPresetDeck(preset.cards);
+      toast("已导入牌局 " + roundID);
+      loadPresets(1);
+    } catch (err) {
+      if (err.message !== "unauthorized") toast(err.message);
+    }
+  }
+
+  async function deletePreset(id) {
+    if (!confirm("确认删除该预设？")) return;
+    try {
+      await api("/api/preset-deals/" + encodeURIComponent(id), { method: "DELETE" });
+      toast("预设已删除");
+      loadPresets(1);
+    } catch (err) {
+      if (err.message !== "unauthorized") toast(err.message);
+    }
+  }
+
   function switchTab(name) {
     state.tab = name;
     document.querySelectorAll(".tab").forEach((tab) => tab.classList.toggle("active", tab.dataset.tab === name));
@@ -1318,6 +1929,7 @@
     if (name === "rounds") loadRounds(1);
     if (name === "sessions") loadSessions(1);
     if (name === "recharge") loadRecharge(1);
+    if (name === "preset") loadPresetTab();
   }
 
   $("#login-form").addEventListener("submit", (event) => {
@@ -1415,6 +2027,141 @@
     loadRecharge(1, true);
   });
   $("#nodes-refresh").addEventListener("click", loadNodes);
+
+  $("#test-comp-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const competitionID = $("#test-comp-id").value.trim();
+    if (!competitionID) {
+      toast("请填写比赛 ID");
+      return;
+    }
+    try {
+      await api("/api/test-competitions", { method: "POST", body: { competition_id: competitionID } });
+      $("#test-comp-id").value = "";
+      toast("已添加测试比赛");
+      loadTestCompetitions();
+    } catch (err) {
+      if (err.message !== "unauthorized") toast(err.message);
+    }
+  });
+  $("#test-comp-refresh").addEventListener("click", loadTestCompetitions);
+  $("#test-comp-body").addEventListener("click", (event) => {
+    const chip = event.target.closest(".room-chip");
+    if (chip) {
+      selectTestRoom(chip.dataset.comp, chip.dataset.room);
+      return;
+    }
+    const del = event.target.closest("[data-comp-del]");
+    if (!del) return;
+    const competitionID = del.dataset.compDel;
+    if (!confirm("删除测试比赛 " + competitionID + "？将同时清除其下房间的发牌配置。")) return;
+    api("/api/test-competitions/" + encodeURIComponent(competitionID), { method: "DELETE" })
+      .then(() => {
+        toast("已删除测试比赛");
+        loadTestCompetitions();
+      })
+      .catch((err) => {
+        if (err.message !== "unauthorized") toast(err.message);
+      });
+  });
+
+  $("#deal-mode").addEventListener("change", () => {
+    $("#deal-preset").disabled = $("#deal-mode").value !== "preset";
+  });
+  $("#deal-load-preset").addEventListener("click", loadBuiltinPreset);
+  $("#deal-reset").addEventListener("click", () => {
+    if (confirm("重置发牌会清空三家手牌，80 张牌全部放回牌墙并清除二维码标记，确定继续？")) resetDealBoard();
+  });
+  $("#deal-save").addEventListener("click", saveTestDeal);
+  $("#deal-clear").addEventListener("click", clearTestDeal);
+  $("#deal-source").addEventListener("click", useCurrentDeal);
+  $("#deal-log-btn").addEventListener("click", showDealLog);
+  $("#deal-validate").addEventListener("click", validateDeck);
+  $("#preset-search").addEventListener("click", () => loadPresets(1));
+  $("#preset-save").addEventListener("click", savePresetFromDeck);
+  $("#preset-import").addEventListener("click", importRoundPreset);
+  $("#preset-body").addEventListener("click", (event) => {
+    const load = event.target.closest("[data-preset-load]");
+    if (load) {
+      loadPresetToEditor(load.dataset.presetLoad, false);
+      return;
+    }
+    const apply = event.target.closest("[data-preset-apply]");
+    if (apply) {
+      loadPresetToEditor(apply.dataset.presetApply, true);
+      return;
+    }
+    const del = event.target.closest("[data-preset-del]");
+    if (del) deletePreset(del.dataset.presetDel);
+  });
+  function cardRefFrom(node) {
+    return { zone: node.dataset.zone, seat: Number(node.dataset.seat), index: Number(node.dataset.index) };
+  }
+
+  $("#deal-editor").addEventListener("click", (event) => {
+    const tile = event.target.closest(".game-card");
+    if (!tile) return;
+    const ref = cardRefFrom(tile);
+    if (ref.zone === "wall") {
+      const target = firstOpenSeat();
+      if (target < 0) return;
+      const card = takeCard(ref);
+      if (card) insertSorted(state.preset.hands[target], card);
+    } else {
+      // 点击手牌退回牌墙末尾，便于快速纠错。
+      const card = takeCard(ref);
+      if (card) state.preset.wall.push(card);
+    }
+    renderPresetDeck();
+  });
+  $("#deal-editor").addEventListener("contextmenu", (event) => {
+    const tile = event.target.closest(".game-card");
+    if (!tile) return;
+    const ref = cardRefFrom(tile);
+    const card = cardAt(ref);
+    const key = card ? cardKey(card.Suit, card.Rank) : "";
+    if (key !== "1:1" && key !== "2:10") return;
+    event.preventDefault();
+    toggleCardQR(ref);
+  });
+  $("#deal-editor").addEventListener("dragstart", (event) => {
+    const tile = event.target.closest(".game-card");
+    if (!tile) return;
+    state.preset.drag = cardRefFrom(tile);
+    tile.classList.add("dragging");
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", "card");
+  });
+  $("#deal-editor").addEventListener("dragend", () => {
+    // 不在这里清空 drag 或重建 DOM：部分环境会在 drop 之前触发 dragend，
+    // 提前重建会导致 drop 目标失效。drag 状态由下一次 dragstart 覆盖。
+    clearDropHints();
+  });
+  $("#deal-editor").addEventListener("dragover", (event) => {
+    if (!state.preset.drag) return;
+    const hand = event.target.closest(".deal-hand");
+    const wall = event.target.closest(".deal-wall-box");
+    if (!hand && !wall) return;
+    event.preventDefault();
+    clearDropHints();
+    (hand || wall).classList.add("drop-target");
+  });
+  $("#deal-editor").addEventListener("drop", (event) => {
+    const drag = state.preset.drag;
+    if (!drag) return;
+    event.preventDefault();
+    const tile = event.target.closest(".game-card");
+    if (tile) {
+      swapCards(drag, cardRefFrom(tile));
+    } else {
+      const hand = event.target.closest(".deal-hand");
+      if (hand) moveCardToSeat(drag, Number(hand.dataset.seat));
+      else if (event.target.closest(".deal-wall-box")) moveCardToWall(drag);
+    }
+    state.preset.drag = null;
+    clearDropHints();
+    renderPresetDeck();
+  });
 
   $("#online-body").addEventListener("click", (event) => {
     const row = event.target.closest("tr[data-user]");

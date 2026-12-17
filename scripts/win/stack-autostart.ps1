@@ -3,7 +3,7 @@
 # 可重复执行：已监听端口的节点会被跳过。
 $ErrorActionPreference = 'Continue'
 $root = 'E:\daer-workspace\daer_code'
-$exe = Join-Path $root 'build\daer-v6.exe'
+$exe = Join-Path $root 'build\daer-v7.exe'
 $logs = Join-Path $root 'run\logs'
 New-Item -ItemType Directory -Force -Path $logs | Out-Null
 Set-Location $root
@@ -34,12 +34,12 @@ $deadline = (Get-Date).AddMinutes(2)
 $healthy = $false
 do {
     Start-Sleep -Seconds 3
-    $pg = (docker inspect --format '{{.State.Health.Status}}' daer-postgres 2>$null)
+    $my = (docker inspect --format '{{.State.Health.Status}}' daer-mysql 2>$null)
     $rd = (docker inspect --format '{{.State.Health.Status}}' daer-redis 2>$null)
-    $healthy = ($pg -eq 'healthy' -and $rd -eq 'healthy')
+    $healthy = ($my -eq 'healthy' -and $rd -eq 'healthy')
 } until ($healthy -or (Get-Date) -gt $deadline)
-if (-not $healthy) { Write-Log 'postgres/redis not healthy'; exit 1 }
-Write-Log 'postgres/redis healthy'
+if (-not $healthy) { Write-Log 'mysql/redis not healthy'; exit 1 }
+Write-Log 'mysql/redis healthy'
 
 # 3. 读取 .env，并叠加分布式部署覆盖项。
 $base = New-Object 'System.Collections.Hashtable'

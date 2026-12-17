@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 新机一键恢复开发环境：校验依赖 -> 恢复 .env -> 起 postgres/redis -> 编译 -> 启动 -> 健康检查。
+# 新机一键恢复开发环境：校验依赖 -> 恢复 .env -> 起 mysql/redis -> 编译 -> 启动 -> 健康检查。
 #
 # 用法:
 #   ./scripts/bootstrap.sh            # 完整执行
@@ -68,7 +68,7 @@ else
   echo "已从 configs/.env.example 生成 .env；请补全 WECHAT_APP_ID / WECHAT_APP_SECRET 等配置" >&2
 fi
 
-step "启动 postgres / redis"
+step "启动 mysql / redis"
 run docker compose -f "$ROOT/docker-compose.yml" --env-file "$ROOT/.env" up -d --wait
 
 step "编译"

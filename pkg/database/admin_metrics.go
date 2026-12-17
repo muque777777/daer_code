@@ -6,45 +6,6 @@ import (
 	"time"
 )
 
-// adminMetricsMigration 建立管理后台的指标桶表与充值查询索引。
-var adminMetricsMigration = migration{version: 10, statements: []string{
-	`CREATE TABLE IF NOT EXISTS daer_metric_buckets (
-		bucket_at TIMESTAMPTZ NOT NULL,
-		metric TEXT NOT NULL,
-		sample_count INTEGER NOT NULL DEFAULT 0,
-		value_sum DOUBLE PRECISION NOT NULL DEFAULT 0,
-		value_max DOUBLE PRECISION NOT NULL DEFAULT 0,
-		counter_total BIGINT NOT NULL DEFAULT 0,
-		PRIMARY KEY (bucket_at, metric)
-	)`,
-	`CREATE INDEX IF NOT EXISTS idx_daer_metric_buckets_time
-		ON daer_metric_buckets (bucket_at)`,
-	`CREATE INDEX IF NOT EXISTS idx_daer_payment_orders_paid_at
-		ON daer_payment_orders (paid_at) WHERE status = 'paid'`,
-	`CREATE INDEX IF NOT EXISTS idx_daer_payment_orders_user_paid
-		ON daer_payment_orders (user_id, paid_at DESC)`,
-	`CREATE INDEX IF NOT EXISTS idx_daer_diamond_ledger_created
-		ON daer_diamond_ledger (created_at DESC)`,
-}}
-
-// adminQueryIndexMigration 为管理后台的列表与趋势查询补索引，并尽力启用昵称模糊搜索索引。
-// pg_trgm 需要扩展权限；无权限时跳过，不影响其他迁移。
-var adminQueryIndexMigration = migration{version: 12, statements: []string{
-	`CREATE INDEX IF NOT EXISTS idx_daer_users_last_login
-		ON daer_users (last_login_at DESC)`,
-	`CREATE INDEX IF NOT EXISTS idx_daer_rounds_finished
-		ON daer_rounds (finished_at DESC, round_id DESC)`,
-	`DO $$ BEGIN
-		CREATE EXTENSION IF NOT EXISTS pg_trgm;
-	EXCEPTION WHEN insufficient_privilege THEN NULL; END $$`,
-	`DO $$ BEGIN
-		IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm') THEN
-			CREATE INDEX IF NOT EXISTS idx_daer_users_nickname_trgm
-				ON daer_users USING gin (nickname gin_trgm_ops);
-		END IF;
-	EXCEPTION WHEN insufficient_privilege THEN NULL; END $$`,
-}}
-
 // MetricPoint 是管理后台趋势图上的一个聚合点。
 type MetricPoint struct {
 	Time        time.Time `json:"time"`
@@ -100,21 +61,21 @@ func (s *Store) RecordMetricSample(ctx context.Context, at time.Time,
 	for _, gauge := range gauges {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO daer_metric_buckets
 			(bucket_at, metric, sample_count, value_sum, value_max, counter_total)
-			VALUES ($1, $2, 1, $3, $3, 0)
-			ON CONFLICT (bucket_at, metric) DO UPDATE SET
+			VALUES (?, ?, 1, ?, ?, 0) AS new
+			ON DUPLICATE KEY UPDATE
 				sample_count = daer_metric_buckets.sample_count + 1,
-				value_sum = daer_metric_buckets.value_sum + EXCLUDED.value_sum,
-				value_max = GREATEST(daer_metric_buckets.value_max, EXCLUDED.value_max)`,
-			bucket, gauge.metric, gauge.value); err != nil {
+				value_sum = daer_metric_buckets.value_sum + new.value_sum,
+				value_max = GREATEST(daer_metric_buckets.value_max, new.value_max)`,
+			bucket, gauge.metric, gauge.value, gauge.value); err != nil {
 			return err
 		}
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO daer_metric_buckets
 		(bucket_at, metric, sample_count, value_sum, value_max, counter_total)
-		VALUES ($1, $2, 1, 0, 0, $3)
-		ON CONFLICT (bucket_at, metric) DO UPDATE SET
+		VALUES (?, ?, 1, 0, 0, ?) AS new
+		ON DUPLICATE KEY UPDATE
 			sample_count = daer_metric_buckets.sample_count + 1,
-			counter_total = EXCLUDED.counter_total`,
+			counter_total = new.counter_total`,
 		bucket, metricRequests, int64(framesTotal)); err != nil {
 		return err
 	}
@@ -127,9 +88,7 @@ func (s *Store) DeleteMetricBucketsBefore(ctx context.Context, cutoff time.Time)
 	var total int64
 	for {
 		result, err := s.db.ExecContext(ctx, `DELETE FROM daer_metric_buckets
-			WHERE ctid IN (
-				SELECT ctid FROM daer_metric_buckets WHERE bucket_at < $1 LIMIT $2
-			)`, cutoff, batchSize)
+			WHERE bucket_at < ? ORDER BY bucket_at LIMIT ?`, cutoff, batchSize)
 		if err != nil {
 			return total, err
 		}
@@ -168,7 +127,7 @@ func (s *Store) QueryMetricSeries(ctx context.Context, granularity time.Duration
 	rawFrom := from.Add(-time.Minute)
 	rows, err := s.db.QueryContext(ctx, `SELECT bucket_at, metric, sample_count, value_sum, value_max, counter_total
 		FROM daer_metric_buckets
-		WHERE bucket_at >= $1 AND bucket_at < $2
+		WHERE bucket_at >= ? AND bucket_at < ?
 		ORDER BY bucket_at, metric`, rawFrom, to)
 	if err != nil {
 		return nil, err

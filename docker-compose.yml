@@ -1,8 +1,8 @@
 # 泸州大贰 后端本地依赖
 #
 # 组成:
-#   - postgres  PostgreSQL 主存储(账号、票据以外的持久化数据、牌局历史)
-#   - redis     Redis 缓存(WS 票据、房间快照、跨节点路由与节点存活)
+#   - mysql    MySQL 8.4 主存储(账号、钱包、牌局历史)
+#   - redis    Redis 缓存(WS 票据、房间快照、跨节点路由与节点存活)
 #
 # 应用进程不在容器内运行, 由 scripts/stack-up.sh 以多进程方式启动:
 #   meta     登录/票据 HTTP 服务
@@ -19,25 +19,35 @@
 name: daer
 
 services:
-  postgres:
-    image: postgres:16.8-alpine
-    container_name: daer-postgres
+  mysql:
+    image: mysql:8.4
+    container_name: daer-mysql
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-daer}
-      POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-localdb}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-daer}
+      MYSQL_USER: ${MYSQL_USER:-daer}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-localdb}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootlocaldb}
       TZ: ${TZ:-Asia/Shanghai}
+    # 统一按 UTC 存储时间; READ-COMMITTED 降低间隙锁冲突。
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-time-zone=+00:00
+      - --transaction-isolation=READ-COMMITTED
+      - --max-connections=${MYSQL_MAX_CONNECTIONS:-500}
+      - --innodb-buffer-pool-size=${MYSQL_BUFFER_POOL:-1G}
+      - --binlog-expire-logs-seconds=604800
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "${MYSQL_PORT:-3306}:3306"
     volumes:
-      - postgres-data:/var/lib/postgresql/data
+      - mysql-data:/var/lib/mysql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root --password=\"$${MYSQL_ROOT_PASSWORD}\" --silent"]
       interval: 5s
-      timeout: 3s
-      retries: 10
-      start_period: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
     # 限制容器日志占用，避免 json-file 无限增长打满磁盘。
     logging:
       driver: json-file
@@ -77,7 +87,7 @@ services:
       - daer
 
 volumes:
-  postgres-data:
+  mysql-data:
   redis-data:
 
 networks:

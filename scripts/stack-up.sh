@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 启动泸州大贰后端：docker compose 起 postgres/redis，再以 meta/gateway/room/admin 多进程运行。
+# 启动泸州大贰后端：docker compose 起 mysql/redis，再以 meta/gateway/room/admin 多进程运行。
 #
 # 默认开启 nginx 边缘层，对外只暴露：
 #   DAER_EDGE_META_PORT    18080  -> meta 实例池
@@ -66,7 +66,7 @@ fi
 export META_JWT_SECRET="${META_JWT_SECRET:-local-dev-secret-please-change}"
 export REDIS_PASSWORD="${REDIS_PASSWORD:-daer_redis_pwd}"
 export REDIS_ADDRESS="${REDIS_ADDRESS:-127.0.0.1:${REDIS_PORT:-6379}}"
-export DAER_DATABASE_URL="${DAER_DATABASE_URL:-postgres://postgres:localdb@127.0.0.1:5432/daer?sslmode=disable}"
+export DAER_DATABASE_URL="${DAER_DATABASE_URL:-daer:localdb@tcp(127.0.0.1:3306)/daer?charset=utf8mb4&parseTime=true&loc=UTC&time_zone=%27%2B00%3A00%27&transaction_isolation=%27READ-COMMITTED%27&multiStatements=false}"
 # 管理后台 Token 不再使用弱默认值：未显式配置时每次启动生成随机值并落盘 run/admin-token.txt。
 if [[ -z "${DAER_ADMIN_TOKEN:-}" ]]; then
   DAER_ADMIN_TOKEN="$(openssl rand -hex 24 2>/dev/null || head -c 24 /dev/urandom | xxd -p | tr -d '\n')"
@@ -98,12 +98,12 @@ if ! command -v "$DOCKER_BIN" >/dev/null 2>&1; then
   fi
 fi
 
-echo "==> 启动依赖 postgres / redis"
+echo "==> 启动依赖 mysql / redis"
 COMPOSE_ARGS=(compose -f "$ROOT/docker-compose.yml")
 if [[ -f "$ROOT/.env" ]]; then
   COMPOSE_ARGS+=(--env-file "$ROOT/.env")
 fi
-"$DOCKER_BIN" "${COMPOSE_ARGS[@]}" up -d --wait postgres redis
+"$DOCKER_BIN" "${COMPOSE_ARGS[@]}" up -d --wait mysql redis
 
 echo "==> 构建 build/daer"
 make build

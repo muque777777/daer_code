@@ -3,7 +3,6 @@ package database
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"strings"
 	"time"
 )
@@ -79,14 +78,14 @@ func (s *Store) RechargeTrend(ctx context.Context, from, to time.Time, bucket ti
 		seconds = 60
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT
-			to_timestamp(floor((extract(epoch FROM paid_at) + $3::double precision) / $4::double precision) * $4::double precision - $3::double precision),
+			FROM_UNIXTIME(FLOOR((UNIX_TIMESTAMP(paid_at) + ?) / ?) * ? - ?),
 			COALESCE(SUM(amount_fen), 0),
 			COUNT(*),
 			COUNT(DISTINCT user_id)
 		FROM daer_payment_orders
-		WHERE status = 'paid' AND paid_at >= $1 AND paid_at < $2
+		WHERE status = 'paid' AND paid_at >= ? AND paid_at < ?
 		GROUP BY 1
-		ORDER BY 1`, from, to, offset, seconds)
+		ORDER BY 1`, offset, seconds, seconds, offset, from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +108,7 @@ func (s *Store) RechargeSummary(ctx context.Context, from, to time.Time) (Rechar
 	err := s.db.QueryRowContext(ctx, `SELECT
 			COALESCE(SUM(amount_fen), 0), COUNT(*), COUNT(DISTINCT user_id)
 		FROM daer_payment_orders
-		WHERE status = 'paid' AND paid_at >= $1 AND paid_at < $2`, from, to).Scan(
+		WHERE status = 'paid' AND paid_at >= ? AND paid_at < ?`, from, to).Scan(
 		&summary.AmountFen, &summary.Orders, &summary.Payers)
 	return summary, err
 }
@@ -134,7 +133,7 @@ func (s *Store) ListRechargeOrders(ctx context.Context, filter RechargeOrderFilt
 		LEFT JOIN daer_users u ON u.user_id = o.user_id
 		WHERE `+where+`
 		ORDER BY o.created_at DESC, o.out_trade_no DESC
-		LIMIT $`+fmt.Sprint(len(args)-1)+` OFFSET $`+fmt.Sprint(len(args)), args...)
+		LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -152,24 +151,23 @@ func (s *Store) ListRechargeOrders(ctx context.Context, filter RechargeOrderFilt
 }
 
 func rechargeWhere(filter RechargeOrderFilter) (string, []interface{}) {
-	where := []string{"TRUE"}
+	where := []string{"1=1"}
 	args := make([]interface{}, 0, 4)
 	if query := strings.TrimSpace(filter.Query); query != "" {
-		args = append(args, query, "%"+escapeLike(query)+"%")
-		where = append(where, fmt.Sprintf(`(o.user_id = $%d OR o.out_trade_no = $%d OR u.nickname ILIKE $%d ESCAPE '\')`,
-			len(args)-1, len(args)-1, len(args)))
+		args = append(args, query, query, "%"+escapeLike(query)+"%")
+		where = append(where, `(o.user_id = ? OR o.out_trade_no = ? OR u.nickname LIKE ?)`)
 	}
 	if status := strings.TrimSpace(filter.Status); status != "" {
 		args = append(args, status)
-		where = append(where, fmt.Sprintf("o.status = $%d", len(args)))
+		where = append(where, "o.status = ?")
 	}
 	if !filter.From.IsZero() {
 		args = append(args, filter.From)
-		where = append(where, fmt.Sprintf("COALESCE(o.paid_at, o.created_at) >= $%d", len(args)))
+		where = append(where, "COALESCE(o.paid_at, o.created_at) >= ?")
 	}
 	if !filter.To.IsZero() {
 		args = append(args, filter.To)
-		where = append(where, fmt.Sprintf("COALESCE(o.paid_at, o.created_at) < $%d", len(args)))
+		where = append(where, "COALESCE(o.paid_at, o.created_at) < ?")
 	}
 	return strings.Join(where, " AND "), args
 }
@@ -178,13 +176,14 @@ func rechargeWhere(filter RechargeOrderFilter) (string, []interface{}) {
 func (s *Store) UserBillingSummary(ctx context.Context, userID string) (UserBillingSummary, error) {
 	var summary UserBillingSummary
 	err := s.db.QueryRowContext(ctx, `SELECT
-		COALESCE((SELECT diamonds FROM daer_wallets WHERE user_id = $1), 0),
-		COALESCE((SELECT total_recharged FROM daer_wallets WHERE user_id = $1), 0),
+		COALESCE((SELECT diamonds FROM daer_wallets WHERE user_id = ?), 0),
+		COALESCE((SELECT total_recharged FROM daer_wallets WHERE user_id = ?), 0),
 		COALESCE((SELECT SUM(-delta) FROM daer_diamond_ledger
-			WHERE user_id = $1 AND reason = 'purchase' AND delta < 0), 0),
-		(SELECT COUNT(*) FROM daer_payment_orders WHERE user_id = $1 AND status = 'paid'),
+			WHERE user_id = ? AND reason = 'purchase' AND delta < 0), 0),
+		(SELECT COUNT(*) FROM daer_payment_orders WHERE user_id = ? AND status = 'paid'),
 		(SELECT COUNT(*) FROM daer_diamond_ledger
-			WHERE user_id = $1 AND reason = 'purchase' AND delta < 0)`, userID).Scan(
+			WHERE user_id = ? AND reason = 'purchase' AND delta < 0)`,
+		userID, userID, userID, userID, userID).Scan(
 		&summary.Diamonds, &summary.TotalRecharged, &summary.TotalSpent,
 		&summary.RechargeOrders, &summary.ConsumptionCount)
 	return summary, err
@@ -195,16 +194,16 @@ func (s *Store) ListUserRechargeOrders(ctx context.Context, userID string, page,
 	page, pageSize = normalizePage(page, pageSize)
 	var total int
 	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM daer_payment_orders WHERE user_id = $1`, userID).Scan(&total); err != nil {
+		`SELECT COUNT(*) FROM daer_payment_orders WHERE user_id = ?`, userID).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT o.out_trade_no, o.user_id, COALESCE(u.nickname, ''),
 			o.product_name, o.amount_fen, o.status, o.paid_at, o.created_at
 		FROM daer_payment_orders o
 		LEFT JOIN daer_users u ON u.user_id = o.user_id
-		WHERE o.user_id = $1
+		WHERE o.user_id = ?
 		ORDER BY o.created_at DESC, o.out_trade_no DESC
-		LIMIT $2 OFFSET $3`, userID, pageSize, (page-1)*pageSize)
+		LIMIT ? OFFSET ?`, userID, pageSize, (page-1)*pageSize)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -226,7 +225,7 @@ func (s *Store) ListUserConsumption(ctx context.Context, userID string, page, pa
 	page, pageSize = normalizePage(page, pageSize)
 	var total int
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM daer_diamond_ledger
-		WHERE user_id = $1 AND reason = 'purchase' AND delta < 0`, userID).Scan(&total); err != nil {
+		WHERE user_id = ? AND reason = 'purchase' AND delta < 0`, userID).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT l.ledger_id, l.delta, l.balance_after, l.reason, l.ref_id,
@@ -234,9 +233,9 @@ func (s *Store) ListUserConsumption(ctx context.Context, userID string, page, pa
 		FROM daer_diamond_ledger l
 		LEFT JOIN daer_item_orders o ON o.order_id = l.ref_id
 		LEFT JOIN daer_shop_products p ON p.product_id = o.product_id
-		WHERE l.user_id = $1 AND l.reason = 'purchase' AND l.delta < 0
+		WHERE l.user_id = ? AND l.reason = 'purchase' AND l.delta < 0
 		ORDER BY l.created_at DESC, l.ledger_id DESC
-		LIMIT $2 OFFSET $3`, userID, pageSize, (page-1)*pageSize)
+		LIMIT ? OFFSET ?`, userID, pageSize, (page-1)*pageSize)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -19,15 +19,6 @@ type BotAccount struct {
 	AvatarURL string
 }
 
-// botSchemaMigration 增加机器人账号标记；openid 使用 bot:<kind>:<序号> 前缀，
-// 登录流程无法命中这些账号，device_id 保持为空。
-var botSchemaMigration = migration{version: 17, statements: []string{
-	`ALTER TABLE daer_users ADD COLUMN IF NOT EXISTS is_bot BOOLEAN NOT NULL DEFAULT FALSE`,
-	`ALTER TABLE daer_users ADD COLUMN IF NOT EXISTS bot_kind TEXT NOT NULL DEFAULT ''`,
-	`CREATE INDEX IF NOT EXISTS idx_daer_users_bots
-		ON daer_users (bot_kind) WHERE is_bot`,
-}}
-
 // botNamePool 是匹配房机器人昵称池，贴近常见真人昵称。
 var botNamePool = []string{
 	"阿强", "小雨", "老王", "阿珍", "大熊", "小美", "东哥", "阿杰", "花花", "老李",
@@ -79,7 +70,7 @@ func (s *Store) EnsureBotAccounts(ctx context.Context, kind string, target int) 
 	}
 	var count int
 	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM daer_users WHERE is_bot AND bot_kind = $1`, kind).Scan(&count); err != nil {
+		`SELECT COUNT(*) FROM daer_users WHERE is_bot = 1 AND bot_kind = ?`, kind).Scan(&count); err != nil {
 		return err
 	}
 	if count >= target {
@@ -89,8 +80,8 @@ func (s *Store) EnsureBotAccounts(ctx context.Context, kind string, target int) 
 		openID := fmt.Sprintf("bot:%s:%04d", kind, n)
 		if _, err := s.db.ExecContext(ctx, `INSERT INTO daer_users
 			(openid, nickname, avatar_url, is_bot, bot_kind)
-			VALUES ($1, $2, $3, TRUE, $4)
-			ON CONFLICT DO NOTHING`,
+			VALUES (?, ?, ?, 1, ?)
+			ON DUPLICATE KEY UPDATE openid = openid`,
 			openID, botNickname(kind, n), botAvatarSVG(n), kind); err != nil {
 			return err
 		}
@@ -101,7 +92,7 @@ func (s *Store) EnsureBotAccounts(ctx context.Context, kind string, target int) 
 // ListBotAccounts 返回某类机器人账号，按 user_id 升序，供机器人池加载。
 func (s *Store) ListBotAccounts(ctx context.Context, kind string) ([]BotAccount, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT user_id, nickname, avatar_url
-		FROM daer_users WHERE is_bot AND bot_kind = $1 ORDER BY user_id`, kind)
+		FROM daer_users WHERE is_bot = 1 AND bot_kind = ? ORDER BY user_id`, kind)
 	if err != nil {
 		return nil, err
 	}

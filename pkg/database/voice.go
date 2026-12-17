@@ -43,33 +43,6 @@ type VoiceMessage struct {
 	DeletedAt    *time.Time `json:"deleted_at,omitempty"`
 }
 
-// voiceSchemaMigration 建立录音语音元数据表。
-// 音频保留 24 小时，元数据保留 90 天用于审计与举报追溯。
-var voiceSchemaMigration = migration{version: 19, statements: []string{
-	`CREATE TABLE IF NOT EXISTS daer_voice_messages (
-		id TEXT PRIMARY KEY,
-		user_id BIGINT NOT NULL,
-		room_id TEXT NOT NULL DEFAULT '',
-		object_key TEXT NOT NULL,
-		content_type TEXT NOT NULL DEFAULT '',
-		duration_ms INTEGER NOT NULL DEFAULT 0,
-		size_bytes INTEGER NOT NULL DEFAULT 0,
-		status TEXT NOT NULL DEFAULT 'pending',
-		trace_id TEXT NOT NULL DEFAULT '',
-		revoke_reason TEXT NOT NULL DEFAULT '',
-		created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-		expires_at TIMESTAMPTZ NOT NULL,
-		checked_at TIMESTAMPTZ,
-		deleted_at TIMESTAMPTZ
-	)`,
-	`CREATE INDEX IF NOT EXISTS idx_daer_voice_messages_user
-		ON daer_voice_messages (user_id, created_at DESC)`,
-	`CREATE INDEX IF NOT EXISTS idx_daer_voice_messages_trace
-		ON daer_voice_messages (trace_id) WHERE trace_id <> ''`,
-	`CREATE INDEX IF NOT EXISTS idx_daer_voice_messages_expired
-		ON daer_voice_messages (expires_at) WHERE deleted_at IS NULL`,
-}}
-
 const voiceColumns = `id, user_id, room_id, object_key, content_type, duration_ms, size_bytes,
 	status, trace_id, revoke_reason, created_at, expires_at, checked_at, deleted_at`
 
@@ -91,7 +64,7 @@ func (s *Store) InsertVoiceMessage(ctx context.Context, m VoiceMessage) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO daer_voice_messages
 		(id, user_id, room_id, object_key, content_type, duration_ms, size_bytes,
 		 status, created_at, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.UserID, m.RoomID, m.ObjectKey, m.ContentType, m.DurationMS, m.SizeBytes,
 		m.Status, m.CreatedAt, m.ExpiresAt)
 	if err != nil {
@@ -103,7 +76,7 @@ func (s *Store) InsertVoiceMessage(ctx context.Context, m VoiceMessage) error {
 // GetVoiceMessage 按 ID 读取语音元数据。
 func (s *Store) GetVoiceMessage(ctx context.Context, id string) (VoiceMessage, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+voiceColumns+`
-		FROM daer_voice_messages WHERE id = $1`, id)
+		FROM daer_voice_messages WHERE id = ?`, id)
 	m, err := scanVoiceMessage(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return VoiceMessage{}, ErrVoiceNotFound
@@ -114,7 +87,7 @@ func (s *Store) GetVoiceMessage(ctx context.Context, id string) (VoiceMessage, e
 // GetVoiceMessageByTrace 按微信审核 trace_id 读取语音元数据。
 func (s *Store) GetVoiceMessageByTrace(ctx context.Context, traceID string) (VoiceMessage, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+voiceColumns+`
-		FROM daer_voice_messages WHERE trace_id = $1`, traceID)
+		FROM daer_voice_messages WHERE trace_id = ?`, traceID)
 	m, err := scanVoiceMessage(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return VoiceMessage{}, ErrVoiceNotFound
@@ -125,33 +98,33 @@ func (s *Store) GetVoiceMessageByTrace(ctx context.Context, traceID string) (Voi
 // SetVoiceTrace 记录微信审核任务 ID。
 func (s *Store) SetVoiceTrace(ctx context.Context, id, traceID string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE daer_voice_messages
-		SET trace_id = $2 WHERE id = $1`, id, traceID)
+		SET trace_id = ? WHERE id = ?`, traceID, id)
 	return err
 }
 
 // MarkVoiceChecked 写入审核结果；review 表示建议人工复核。
 func (s *Store) MarkVoiceChecked(ctx context.Context, id, status, traceID string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE daer_voice_messages
-		SET status = $2, trace_id = CASE WHEN $3 <> '' THEN $3 ELSE trace_id END,
-			checked_at = now()
-		WHERE id = $1`, id, status, traceID)
+		SET status = ?, trace_id = CASE WHEN ? <> '' THEN ? ELSE trace_id END,
+			checked_at = UTC_TIMESTAMP(6)
+		WHERE id = ?`, status, traceID, traceID, id)
 	return err
 }
 
 // MarkVoiceRevoked 标记语音已撤回；音频由调用方删除。
 func (s *Store) MarkVoiceRevoked(ctx context.Context, id, reason string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE daer_voice_messages
-		SET status = 'revoked', revoke_reason = $2,
-			checked_at = COALESCE(checked_at, now()), deleted_at = now()
-		WHERE id = $1`, id, reason)
+		SET status = 'revoked', revoke_reason = ?,
+			checked_at = COALESCE(checked_at, UTC_TIMESTAMP(6)), deleted_at = UTC_TIMESTAMP(6)
+		WHERE id = ?`, reason, id)
 	return err
 }
 
 // MarkVoiceDeleted 标记到期清理完成。
 func (s *Store) MarkVoiceDeleted(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE daer_voice_messages
-		SET status = 'deleted', deleted_at = now()
-		WHERE id = $1`, id)
+		SET status = 'deleted', deleted_at = UTC_TIMESTAMP(6)
+		WHERE id = ?`, id)
 	return err
 }
 
@@ -163,9 +136,9 @@ func (s *Store) ExpiredVoiceMessages(ctx context.Context, limit int) ([]VoiceMes
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+voiceColumns+`
 		FROM daer_voice_messages
-		WHERE deleted_at IS NULL AND expires_at <= now()
+		WHERE deleted_at IS NULL AND expires_at <= UTC_TIMESTAMP(6)
 		ORDER BY expires_at
-		LIMIT $1`, limit)
+		LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +159,7 @@ func (s *Store) ExpiredVoiceMessages(ctx context.Context, limit int) ([]VoiceMes
 func (s *Store) CountUserVoiceSince(ctx context.Context, userID string, since time.Time) (int, error) {
 	var count int
 	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM daer_voice_messages
-		WHERE user_id = $1 AND created_at >= $2`, userID, since).Scan(&count)
+		WHERE user_id = ? AND created_at >= ?`, userID, since).Scan(&count)
 	return count, err
 }
 
@@ -195,7 +168,7 @@ func (s *Store) CountUserVoiceSince(ctx context.Context, userID string, since ti
 func (s *Store) GetUserOpenID(ctx context.Context, userID string) (string, error) {
 	var openID string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT openid FROM daer_users WHERE user_id = $1`, userID).Scan(&openID)
+		`SELECT openid FROM daer_users WHERE user_id = ?`, userID).Scan(&openID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -213,7 +186,7 @@ func (s *Store) ListVoiceMessages(ctx context.Context, status string, limit, off
 	where := ""
 	var args []any
 	if status != "" {
-		where = " WHERE status = $1"
+		where = " WHERE status = ?"
 		args = append(args, status)
 	}
 
@@ -245,7 +218,7 @@ func (s *Store) ListVoiceMessages(ctx context.Context, status string, limit, off
 // PurgeVoiceMessagesBefore 删除指定时间之前的语音元数据（默认保留 90 天）。
 func (s *Store) PurgeVoiceMessagesBefore(ctx context.Context, before time.Time) (int64, error) {
 	result, err := s.db.ExecContext(ctx,
-		`DELETE FROM daer_voice_messages WHERE created_at < $1`, before)
+		`DELETE FROM daer_voice_messages WHERE created_at < ?`, before)
 	if err != nil {
 		return 0, err
 	}

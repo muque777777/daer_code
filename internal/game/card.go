@@ -105,6 +105,39 @@ func CountByFace(cards []Card) map[Card]int {
 	return m
 }
 
+// EnsureQRCards 保证小一与大拾各有一张带二维码，同时保留预设牌堆已有的标记。
+// 用于后台注入的牌堆：预设可能只标了其中一张。
+func EnsureQRCards(deck []Card) {
+	markedLower, markedUpper := false, false
+	for _, card := range deck {
+		if !card.QR {
+			continue
+		}
+		if card.Suit == SuitLower && card.Rank == 1 {
+			markedLower = true
+		}
+		if card.Suit == SuitUpper && card.Rank == 10 {
+			markedUpper = true
+		}
+	}
+	for i := range deck {
+		card := &deck[i]
+		if card.QR {
+			continue
+		}
+		if !markedLower && card.Suit == SuitLower && card.Rank == 1 {
+			card.QR = true
+			markedLower = true
+		} else if !markedUpper && card.Suit == SuitUpper && card.Rank == 10 {
+			card.QR = true
+			markedUpper = true
+		}
+		if markedLower && markedUpper {
+			return
+		}
+	}
+}
+
 // MarkQRCards 为小一与大拾各指定一张带二维码的物理牌，用于二维码名堂。
 // 应在洗牌后调用，使带码牌随机分布。
 func MarkQRCards(deck []Card) {

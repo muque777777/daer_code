@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 停止 stack-up.sh 启动的全部应用进程；--with-deps 同时停止 postgres/redis 容器。
+# 停止 stack-up.sh 启动的全部应用进程；--with-deps 同时停止 mysql/redis 容器。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

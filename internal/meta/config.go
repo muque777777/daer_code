@@ -38,7 +38,7 @@ func LoadConfig() (Config, error) {
 	production := isProduction()
 	cfg := Config{
 		HTTPAddr:     envOr("DAER_HTTP_ADDR", ":8080"),
-		DatabaseURL:  envOr("DAER_DATABASE_URL", "postgres://postgres:localdb@127.0.0.1:5432/daer?sslmode=disable"),
+		DatabaseURL:  envOr("DAER_DATABASE_URL", "daer:localdb@tcp(127.0.0.1:3306)/daer?charset=utf8mb4&parseTime=true&loc=UTC&time_zone=%27%2B00%3A00%27&transaction_isolation=%27READ-COMMITTED%27&multiStatements=false"),
 		JWTSecret:    []byte(strings.TrimSpace(os.Getenv("META_JWT_SECRET"))),
 		DeviceLogin:  envBool("DAER_DEVICE_LOGIN", !production),
 		SingleDevice: envBool("META_SINGLE_DEVICE", true),

@@ -84,6 +84,9 @@ func (m *Manager) Recover(ctx context.Context) error {
 			m.opts.Log.Info("discard stale room snapshot",
 				"room_id", key, "last_action_at", snapshot.LastActionAt)
 			_ = m.opts.Snapshots.Delete(ctx, key)
+			if snapshot.IsTest {
+				m.removeTestRoom(snapshot.CompetitionID, key)
+			}
 			m.notifyRemoved(key)
 			continue
 		}
@@ -93,6 +96,9 @@ func (m *Manager) Recover(ctx context.Context) error {
 				m.opts.Log.Warn("discard invalid room snapshot", "room_id", key, "error", err)
 			}
 			_ = m.opts.Snapshots.Delete(ctx, key)
+			if snapshot.IsTest {
+				m.removeTestRoom(snapshot.CompetitionID, key)
+			}
 			m.notifyRemoved(key)
 			continue
 		}
@@ -119,6 +125,9 @@ func (m *Manager) Recover(ctx context.Context) error {
 		if room.isMatch && room.status == StatusWaiting {
 			room.scheduleBotFillLocked()
 		}
+		if room.isTest {
+			m.addTestRoom(room.competitionID, room.id)
+		}
 
 		go room.run()
 		recovered++
@@ -132,7 +141,7 @@ func (m *Manager) Recover(ctx context.Context) error {
 }
 
 // Create 创建房间并把创建者放入 0 号座位。
-func (m *Manager) Create(_ context.Context, conn Conn, req *daerapi.CreateRoomRequest) error {
+func (m *Manager) Create(ctx context.Context, conn Conn, req *daerapi.CreateRoomRequest) error {
 	rules := game.DefaultRuleConfig()
 	if req.GetRules() != nil {
 		rules = protoconv.RuleConfigFromProto(req.GetRules())
@@ -141,6 +150,8 @@ func (m *Manager) Create(_ context.Context, conn Conn, req *daerapi.CreateRoomRe
 	if err := rules.Validate(); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidRules, err)
 	}
+	// 房间是否属于测试比赛决定能否应用后台预设手牌。
+	isTest := m.isTestCompetition(ctx, req.GetCompetitionId())
 
 	userID := conn.UserID()
 	// 每个房间实例分配独立世代号：同一连接解散后立刻新建房间时，客户端可据 epoch
@@ -197,6 +208,7 @@ func (m *Manager) Create(_ context.Context, conn Conn, req *daerapi.CreateRoomRe
 		}
 		// 每个房间实例分配独立世代号，见上方 epoch 分配。
 		r = newRoom(id, epoch, conn, req, rules, m.opts)
+		r.isTest = isTest
 		r.onStop = m.removeRoom
 		m.rooms[id] = r
 		m.userRoom[userID] = id
@@ -222,6 +234,9 @@ func (m *Manager) Create(_ context.Context, conn Conn, req *daerapi.CreateRoomRe
 	if err != nil {
 		m.abortRoom(r, roomID)
 		return err
+	}
+	if r.isTest {
+		m.addTestRoom(r.competitionID, roomID)
 	}
 	m.opts.Log.Info("room created",
 		"room_id", roomID, "owner_id", userID, "game_mode", r.gameMode, "training", r.training)
@@ -704,15 +719,19 @@ func (m *Manager) clearUserRoom(userID, roomID string) {
 	}
 }
 
-// removeRoom 是房间解散后的回调，清理房号与用户映射。
+// removeRoom 是房间解散后的回调，清理房号、用户映射与测试房登记。
 func (m *Manager) removeRoom(roomID string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	r := m.rooms[roomID]
 	delete(m.rooms, roomID)
 	for userID, id := range m.userRoom {
 		if id == roomID {
 			delete(m.userRoom, userID)
 		}
+	}
+	m.mu.Unlock()
+	if r != nil && r.isTest {
+		m.removeTestRoom(r.competitionID, roomID)
 	}
 }
 

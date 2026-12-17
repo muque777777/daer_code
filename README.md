@@ -1,6 +1,6 @@
 # daer_code
 
-泸州大贰棋牌游戏的自有 Go 后端，不再依赖 Nakama。PostgreSQL 负责持久化，Redis 负责票据、房间快照与跨节点路由。
+泸州大贰棋牌游戏的自有 Go 后端，不再依赖 Nakama。MySQL 负责持久化，Redis 负责票据、房间快照与跨节点路由。
 
 ## 项目结构
 
@@ -24,7 +24,7 @@ daer_code/
 │   └── wechat/             # 微信小程序服务端接口客户端
 ├── pkg/
 │   ├── cache/              # Redis：WS 票据与房间快照
-│   └── database/           # PostgreSQL DAO 与建表
+│   └── database/           # MySQL DAO 与建表
 ├── api/                    # 生成的 Protobuf Go 代码与 proto 定义
 ├── configs/                # 环境变量示例、nginx.conf.template
 ├── docs/
@@ -32,7 +32,7 @@ daer_code/
 │   ├── protocol.md         # 当前 WebSocket 帧协议与里程碑
 │   ├── 腾讯云CLS日志接入方案.md  # CVM 日志采集、仪表盘与告警配置
 │   └── api.md              # 旧 Nakama RPC 接口文档（已废弃，仅作历史参考）
-├── docker-compose.yml      # 仅 PostgreSQL + Redis
+├── docker-compose.yml      # 仅 MySQL 8.4 + Redis
 ├── scripts/                # stack-up.sh / stack-down.sh（含 nginx 边缘层）
 ├── Makefile
 ├── go.mod
@@ -45,14 +45,14 @@ daer_code/
 cp configs/.env.example .env       # 按需填写微信与数据库配置
 make build                         # 输出 build/daer
 
-# 生产形态：compose 起 postgres/redis，nginx 做边缘层，应用进程跑在内部端口
+# 生产形态：compose 起 mysql/redis，nginx 做边缘层，应用进程跑在内部端口
 ./scripts/stack-up.sh
 # 对外：Meta :18080 + Gateway :18081 + Admin :18082(聚合全部节点)
 # 内部：meta 18090+ / gateway 18091+ / room admin 18100+ / admin 聚合 18120
 DAER_META_INSTANCES=2 DAER_GATEWAY_INSTANCES=2 DAER_ROOM_INSTANCES=3 ./scripts/stack-up.sh  # 本地多实例
 DAER_WITH_NGINX=0 ./scripts/stack-up.sh   # 可选：关闭 nginx，直接暴露应用端口
 ./scripts/stack-down.sh            # 停 nginx + 全部应用进程
-./scripts/stack-down.sh --with-deps # 同时停 postgres/redis
+./scripts/stack-down.sh --with-deps # 同时停 mysql/redis
 ```
 
 本地单进程联调仍可使用 `./build/daer -mode all`（Meta :8080 + Gateway :8081 + 内置房间 actor + Admin :8082）。
@@ -75,7 +75,10 @@ DAER_WITH_NGINX=0 ./scripts/stack-up.sh   # 可选：关闭 nginx，直接暴露
 - **实时看板**：同时在线人数、房间数、Goroutines、请求数，以及最近 90 个采样的趋势图；
 - **活跃房间**：本节点房间的状态、局数、人数、在线数与房主；
 - **用户查询**：按用户 ID / OpenID / 设备号 / 昵称搜索，查看资料、当前房间与最近牌局；
-- **牌局查询**：按房号或用户筛选历史牌局，查看玩家得失分与完整行牌记录。
+- **牌局查询**：按房号或用户筛选历史牌局，查看玩家得失分与完整行牌记录；
+- **预设手牌**：把比赛标记为测试比赛（仅存 Redis），测试比赛下的房间可指定三家手牌与牌墙，配置在下一局生效。编辑器初始把 80 张牌放在牌墙，点击牌墙按「庄家 → 下家 → 上家」自动填入并按花色、点数排序，三家满 20 张后点击不再生效；支持拖拽换牌（牌与牌交换、牌拖入框移动、拖回牌墙）、右键给一/拾标记二维码（带黄色标识）、「重置发牌」一键把 80 张牌放回牌墙、内置牌型、按 `round_id` 复用历史牌堆、保存为预设并查看发牌记录。
+
+预设手牌只对测试比赛下的房间生效，不影响普通匹配、训练与建房。每局开局都会把完整牌堆写入 `daer_round_deals`（异步、失败不影响开局），供后台按 `round_id` 复用；升级前已结束的牌局没有牌堆记录。
 
 后台接口在 `/api/*`，统一使用 `Authorization: Bearer <DAER_ADMIN_TOKEN>` 鉴权。看板数据来自当前进程，多网关部署时每个节点展示各自承载的会话与房间。
 

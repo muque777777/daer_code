@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 )
@@ -69,29 +68,29 @@ func (s *Store) ListAdminSessionsPage(ctx context.Context, filter AdminSessionFi
 	args := []interface{}{}
 	if filter.UserID != "" {
 		args = append(args, filter.UserID)
-		where = append(where, fmt.Sprintf(`EXISTS (
-			SELECT 1 FROM daer_session_players x WHERE x.session_id = s.session_id AND x.user_id = $%d
-		)`, len(args)))
+		where = append(where, `EXISTS (
+			SELECT 1 FROM daer_session_players x WHERE x.session_id = s.session_id AND x.user_id = ?
+		)`)
 	}
 	if filter.RoomID != "" {
 		args = append(args, filter.RoomID)
-		where = append(where, fmt.Sprintf("s.room_id = $%d", len(args)))
+		where = append(where, "s.room_id = ?")
 	}
 	if filter.GameMode != "" {
 		args = append(args, filter.GameMode)
-		where = append(where, fmt.Sprintf("s.game_mode = $%d", len(args)))
+		where = append(where, "s.game_mode = ?")
 	}
 	if filter.EndReason != "" {
 		args = append(args, filter.EndReason)
-		where = append(where, fmt.Sprintf("s.end_reason = $%d", len(args)))
+		where = append(where, "s.end_reason = ?")
 	}
 	if !filter.From.IsZero() {
 		args = append(args, filter.From)
-		where = append(where, fmt.Sprintf("s.finished_at >= $%d", len(args)))
+		where = append(where, "s.finished_at >= ?")
 	}
 	if !filter.To.IsZero() {
 		args = append(args, filter.To)
-		where = append(where, fmt.Sprintf("s.finished_at <= $%d", len(args)))
+		where = append(where, "s.finished_at <= ?")
 	}
 	clause := " WHERE " + strings.Join(where, " AND ")
 
@@ -104,9 +103,9 @@ func (s *Store) ListAdminSessionsPage(ctx context.Context, filter AdminSessionFi
 	rows, err := s.db.QueryContext(ctx, `SELECT s.session_id, s.room_id, s.competition_id, s.game_mode,
 			s.rounds_total, s.completed_rounds, s.aborted, s.end_reason, s.started_at, s.finished_at,
 			(SELECT COUNT(*) FROM daer_session_players x WHERE x.session_id = s.session_id)
-		FROM daer_sessions s`+clause+fmt.Sprintf(`
+		FROM daer_sessions s`+clause+`
 		ORDER BY s.finished_at DESC, s.session_id DESC
-		LIMIT $%d OFFSET $%d`, len(args)-1, len(args)), args...)
+		LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -135,7 +134,7 @@ func (s *Store) GetAdminSession(ctx context.Context, sessionID string) (*AdminSe
 	var detail AdminSessionDetail
 	err := s.db.QueryRowContext(ctx, `SELECT session_id, room_id, competition_id, game_mode,
 			rounds_total, completed_rounds, aborted, end_reason, started_at, finished_at
-		FROM daer_sessions WHERE session_id = $1`, sessionID).Scan(
+		FROM daer_sessions WHERE session_id = ?`, sessionID).Scan(
 		&detail.SessionID, &detail.RoomID, &detail.CompetitionID, &detail.GameMode,
 		&detail.RoundsTotal, &detail.CompletedRounds, &detail.Aborted, &detail.EndReason,
 		&detail.StartedAt, &detail.FinishedAt)
@@ -151,7 +150,7 @@ func (s *Store) GetAdminSession(ctx context.Context, sessionID string) (*AdminSe
 	detail.PlayerCount = len(detail.Players)
 
 	rows, err := s.db.QueryContext(ctx, `SELECT round_id, round_no, reason, winner_seat, final_round, finished_at
-		FROM daer_rounds WHERE session_id = $1 ORDER BY round_no`, sessionID)
+		FROM daer_rounds WHERE session_id = ? ORDER BY round_no`, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +170,7 @@ func (s *Store) sessionPlayers(ctx context.Context, sessionID string) ([]AdminSe
 	rows, err := s.db.QueryContext(ctx, `SELECT p.seat, p.user_id, COALESCE(u.nickname, ''), p.total_delta, p.rank_no
 		FROM daer_session_players p
 		LEFT JOIN daer_users u ON u.user_id = p.user_id
-		WHERE p.session_id = $1
+		WHERE p.session_id = ?
 		ORDER BY p.rank_no, p.seat`, sessionID)
 	if err != nil {
 		return nil, err
@@ -233,17 +232,17 @@ func (s *Store) SearchUsersPage(ctx context.Context, keyword string, page, pageS
 
 	var total int
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM daer_users
-		WHERE NOT is_bot AND ($1 = '' OR user_id::text = $1 OR openid = $1 OR device_id = $1
-			OR nickname ILIKE $2 ESCAPE '\')`, keyword, pattern).Scan(&total); err != nil {
+		WHERE is_bot = 0 AND (? = '' OR CAST(user_id AS CHAR) = ? OR openid = ? OR device_id = ?
+			OR nickname LIKE ?)`, keyword, keyword, keyword, keyword, pattern).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 
 	rows, err := s.db.QueryContext(ctx, `SELECT `+userColumns+`
 		FROM daer_users
-		WHERE NOT is_bot AND ($1 = '' OR user_id::text = $1 OR openid = $1 OR device_id = $1
-			OR nickname ILIKE $2 ESCAPE '\')
+		WHERE is_bot = 0 AND (? = '' OR CAST(user_id AS CHAR) = ? OR openid = ? OR device_id = ?
+			OR nickname LIKE ?)
 		ORDER BY last_login_at DESC
-		LIMIT $3 OFFSET $4`, keyword, pattern, pageSize, (page-1)*pageSize)
+		LIMIT ? OFFSET ?`, keyword, keyword, keyword, keyword, pattern, pageSize, (page-1)*pageSize)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -274,12 +273,12 @@ func (s *Store) ListAdminRoundsPage(ctx context.Context, filter AdminRoundFilter
 	rows, err := s.db.QueryContext(ctx, `SELECT r.round_id, r.room_id, r.competition_id, r.game_mode,
 			r.round_no, r.rounds_total, r.reason, r.winner_seat, r.final_round, r.finished_at,
 			r.actions_count,
-			(SELECT count(*) FROM daer_round_players p
+			(SELECT COUNT(*) FROM daer_round_players p
 				WHERE p.round_id = r.round_id AND p.finished_at = r.finished_at)
 		FROM daer_rounds r
 		WHERE `+where+`
 		ORDER BY r.finished_at DESC, r.round_id DESC
-		LIMIT $`+fmt.Sprint(len(queryArgs)-1)+` OFFSET $`+fmt.Sprint(len(queryArgs)), queryArgs...)
+		LIMIT ? OFFSET ?`, queryArgs...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -322,46 +321,51 @@ func (s *Store) ListAdminRoundsPage(ctx context.Context, filter AdminRoundFilter
 }
 
 func roundWhere(filter AdminRoundFilter) (string, []interface{}) {
-	where := []string{"TRUE"}
+	where := []string{"1=1"}
 	args := make([]interface{}, 0, 8)
 	if filter.RoomID != "" {
 		args = append(args, filter.RoomID)
-		where = append(where, fmt.Sprintf("r.room_id = $%d", len(args)))
+		where = append(where, "r.room_id = ?")
 	}
 	if filter.UserID != "" {
 		args = append(args, filter.UserID)
-		where = append(where, fmt.Sprintf(`EXISTS (
+		where = append(where, `EXISTS (
 			SELECT 1 FROM daer_round_players p
-			WHERE p.round_id = r.round_id AND p.finished_at = r.finished_at AND p.user_id = $%d
-		)`, len(args)))
+			WHERE p.round_id = r.round_id AND p.finished_at = r.finished_at AND p.user_id = ?
+		)`)
 	}
 	if filter.GameMode != "" {
 		args = append(args, filter.GameMode)
-		where = append(where, fmt.Sprintf("r.game_mode = $%d", len(args)))
+		where = append(where, "r.game_mode = ?")
 	}
 	if filter.Reason != "" {
 		args = append(args, filter.Reason)
-		where = append(where, fmt.Sprintf("r.reason = $%d", len(args)))
+		where = append(where, "r.reason = ?")
 	}
 	if !filter.From.IsZero() {
 		args = append(args, filter.From)
-		where = append(where, fmt.Sprintf("r.finished_at >= $%d", len(args)))
+		where = append(where, "r.finished_at >= ?")
 	}
 	if !filter.To.IsZero() {
 		args = append(args, filter.To)
-		where = append(where, fmt.Sprintf("r.finished_at < $%d", len(args)))
+		where = append(where, "r.finished_at < ?")
 	}
 	return strings.Join(where, " AND "), args
 }
 
 // roundPlayersForRounds 一次查出当前页所有局的玩家，避免逐行查询。
 func (s *Store) roundPlayersForRounds(ctx context.Context, roundIDs []string) (map[string][]RoundPlayer, error) {
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(roundIDs)), ",")
+	args := make([]interface{}, len(roundIDs))
+	for i, id := range roundIDs {
+		args[i] = id
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT p.round_id, p.seat, p.user_id, COALESCE(u.nickname, ''),
 		p.delta, p.match_total, p.is_winner
 		FROM daer_round_players p
 		LEFT JOIN daer_users u ON u.user_id = p.user_id
-		WHERE p.round_id = ANY($1)
-		ORDER BY p.round_id, p.seat`, roundIDs)
+		WHERE p.round_id IN (`+placeholders+`)
+		ORDER BY p.round_id, p.seat`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -386,7 +390,7 @@ func (s *Store) GetAdminRound(ctx context.Context, roundID string) (*AdminRoundD
 	err := s.db.QueryRowContext(ctx, `SELECT round_id, room_id, competition_id, game_mode,
 			round_no, rounds_total, dealer_seat, reason, winner_seat, discarder_seat,
 			hu_shu, special, bao_type, final_round, started_at, finished_at
-		FROM daer_rounds WHERE round_id = $1`, roundID).Scan(
+		FROM daer_rounds WHERE round_id = ?`, roundID).Scan(
 		&detail.RoundID, &detail.RoomID, &detail.CompetitionID, &detail.GameMode,
 		&detail.RoundNo, &detail.RoundsTotal, &detail.DealerSeat, &detail.Reason,
 		&detail.WinnerSeat, &detail.DiscarderSeat, &detail.HuShu, &detail.Special,
@@ -411,7 +415,8 @@ func (s *Store) GetAdminRound(ctx context.Context, roundID string) (*AdminRoundD
 	return &detail, nil
 }
 
-// escapeLike 转义 ILIKE 通配符，避免用户输入被当作模式。
+// escapeLike 转义 LIKE 通配符，避免用户输入被当作模式。
+// MySQL 默认以反斜杠为转义符，这里同步转义反斜杠自身。
 func escapeLike(value string) string {
 	replacer := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 	return replacer.Replace(value)

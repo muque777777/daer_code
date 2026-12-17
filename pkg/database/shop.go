@@ -22,120 +22,6 @@ var (
 	ErrInsufficientDiamonds = errors.New("insufficient diamonds")
 )
 
-// shopSchemaMigration 是商城相关表结构与默认充值档位。
-// 道具购买复用预留的 daer_item_orders / daer_user_items。
-var shopSchemaMigration = migration{version: 3, statements: []string{
-	`CREATE TABLE IF NOT EXISTS daer_wallets (
-		user_id BIGINT PRIMARY KEY,
-		diamonds BIGINT NOT NULL DEFAULT 0 CHECK (diamonds >= 0),
-		total_recharged BIGINT NOT NULL DEFAULT 0,
-		updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-	)`,
-	`CREATE TABLE IF NOT EXISTS daer_diamond_ledger (
-		ledger_id BIGSERIAL PRIMARY KEY,
-		user_id BIGINT NOT NULL,
-		delta BIGINT NOT NULL,
-		balance_after BIGINT NOT NULL,
-		reason TEXT NOT NULL,
-		ref_id TEXT NOT NULL DEFAULT '',
-		created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-	)`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS uq_daer_diamond_ledger_ref
-		ON daer_diamond_ledger (reason, ref_id) WHERE ref_id <> ''`,
-	`CREATE INDEX IF NOT EXISTS idx_daer_diamond_ledger_user
-		ON daer_diamond_ledger (user_id, created_at DESC, ledger_id DESC)`,
-	`CREATE TABLE IF NOT EXISTS daer_shop_products (
-		product_id TEXT PRIMARY KEY,
-		kind TEXT NOT NULL,
-		name TEXT NOT NULL,
-		description TEXT NOT NULL DEFAULT '',
-		diamonds BIGINT NOT NULL DEFAULT 0,
-		bonus_diamonds BIGINT NOT NULL DEFAULT 0,
-		price_fen INTEGER NOT NULL DEFAULT 0,
-		icon_url TEXT NOT NULL DEFAULT '',
-		sort_order INTEGER NOT NULL DEFAULT 0,
-		active BOOLEAN NOT NULL DEFAULT TRUE,
-		created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-		updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-	)`,
-	`CREATE TABLE IF NOT EXISTS daer_payment_orders (
-		out_trade_no TEXT PRIMARY KEY,
-		user_id BIGINT NOT NULL,
-		product_id TEXT NOT NULL,
-		product_name TEXT NOT NULL DEFAULT '',
-		diamonds BIGINT NOT NULL,
-		bonus_diamonds BIGINT NOT NULL DEFAULT 0,
-		amount_fen INTEGER NOT NULL,
-		status TEXT NOT NULL,
-		prepay_id TEXT NOT NULL DEFAULT '',
-		transaction_id TEXT NOT NULL DEFAULT '',
-		paid_at TIMESTAMPTZ,
-		created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-		updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-	)`,
-	`CREATE INDEX IF NOT EXISTS idx_daer_payment_orders_user
-		ON daer_payment_orders (user_id, created_at DESC, out_trade_no DESC)`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS uq_daer_payment_orders_txn
-		ON daer_payment_orders (transaction_id) WHERE transaction_id <> ''`,
-	// 道具购买预留表，一期不开放购买接口。
-	`CREATE TABLE IF NOT EXISTS daer_item_orders (
-		order_id TEXT PRIMARY KEY,
-		user_id BIGINT NOT NULL,
-		product_id TEXT NOT NULL,
-		diamonds BIGINT NOT NULL,
-		quantity INTEGER NOT NULL DEFAULT 1,
-		status TEXT NOT NULL,
-		created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-		updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-	)`,
-	`CREATE INDEX IF NOT EXISTS idx_daer_item_orders_user
-		ON daer_item_orders (user_id, created_at DESC)`,
-	`CREATE TABLE IF NOT EXISTS daer_user_items (
-		user_id BIGINT NOT NULL,
-		product_id TEXT NOT NULL,
-		quantity INTEGER NOT NULL DEFAULT 0,
-		updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-		PRIMARY KEY (user_id, product_id)
-	)`,
-	// 默认充值档位，运营可直接改库调整价格/上下架。
-	`INSERT INTO daer_shop_products (
-		product_id, kind, name, description, diamonds, bonus_diamonds, price_fen, sort_order, active
-	) VALUES
-		('diamond_60', 'recharge', '60 钻石', '基础充值', 60, 0, 600, 10, TRUE),
-		('diamond_300', 'recharge', '300 钻石', '赠送 30 钻石', 300, 30, 3000, 20, TRUE),
-		('diamond_680', 'recharge', '680 钻石', '赠送 68 钻石', 680, 68, 6800, 30, TRUE),
-		('diamond_1280', 'recharge', '1280 钻石', '赠送 128 钻石', 1280, 128, 12800, 40, TRUE),
-		('diamond_3280', 'recharge', '3280 钻石', '赠送 328 钻石', 3280, 328, 32800, 50, TRUE),
-		('diamond_6480', 'recharge', '6480 钻石', '赠送 648 钻石', 6480, 648, 64800, 60, TRUE)
-	ON CONFLICT (product_id) DO NOTHING`,
-}}
-
-// shopItemSeedMigration 上架默认道具商品；diamonds 为钻石单价。
-var shopItemSeedMigration = migration{version: 4, statements: []string{
-	`INSERT INTO daer_shop_products (
-		product_id, kind, name, description, diamonds, bonus_diamonds, price_fen, sort_order, active
-	) VALUES
-		('item_rename_card', 'item', '改名卡', '修改一次昵称', 50, 0, 0, 110, TRUE),
-		('item_lucky_charm', 'item', '幸运符', '个人主页展示的幸运装饰', 80, 0, 0, 120, TRUE),
-		('item_avatar_frame', 'item', '头像框', '个人主页展示专属头像框', 120, 0, 0, 130, TRUE),
-		('item_gold_table', 'item', '金桌体验卡', '解锁金色牌桌皮肤（体验）', 200, 0, 0, 140, TRUE)
-	ON CONFLICT (product_id) DO NOTHING`,
-}}
-
-// shopItemIdempotencyMigration 为道具订单增加客户端幂等键，避免重试重复扣钻。
-var shopItemIdempotencyMigration = migration{version: 6, statements: []string{
-	`ALTER TABLE daer_item_orders ADD COLUMN IF NOT EXISTS client_order_id TEXT NOT NULL DEFAULT ''`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS uq_daer_item_orders_client
-		ON daer_item_orders (user_id, client_order_id) WHERE client_order_id <> ''`,
-}}
-
-// paymentOrderIdempotencyMigration 为充值订单增加客户端幂等键，避免重试重复入账。
-var paymentOrderIdempotencyMigration = migration{version: 11, statements: []string{
-	`ALTER TABLE daer_payment_orders ADD COLUMN IF NOT EXISTS client_order_id TEXT NOT NULL DEFAULT ''`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS uq_daer_payment_orders_client
-		ON daer_payment_orders (user_id, client_order_id) WHERE client_order_id <> ''`,
-}}
-
 // 道具订单状态：钻石购买即时完成。
 const ItemStatusCompleted = "completed"
 
@@ -232,11 +118,11 @@ const paymentOrderColumns = `out_trade_no, user_id, product_id, product_name, di
 
 // ListShopProducts 查询上架商品；kind 为空时返回全部。
 func (s *Store) ListShopProducts(ctx context.Context, kind string) ([]ShopProduct, error) {
-	query := `SELECT ` + shopProductColumns + ` FROM daer_shop_products WHERE active = TRUE`
+	query := `SELECT ` + shopProductColumns + ` FROM daer_shop_products WHERE active = 1`
 	args := []interface{}{}
 	if kind != "" {
 		args = append(args, kind)
-		query += fmt.Sprintf(` AND kind = $%d`, len(args))
+		query += ` AND kind = ?`
 	}
 	query += ` ORDER BY sort_order, product_id`
 
@@ -260,7 +146,7 @@ func (s *Store) ListShopProducts(ctx context.Context, kind string) ([]ShopProduc
 // GetShopProduct 查询单个上架商品。
 func (s *Store) GetShopProduct(ctx context.Context, productID string) (*ShopProduct, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+shopProductColumns+`
-		FROM daer_shop_products WHERE product_id = $1 AND active = TRUE`, productID)
+		FROM daer_shop_products WHERE product_id = ? AND active = 1`, productID)
 	p, err := scanShopProduct(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrShopNotFound
@@ -286,7 +172,7 @@ func scanShopProduct(row rowScanner) (ShopProduct, error) {
 func (s *Store) GetWallet(ctx context.Context, userID string) (*Wallet, error) {
 	var w Wallet
 	err := s.db.QueryRowContext(ctx, `SELECT diamonds, total_recharged
-		FROM daer_wallets WHERE user_id = $1`, userID).Scan(&w.Diamonds, &w.TotalRecharged)
+		FROM daer_wallets WHERE user_id = ?`, userID).Scan(&w.Diamonds, &w.TotalRecharged)
 	if errors.Is(err, sql.ErrNoRows) {
 		return &Wallet{}, nil
 	}
@@ -297,20 +183,22 @@ func (s *Store) GetWallet(ctx context.Context, userID string) (*Wallet, error) {
 }
 
 // GetShopSummary 汇总用户余额、累计充值、累计消费与订单数量。
+// MySQL 的 GREATEST 遇 NULL 返回 NULL，这里用 COALESCE + NULLIF 保持“无记录即 NULL”的语义。
 func (s *Store) GetShopSummary(ctx context.Context, userID string) (*ShopSummary, error) {
 	var summary ShopSummary
 	var lastActivity sql.NullTime
 	err := s.db.QueryRowContext(ctx, `SELECT
-		COALESCE((SELECT diamonds FROM daer_wallets WHERE user_id = $1), 0),
-		COALESCE((SELECT total_recharged FROM daer_wallets WHERE user_id = $1), 0),
+		COALESCE((SELECT diamonds FROM daer_wallets WHERE user_id = ?), 0),
+		COALESCE((SELECT total_recharged FROM daer_wallets WHERE user_id = ?), 0),
 		COALESCE((SELECT SUM(diamonds * quantity) FROM daer_item_orders
-			WHERE user_id = $1 AND status = $2), 0),
-		(SELECT COUNT(*) FROM daer_payment_orders WHERE user_id = $1),
-		(SELECT COUNT(*) FROM daer_item_orders WHERE user_id = $1),
-		GREATEST(
-			(SELECT MAX(created_at) FROM daer_payment_orders WHERE user_id = $1),
-			(SELECT MAX(created_at) FROM daer_item_orders WHERE user_id = $1)
-		)`, userID, ItemStatusCompleted).Scan(
+			WHERE user_id = ? AND status = ?), 0),
+		(SELECT COUNT(*) FROM daer_payment_orders WHERE user_id = ?),
+		(SELECT COUNT(*) FROM daer_item_orders WHERE user_id = ?),
+		NULLIF(GREATEST(
+			COALESCE((SELECT MAX(created_at) FROM daer_payment_orders WHERE user_id = ?), '1970-01-01 00:00:00'),
+			COALESCE((SELECT MAX(created_at) FROM daer_item_orders WHERE user_id = ?), '1970-01-01 00:00:00')
+		), '1970-01-01 00:00:00')`,
+		userID, userID, userID, ItemStatusCompleted, userID, userID, userID, userID).Scan(
 		&summary.Diamonds, &summary.TotalRecharged, &summary.TotalSpent,
 		&summary.RechargeOrders, &summary.ItemOrders, &lastActivity)
 	if err != nil {
@@ -328,8 +216,8 @@ func (s *Store) RecentLedger(ctx context.Context, userID string, limit int) ([]L
 		limit = 20
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT ledger_id, delta, balance_after, reason, ref_id, created_at
-		FROM daer_diamond_ledger WHERE user_id = $1
-		ORDER BY created_at DESC, ledger_id DESC LIMIT $2`, userID, limit)
+		FROM daer_diamond_ledger WHERE user_id = ?
+		ORDER BY created_at DESC, ledger_id DESC LIMIT ?`, userID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -351,7 +239,7 @@ func (s *Store) CreatePaymentOrder(ctx context.Context, o PaymentOrder) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO daer_payment_orders (
 		out_trade_no, user_id, product_id, product_name, diamonds, bonus_diamonds,
 		amount_fen, status, client_order_id, created_at, updated_at
-	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,now(),now())`,
+	) VALUES (?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))`,
 		o.OutTradeNo, o.UserID, o.ProductID, o.ProductName, o.Diamonds, o.BonusDiamonds,
 		o.AmountFen, PaymentStatusCreated, o.ClientOrderID)
 	return err
@@ -364,7 +252,7 @@ func (s *Store) PaymentOrderByClientID(ctx context.Context, userID, clientOrderI
 	}
 	row := s.db.QueryRowContext(ctx, `SELECT `+paymentOrderColumns+`
 		FROM daer_payment_orders
-		WHERE user_id = $1 AND client_order_id = $2
+		WHERE user_id = ? AND client_order_id = ?
 		ORDER BY created_at DESC LIMIT 1`, userID, clientOrderID)
 	o, err := scanPaymentOrder(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -379,23 +267,23 @@ func (s *Store) PaymentOrderByClientID(ctx context.Context, userID, clientOrderI
 // SetPaymentOrderPrepayID 记录微信预支付 ID。
 func (s *Store) SetPaymentOrderPrepayID(ctx context.Context, outTradeNo, prepayID string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE daer_payment_orders
-		SET prepay_id = $2, updated_at = now() WHERE out_trade_no = $1`, outTradeNo, prepayID)
+		SET prepay_id = ?, updated_at = UTC_TIMESTAMP(6) WHERE out_trade_no = ?`, prepayID, outTradeNo)
 	return err
 }
 
 // MarkPaymentOrderFailed 把创建阶段失败的订单标记为 failed。
 func (s *Store) MarkPaymentOrderFailed(ctx context.Context, outTradeNo string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE daer_payment_orders
-		SET status = $2, updated_at = now()
-		WHERE out_trade_no = $1 AND status = $3`,
-		outTradeNo, PaymentStatusFailed, PaymentStatusCreated)
+		SET status = ?, updated_at = UTC_TIMESTAMP(6)
+		WHERE out_trade_no = ? AND status = ?`,
+		PaymentStatusFailed, outTradeNo, PaymentStatusCreated)
 	return err
 }
 
 // GetPaymentOrder 查询订单，必须属于当前用户。
 func (s *Store) GetPaymentOrder(ctx context.Context, outTradeNo, userID string) (*PaymentOrder, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+paymentOrderColumns+`
-		FROM daer_payment_orders WHERE out_trade_no = $1 AND user_id = $2`, outTradeNo, userID)
+		FROM daer_payment_orders WHERE out_trade_no = ? AND user_id = ?`, outTradeNo, userID)
 	o, err := scanPaymentOrder(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrOrderNotFound
@@ -415,7 +303,7 @@ func (s *Store) ListPaymentOrders(ctx context.Context, userID string, limit int,
 		limit = 50
 	}
 
-	query := `SELECT ` + paymentOrderColumns + ` FROM daer_payment_orders WHERE user_id = $1`
+	query := `SELECT ` + paymentOrderColumns + ` FROM daer_payment_orders WHERE user_id = ?`
 	args := []interface{}{userID}
 	if cursor != "" {
 		createdAt, orderID, ok := decodeCursor(cursor)
@@ -423,10 +311,10 @@ func (s *Store) ListPaymentOrders(ctx context.Context, userID string, limit int,
 			return nil, "", ErrInvalidCursor
 		}
 		args = append(args, createdAt, orderID)
-		query += fmt.Sprintf(` AND (created_at, out_trade_no) < ($%d, $%d)`, len(args)-1, len(args))
+		query += ` AND (created_at, out_trade_no) < (?, ?)`
 	}
 	args = append(args, limit+1)
-	query += fmt.Sprintf(` ORDER BY created_at DESC, out_trade_no DESC LIMIT $%d`, len(args))
+	query += ` ORDER BY created_at DESC, out_trade_no DESC LIMIT ?`
 
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -479,7 +367,7 @@ func (s *Store) SettlePaymentOrder(ctx context.Context, outTradeNo, transactionI
 	var userID, status string
 	var diamonds, bonus, amount int64
 	err = tx.QueryRowContext(ctx, `SELECT user_id, status, diamonds, bonus_diamonds, amount_fen
-		FROM daer_payment_orders WHERE out_trade_no = $1 FOR UPDATE`, outTradeNo).
+		FROM daer_payment_orders WHERE out_trade_no = ? FOR UPDATE`, outTradeNo).
 		Scan(&userID, &status, &diamonds, &bonus, &amount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, ErrOrderNotFound
@@ -499,28 +387,31 @@ func (s *Store) SettlePaymentOrder(ctx context.Context, outTradeNo, transactionI
 	}
 
 	if _, err = tx.ExecContext(ctx, `UPDATE daer_payment_orders
-		SET status = $2, transaction_id = $3, paid_at = now(), updated_at = now()
-		WHERE out_trade_no = $1`,
-		outTradeNo, PaymentStatusPaid, transactionID); err != nil {
+		SET status = ?, transaction_id = ?, paid_at = UTC_TIMESTAMP(6), updated_at = UTC_TIMESTAMP(6)
+		WHERE out_trade_no = ?`,
+		PaymentStatusPaid, transactionID, outTradeNo); err != nil {
 		return userID, false, err
 	}
 
 	total := diamonds + bonus
+	if _, err = tx.ExecContext(ctx, `INSERT INTO daer_wallets (user_id, diamonds, total_recharged, updated_at)
+		VALUES (?, ?, ?, UTC_TIMESTAMP(6)) AS new
+		ON DUPLICATE KEY UPDATE
+			diamonds = daer_wallets.diamonds + new.diamonds,
+			total_recharged = daer_wallets.total_recharged + new.total_recharged,
+			updated_at = UTC_TIMESTAMP(6)`, userID, total, total); err != nil {
+		return userID, false, err
+	}
 	var balance int64
-	if err = tx.QueryRowContext(ctx, `INSERT INTO daer_wallets (user_id, diamonds, total_recharged, updated_at)
-		VALUES ($1, $2, $2, now())
-		ON CONFLICT (user_id) DO UPDATE SET
-			diamonds = daer_wallets.diamonds + EXCLUDED.diamonds,
-			total_recharged = daer_wallets.total_recharged + EXCLUDED.total_recharged,
-			updated_at = now()
-		RETURNING diamonds`, userID, total).Scan(&balance); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT diamonds FROM daer_wallets WHERE user_id = ?`, userID).
+		Scan(&balance); err != nil {
 		return userID, false, err
 	}
 
 	if _, err = tx.ExecContext(ctx, `INSERT INTO daer_diamond_ledger
 		(user_id, delta, balance_after, reason, ref_id)
-		VALUES ($1, $2, $3, 'recharge', $4)
-		ON CONFLICT (reason, ref_id) WHERE ref_id <> '' DO NOTHING`,
+		VALUES (?, ?, ?, 'recharge', ?)
+		ON DUPLICATE KEY UPDATE ledger_id = ledger_id`,
 		userID, total, balance, outTradeNo); err != nil {
 		return userID, false, err
 	}
@@ -536,7 +427,7 @@ func (s *Store) ListInventory(ctx context.Context, userID string) ([]InventoryIt
 	rows, err := s.db.QueryContext(ctx, `SELECT i.product_id, p.name, p.description, p.icon_url, i.quantity
 		FROM daer_user_items i
 		JOIN daer_shop_products p ON p.product_id = i.product_id
-		WHERE i.user_id = $1 AND i.quantity > 0
+		WHERE i.user_id = ? AND i.quantity > 0
 		ORDER BY p.sort_order, p.product_id`, userID)
 	if err != nil {
 		return nil, err
@@ -574,7 +465,7 @@ func (s *Store) PurchaseItem(ctx context.Context, userID, orderID, clientOrderID
 	defer func() { _ = tx.Rollback() }()
 
 	row := tx.QueryRowContext(ctx, `SELECT `+shopProductColumns+`
-		FROM daer_shop_products WHERE product_id = $1 AND active = TRUE FOR SHARE`, productID)
+		FROM daer_shop_products WHERE product_id = ? AND active = 1 FOR SHARE`, productID)
 	product, err := scanShopProduct(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, ErrShopNotFound
@@ -589,7 +480,7 @@ func (s *Store) PurchaseItem(ctx context.Context, userID, orderID, clientOrderID
 	total := product.Diamonds * int64(quantity)
 	var balance int64
 	err = tx.QueryRowContext(ctx, `SELECT diamonds FROM daer_wallets
-		WHERE user_id = $1 FOR UPDATE`, userID).Scan(&balance)
+		WHERE user_id = ? FOR UPDATE`, userID).Scan(&balance)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, ErrInsufficientDiamonds
 	}
@@ -602,21 +493,21 @@ func (s *Store) PurchaseItem(ctx context.Context, userID, orderID, clientOrderID
 	balance -= total
 
 	if _, err = tx.ExecContext(ctx, `UPDATE daer_wallets
-		SET diamonds = $2, updated_at = now() WHERE user_id = $1`, userID, balance); err != nil {
+		SET diamonds = ?, updated_at = UTC_TIMESTAMP(6) WHERE user_id = ?`, balance, userID); err != nil {
 		return nil, false, err
 	}
 
 	if _, err = tx.ExecContext(ctx, `INSERT INTO daer_diamond_ledger
 		(user_id, delta, balance_after, reason, ref_id)
-		VALUES ($1, $2, $3, 'purchase', $4)`,
+		VALUES (?, ?, ?, 'purchase', ?)`,
 		userID, -total, balance, orderID); err != nil {
 		return nil, false, err
 	}
 
 	result, err := tx.ExecContext(ctx, `INSERT INTO daer_item_orders (
 		order_id, user_id, product_id, diamonds, quantity, status, client_order_id, created_at, updated_at
-	) VALUES ($1, $2, $3, $4, $5, $6, $7, now(), now())
-	ON CONFLICT (user_id, client_order_id) WHERE client_order_id <> '' DO NOTHING`,
+	) VALUES (?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(6), UTC_TIMESTAMP(6))
+	ON DUPLICATE KEY UPDATE order_id = order_id`,
 		orderID, userID, product.ProductID, product.Diamonds, quantity, ItemStatusCompleted, clientOrderID)
 	if err != nil {
 		return nil, false, err
@@ -632,10 +523,10 @@ func (s *Store) PurchaseItem(ctx context.Context, userID, orderID, clientOrderID
 	}
 
 	if _, err = tx.ExecContext(ctx, `INSERT INTO daer_user_items (user_id, product_id, quantity, updated_at)
-		VALUES ($1, $2, $3, now())
-		ON CONFLICT (user_id, product_id) DO UPDATE SET
-			quantity = daer_user_items.quantity + EXCLUDED.quantity,
-			updated_at = now()`, userID, product.ProductID, quantity); err != nil {
+		VALUES (?, ?, ?, UTC_TIMESTAMP(6)) AS new
+		ON DUPLICATE KEY UPDATE
+			quantity = daer_user_items.quantity + new.quantity,
+			updated_at = UTC_TIMESTAMP(6)`, userID, product.ProductID, quantity); err != nil {
 		return nil, false, err
 	}
 
@@ -664,7 +555,7 @@ func (s *Store) itemPurchaseByClientID(ctx context.Context, userID, clientOrderI
 		FROM daer_item_orders o
 		JOIN daer_shop_products p ON p.product_id = o.product_id
 		LEFT JOIN daer_wallets w ON w.user_id = o.user_id
-		WHERE o.user_id = $1 AND o.client_order_id = $2 AND o.status = $3`,
+		WHERE o.user_id = ? AND o.client_order_id = ? AND o.status = ?`,
 		userID, clientOrderID, ItemStatusCompleted).
 		Scan(&purchase.OrderID, &purchase.ProductID, &purchase.ProductName, &purchase.Quantity,
 			&purchase.UnitDiamonds, &purchase.TotalDiamonds, &purchase.BalanceAfter)

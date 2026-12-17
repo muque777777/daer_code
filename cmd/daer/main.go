@@ -24,7 +24,7 @@ import (
 	"syscall"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
+	_ "github.com/go-sql-driver/mysql"
 
 	"github.com/muque777777/daer_code/internal/admin"
 	"github.com/muque777777/daer_code/internal/alert"
@@ -37,6 +37,7 @@ import (
 	"github.com/muque777777/daer_code/internal/metrics"
 	"github.com/muque777777/daer_code/internal/room"
 	"github.com/muque777777/daer_code/internal/rpc"
+	"github.com/muque777777/daer_code/internal/testcfg"
 	"github.com/muque777777/daer_code/internal/voice"
 	"github.com/muque777777/daer_code/internal/wechat"
 	"github.com/muque777777/daer_code/pkg/cache"
@@ -206,7 +207,7 @@ func runAll(ctx context.Context, log *slog.Logger) error {
 // runGateway 启动 WebSocket 网关。DAER_GATEWAY_LOCAL_ROOMS 为真时同时承载本节点房间 actor；
 // 关闭后网关只做接入与路由，建房与房间指令转发给 DAER_ROOM_NODES 指定的 room 进程。
 // forceLocalRooms 供 -mode all 使用，确保单进程联调始终承载房间。
-// tickets / snapshots / history 为 nil 时按环境变量自行连接 Redis 与 Postgres。
+// tickets / snapshots / history 为 nil 时按环境变量自行连接 Redis 与 MySQL。
 func runGateway(ctx context.Context, log *slog.Logger, tickets *cache.TicketStore, snapshots *cache.RoomSnapshotStore,
 	history room.HistoryStore, db *sql.DB, forceLocalRooms bool, profiles *cache.ProfileNotifier) error {
 	alerts := alert.New(log, "gateway", os.Getenv("DAER_ALERT_WEBHOOK"))
@@ -235,9 +236,9 @@ func runGateway(ctx context.Context, log *slog.Logger, tickets *cache.TicketStor
 	}
 	if db == nil {
 		var err error
-		db, err = openDatabase(ctx, envOr("DAER_DATABASE_URL", "postgres://postgres:localdb@127.0.0.1:5432/daer?sslmode=disable"))
+		db, err = openDatabase(ctx, envOr("DAER_DATABASE_URL", defaultDatabaseURL))
 		if err != nil {
-			return fmt.Errorf("open postgres for gateway: %w", err)
+			return fmt.Errorf("open mysql for gateway: %w", err)
 		}
 		defer db.Close()
 		if err = ensureSchema(ctx, db); err != nil {
@@ -248,6 +249,9 @@ func runGateway(ctx context.Context, log *slog.Logger, tickets *cache.TicketStor
 	if localRooms && history == nil {
 		history = store
 	}
+	// 测试比赛与预设手牌：测试比赛仅存 Redis，不建表。
+	testDeals := testcfg.New(redisCfg.Address, redisCfg.Password, redisCfg.DB)
+	defer testDeals.Close()
 
 	backend := cluster.NewRedisBackend(redisCfg.Address, redisCfg.Password, redisCfg.DB)
 	defer backend.Close()
@@ -291,7 +295,7 @@ func runGateway(ctx context.Context, log *slog.Logger, tickets *cache.TicketStor
 		} else {
 			voiceSvc = svc
 		}
-		manager = newRoomManager(log, node, backend, matchPool, snapshots, history, alerts, riskHistory{store: store}, bots, voiceSvc)
+		manager = newRoomManager(log, node, backend, matchPool, snapshots, history, alerts, riskHistory{store: store}, bots, voiceSvc, testDeals, store)
 	} else {
 		log.Info("gateway runs in routing-only mode")
 	}
@@ -372,7 +376,12 @@ func runGateway(ctx context.Context, log *slog.Logger, tickets *cache.TicketStor
 			Sessions:   adminSessionView(server),
 			Moderation: store,
 			Bans:       bans,
+			TestConfig: testDeals,
+			Presets:    store,
 			Log:        log,
+		}
+		if snapshots != nil {
+			adminCfg.Snapshots = snapshots
 		}
 		if manager != nil {
 			adminCfg.Rooms = manager
@@ -404,9 +413,9 @@ func runRoom(ctx context.Context, log *slog.Logger) error {
 	}
 	defer snapshots.Close()
 
-	db, err := openDatabase(ctx, envOr("DAER_DATABASE_URL", "postgres://postgres:localdb@127.0.0.1:5432/daer?sslmode=disable"))
+	db, err := openDatabase(ctx, envOr("DAER_DATABASE_URL", defaultDatabaseURL))
 	if err != nil {
-		return fmt.Errorf("open postgres for room: %w", err)
+		return fmt.Errorf("open mysql for room: %w", err)
 	}
 	defer db.Close()
 	if err = ensureSchema(ctx, db); err != nil {
@@ -421,6 +430,9 @@ func runRoom(ctx context.Context, log *slog.Logger) error {
 	store.StartHistoryMaintenance(ctx, func(err error) {
 		log.Error("history partition maintenance failed", "error", err)
 	})
+	// 测试比赛与预设手牌：测试比赛仅存 Redis，不建表。
+	testDeals := testcfg.New(redisCfg.Address, redisCfg.Password, redisCfg.DB)
+	defer testDeals.Close()
 
 	backend := cluster.NewRedisBackend(redisCfg.Address, redisCfg.Password, redisCfg.DB)
 	defer backend.Close()
@@ -460,7 +472,7 @@ func runRoom(ctx context.Context, log *slog.Logger) error {
 		voiceSvc = svc
 	}
 	manager := newRoomManager(log, node, backend, matchPool, snapshots, store,
-		alert.New(log, "room", os.Getenv("DAER_ALERT_WEBHOOK")), riskHistory{store: store}, bots, voiceSvc)
+		alert.New(log, "room", os.Getenv("DAER_ALERT_WEBHOOK")), riskHistory{store: store}, bots, voiceSvc, testDeals, store)
 	node.SetStatsProvider(func() *cluster.NodeStats {
 		return &cluster.NodeStats{Snapshot: metrics.Snapshot{
 			Time:       time.Now(),
@@ -496,6 +508,9 @@ func runRoom(ctx context.Context, log *slog.Logger) error {
 			Rooms:      manager,
 			Moderation: store,
 			Bans:       bans,
+			TestConfig: testDeals,
+			Presets:    store,
+			Snapshots:  snapshots,
 			Log:        log,
 		})
 		if err != nil {
@@ -524,9 +539,9 @@ func runAdmin(ctx context.Context, log *slog.Logger) error {
 	}
 	cancelPing()
 
-	db, err := openDatabase(ctx, envOr("DAER_DATABASE_URL", "postgres://postgres:localdb@127.0.0.1:5432/daer?sslmode=disable"))
+	db, err := openDatabase(ctx, envOr("DAER_DATABASE_URL", defaultDatabaseURL))
 	if err != nil {
-		return fmt.Errorf("open postgres for admin: %w", err)
+		return fmt.Errorf("open mysql for admin: %w", err)
 	}
 	defer db.Close()
 	if err = ensureSchema(ctx, db); err != nil {
@@ -536,6 +551,14 @@ func runAdmin(ctx context.Context, log *slog.Logger) error {
 	store := database.New(db)
 	bans := cache.NewBanNotifier(redisCfg.Address, redisCfg.Password, redisCfg.DB)
 	defer bans.Close()
+	// 聚合后台只读房间快照用于展示测试房当前局；测试配置与预设手牌共用 Redis/MySQL。
+	snapshots, err := openSnapshots(ctx, redisCfg)
+	if err != nil {
+		return err
+	}
+	defer snapshots.Close()
+	testDeals := testcfg.New(redisCfg.Address, redisCfg.Password, redisCfg.DB)
+	defer testDeals.Close()
 	server, err := admin.NewCluster(admin.ClusterConfig{
 		Token:          os.Getenv("DAER_ADMIN_TOKEN"),
 		Store:          store,
@@ -543,6 +566,9 @@ func runAdmin(ctx context.Context, log *slog.Logger) error {
 		BillingStore:   store,
 		Moderation:     store,
 		Bans:           bans,
+		TestConfig:     testDeals,
+		Presets:        store,
+		Snapshots:      snapshots,
 		Registry:       backend,
 		Log:            log,
 		Timeout:        durationEnv("DAER_ADMIN_NODE_TIMEOUT", 5*time.Second),
@@ -580,7 +606,8 @@ func adminSessionView(server *gateway.Server) func() []admin.SessionView {
 // newRoomManager 构造绑定到指定集群节点的房间管理器。
 func newRoomManager(log *slog.Logger, node *cluster.Node, backend *cluster.RedisBackend,
 	matchPool *matchpool.Pool, snapshots *cache.RoomSnapshotStore, history room.HistoryStore,
-	alerts *alert.Notifier, risk room.RiskHistory, bots room.BotPool, voiceSvc *voice.Service) *room.Manager {
+	alerts *alert.Notifier, risk room.RiskHistory, bots room.BotPool, voiceSvc *voice.Service,
+	testDeals room.TestDealStore, roundDeals room.RoundDealStore) *room.Manager {
 	opts := room.Options{
 		Log:              log,
 		Alert:            alerts,
@@ -616,6 +643,8 @@ func newRoomManager(log *slog.Logger, node *cluster.Node, backend *cluster.Redis
 		},
 		History:     history,
 		RiskHistory: risk,
+		TestDeals:   testDeals,
+		RoundDeals:  roundDeals,
 	}
 	if voiceSvc != nil {
 		opts.VoiceValidate = voiceSvc.ValidateForRoom
@@ -723,10 +752,13 @@ func boolEnv(key string, fallback bool) bool {
 	return raw == "1" || strings.EqualFold(raw, "true")
 }
 
+// defaultDatabaseURL 是本地 Docker MySQL 的默认连接串，固定 UTC 与 READ-COMMITTED。
+const defaultDatabaseURL = "daer:localdb@tcp(127.0.0.1:3306)/daer?charset=utf8mb4&parseTime=true&loc=UTC&time_zone=%27%2B00%3A00%27&transaction_isolation=%27READ-COMMITTED%27&multiStatements=false"
+
 func openDatabase(ctx context.Context, databaseURL string) (*sql.DB, error) {
-	db, err := sql.Open("pgx", databaseURL)
+	db, err := sql.Open("mysql", databaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("open postgres: %w", err)
+		return nil, fmt.Errorf("open mysql: %w", err)
 	}
 	db.SetMaxOpenConns(intEnv("DAER_DB_MAX_OPEN_CONNS", 20))
 	db.SetMaxIdleConns(intEnv("DAER_DB_MAX_IDLE_CONNS", 10))
@@ -737,7 +769,7 @@ func openDatabase(ctx context.Context, databaseURL string) (*sql.DB, error) {
 	defer cancel()
 	if err = db.PingContext(pingCtx); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("ping postgres: %w", err)
+		return nil, fmt.Errorf("ping mysql: %w", err)
 	}
 	return db, nil
 }

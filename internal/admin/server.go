@@ -103,6 +103,12 @@ type Config struct {
 	Moderation   ModerationStore
 	Bans         BanPublisher
 	VoiceStore   VoiceStore
+	// TestConfig 提供测试比赛与测试房发牌配置；为空时关闭预设手牌接口。
+	TestConfig TestConfigStore
+	// Presets 提供预设手牌与开局牌堆读写；为空时关闭预设手牌接口。
+	Presets PresetStore
+	// Snapshots 读取房间快照，用于按房间查看当前局；为空时该字段不可用。
+	Snapshots SnapshotLoader
 	// Sessions 返回本节点在线会话；无网关的进程返回空。
 	Sessions func() []SessionView
 	Log      *slog.Logger
@@ -166,6 +172,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/timeseries", s.auth(withQueryTimeout(s.handleTimeseries)))
 	mux.HandleFunc("GET /api/recharge/trend", s.auth(withQueryTimeout(s.handleRechargeTrend)))
 	mux.HandleFunc("GET /api/recharge/orders", s.auth(withQueryTimeout(s.handleRechargeOrders)))
+	s.registerTestDealRoutes(mux)
 	return mux
 }
 

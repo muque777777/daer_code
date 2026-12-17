@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 滚动重启应用进程：nginx 与 postgres/redis 保持在线，按实例逐个优雅停止并拉起。
+# 滚动重启应用进程：nginx 与 mysql/redis 保持在线，按实例逐个优雅停止并拉起。
 #
 # 与 stack-down.sh + stack-up.sh 的全量停机不同，本脚本：
 #   1. 先构建一次新二进制，运行中的旧进程不受影响；
@@ -57,7 +57,7 @@ fi
 export META_JWT_SECRET="${META_JWT_SECRET:-local-dev-secret-please-change}"
 export REDIS_PASSWORD="${REDIS_PASSWORD:-daer_redis_pwd}"
 export REDIS_ADDRESS="${REDIS_ADDRESS:-127.0.0.1:${REDIS_PORT:-6379}}"
-export DAER_DATABASE_URL="${DAER_DATABASE_URL:-postgres://postgres:localdb@127.0.0.1:5432/daer?sslmode=disable}"
+export DAER_DATABASE_URL="${DAER_DATABASE_URL:-daer:localdb@tcp(127.0.0.1:3306)/daer?charset=utf8mb4&parseTime=true&loc=UTC&time_zone=%27%2B00%3A00%27&transaction_isolation=%27READ-COMMITTED%27&multiStatements=false}"
 if [[ -z "${DAER_ADMIN_TOKEN:-}" ]]; then
   if [[ -f "$RUN_DIR/admin-token.txt" ]]; then
     DAER_ADMIN_TOKEN="$(cat "$RUN_DIR/admin-token.txt")"

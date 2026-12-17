@@ -877,7 +877,7 @@ message CompetitionLeaderboardResponse {
 服务端行为：
 
 1. 校验商品存在、已上架且 `kind = item`；
-2. 在单个 PostgreSQL 事务内锁定钱包行，校验余额充足后扣减钻石；
+2. 在单个 MySQL 事务内锁定钱包行，校验余额充足后扣减钻石；
 3. 写入钻石流水（`reason = purchase`，`ref_id = 订单号`）、道具订单（`daer_item_orders`）并累加背包（`daer_user_items`）；
 4. 余额不足返回 `SHOP_INSUFFICIENT_DIAMONDS`，商品不可用返回 `SHOP_PRODUCT_NOT_FOUND`；
 5. 创建订单与充值共用限流：10 次/分钟；
@@ -1766,7 +1766,7 @@ RPC 失败时，Nakama 返回错误信息，格式为：
 | `REDIS_ADDRESS` | 是 | Redis 地址，compose 内为 `redis:6379` |
 | `REDIS_PASSWORD` | 否 | Redis 密码，默认 `daer_redis_pwd`，生产环境务必修改 |
 | `REDIS_DB` | 否 | Redis 库编号，默认 `0` |
-| `POSTGRES_PASSWORD` | 否 | PostgreSQL 密码，默认 `localdb`，生产环境务必修改 |
+| `MYSQL_PASSWORD` | 否 | MySQL 业务账号密码，默认 `localdb`，生产环境务必修改 |
 | `NAKAMA_SERVER_KEY` | 否 | 客户端连接使用的服务端密钥，默认 `defaultkey`，生产环境务必修改 |
 | `NAKAMA_RUNTIME_HTTP_KEY` | 否 | 服务端间调用 RPC 的 HTTP Key，默认 `daer-runtime-http-key`，生产环境务必修改 |
 | `NAKAMA_SESSION_TOKEN_EXPIRY_SEC` | 否 | 会话有效期，默认 `7200` |
@@ -1804,26 +1804,26 @@ WECHAT_PAY_NOTIFY_URL=https://api.example.com/daer/pay/notify
 | Nakama Storage | `daer_rounds` / `<round_id>` | 仅服务端 | 每局按玩家写入的对局摘要，供控制台 Storage 查询 |
 | Nakama Wallet | 货币 `DIAMOND` | - | `daer_wallets.diamonds` 的展示镜像，控制台用户详情可查 |
 | Redis | `daer:room:code:<room_id>` | - | 房间号 → match ID 映射，TTL 24 小时，对局结束时清理 |
-| PostgreSQL | `daer_competitions` | 服务端 | 比赛 ID、拥有者、创建时间、结束时间（比赛只用 6 位 ID 标识，不含名称与备注） |
-| PostgreSQL | `daer_competition_members` | 服务端 | 比赛成员与状态（`pending/active/left/removed/rejected`）、昵称、申请/加入时间 |
-| PostgreSQL | `daer_rounds` | 服务端 | 每局摘要（房间、局序号、庄家、胡数、番型、`competition_id` 等），按 `finished_at` 周分区，默认保留 90 天 |
-| PostgreSQL | `daer_round_players` | 服务端 | 每局各座位得分与胜负，按 `finished_at` 周分区，默认保留 90 天 |
-| PostgreSQL | `daer_round_actions` | 服务端 | 行牌回放压缩 blob，按 `finished_at` 日分区，默认只保留 7 天 |
-| PostgreSQL | `daer_history_partitions` | 服务端 | 分区元数据（分区名、父表、起止时间），供保留期任务建/删分区 |
-| PostgreSQL | `daer_wallets` | 服务端 | 用户钻石余额与累计充值钻石 |
-| PostgreSQL | `daer_diamond_ledger` | 服务端 | 钻石流水，`(reason, ref_id)` 唯一索引保证回调幂等 |
-| PostgreSQL | `daer_shop_products` | 服务端 | 商城商品；`kind=recharge` 为充值档位，`kind=item` 为钻石道具 |
-| PostgreSQL | `daer_payment_orders` | 服务端 | 微信充值订单，`out_trade_no` 主键、`transaction_id` 唯一 |
-| PostgreSQL | `daer_item_orders` | 服务端 | 钻石购买道具订单，`diamonds` 为单价、`quantity` 为数量；`client_order_id` 与 `user_id` 组成幂等唯一键 |
-| PostgreSQL | `daer_user_items` | 服务端 | 用户道具持有数量 |
+| MySQL | `daer_competitions` | 服务端 | 比赛 ID、拥有者、创建时间、结束时间（比赛只用 6 位 ID 标识，不含名称与备注） |
+| MySQL | `daer_competition_members` | 服务端 | 比赛成员与状态（`pending/active/left/removed/rejected`）、昵称、申请/加入时间 |
+| MySQL | `daer_rounds` | 服务端 | 每局摘要（房间、局序号、庄家、胡数、番型、`competition_id` 等），按 `finished_at` 周分区，默认保留 90 天 |
+| MySQL | `daer_round_players` | 服务端 | 每局各座位得分与胜负，按 `finished_at` 周分区，默认保留 90 天 |
+| MySQL | `daer_round_actions` | 服务端 | 行牌回放压缩 blob，按 `finished_at` 日分区，默认只保留 7 天 |
+| MySQL | `daer_history_partitions` | 服务端 | 分区元数据（分区名、父表、起止时间），供保留期任务建/删分区 |
+| MySQL | `daer_wallets` | 服务端 | 用户钻石余额与累计充值钻石 |
+| MySQL | `daer_diamond_ledger` | 服务端 | 钻石流水，`(reason, ref_id)` 唯一索引保证回调幂等 |
+| MySQL | `daer_shop_products` | 服务端 | 商城商品；`kind=recharge` 为充值档位，`kind=item` 为钻石道具 |
+| MySQL | `daer_payment_orders` | 服务端 | 微信充值订单，`out_trade_no` 主键、`transaction_id` 唯一 |
+| MySQL | `daer_item_orders` | 服务端 | 钻石购买道具订单，`diamonds` 为单价、`quantity` 为数量；`client_order_id` 与 `user_id` 组成幂等唯一键 |
+| MySQL | `daer_user_items` | 服务端 | 用户道具持有数量 |
 
-玩家资料、微信会话、牌局历史与比赛数据由 PostgreSQL 持久化；房间号映射存放在 Redis，房间内的实时状态由 Nakama 内存中的权威对局维护。
+玩家资料、微信会话、牌局历史与比赛数据由 MySQL 持久化；房间号映射存放在 Redis，房间内的实时状态由 Nakama 内存中的权威对局维护。
 
 牌局历史保留期可通过环境变量调整：`DAER_HISTORY_RETENTION_DAYS`（摘要，默认 90）、`DAER_HISTORY_REPLAY_RETENTION_DAYS`（回放，默认 7）、`DAER_HISTORY_PARTITION_AHEAD_DAYS`（预建分区天数，默认 3）。分区维护任务每小时执行一次，到期分区直接 `DROP TABLE` 回收。
 
 ## 10. Nakama 控制台可见性
 
-控制台自身不支持注册自定义页面，因此采用「镜像」方式把运营常用信息暴露到控制台已有页面。业务数据仍以 PostgreSQL 为准，镜像只用于查看。
+控制台自身不支持注册自定义页面，因此采用「镜像」方式把运营常用信息暴露到控制台已有页面。业务数据仍以 MySQL 为准，镜像只用于查看。
 
 | 控制台页面 | 可见内容 | 来源 / 刷新时机 |
 | --- | --- | --- |
@@ -1834,5 +1834,5 @@ WECHAT_PAY_NOTIFY_URL=https://api.example.com/daer/pay/notify
 说明：
 
 - 钱包镜像采用「数据库余额 - 已镜像余额 = 差额」的方式更新，重复同步不会重复累加；控制台手工改动钱包会在下一次同步时被校准回数据库余额。
-- 对局历史以原始 JSON 展示，适合按用户或 `round_id` 定位；如需按时间、房间、比赛等多条件检索，仍应查询 PostgreSQL 或使用独立运营后台。
+- 对局历史以原始 JSON 展示，适合按用户或 `round_id` 定位；如需按时间、房间、比赛等多条件检索，仍应查询 MySQL 或使用独立运营后台。
 - 充值订单、道具订单、比赛成员等自定义表不会出现在控制台中。

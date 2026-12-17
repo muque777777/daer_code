@@ -83,7 +83,7 @@ func scanCompetition(row rowScanner) (Competition, error) {
 // GetCompetition 查询比赛；不存在时返回 ErrCompetitionNotFound。
 func (s *Store) GetCompetition(ctx context.Context, competitionID string) (Competition, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+competitionColumns+`
-		FROM daer_competitions WHERE competition_id = $1`, competitionID)
+		FROM daer_competitions WHERE competition_id = ?`, competitionID)
 	c, err := scanCompetition(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Competition{}, ErrCompetitionNotFound
@@ -100,20 +100,27 @@ func (s *Store) CreateCompetition(ctx context.Context, competitionID, ownerID, n
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var createdAt time.Time
-	err = tx.QueryRowContext(ctx, `INSERT INTO daer_competitions (competition_id, owner_id)
-		VALUES ($1, $2)
-		ON CONFLICT (competition_id) DO NOTHING
-		RETURNING created_at`, competitionID, ownerID).Scan(&createdAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return CompetitionSummary{}, ErrCompetitionState
-	}
+	result, err := tx.ExecContext(ctx, `INSERT INTO daer_competitions (competition_id, owner_id)
+		VALUES (?, ?)
+		ON DUPLICATE KEY UPDATE competition_id = competition_id`, competitionID, ownerID)
 	if err != nil {
 		return CompetitionSummary{}, err
 	}
+	if affected, err := result.RowsAffected(); err != nil {
+		return CompetitionSummary{}, err
+	} else if affected == 0 {
+		return CompetitionSummary{}, ErrCompetitionState
+	}
+
+	var createdAt time.Time
+	if err = tx.QueryRowContext(ctx, `SELECT created_at FROM daer_competitions
+		WHERE competition_id = ?`, competitionID).Scan(&createdAt); err != nil {
+		return CompetitionSummary{}, err
+	}
+
 	if _, err = tx.ExecContext(ctx, `INSERT INTO daer_competition_members
 		(competition_id, user_id, nickname, status, applied_at, joined_at, updated_at)
-		VALUES ($1, $2, $3, $4, now(), now(), now())`,
+		VALUES (?, ?, ?, ?, UTC_TIMESTAMP(6), UTC_TIMESTAMP(6), UTC_TIMESTAMP(6))`,
 		competitionID, ownerID, nickname, CompetitionStatusActive); err != nil {
 		return CompetitionSummary{}, err
 	}
@@ -135,9 +142,9 @@ func (s *Store) ListCompetitions(ctx context.Context, userID string) ([]Competit
 				WHERE p.competition_id = c.competition_id AND p.status = 'pending')
 		FROM daer_competitions c
 		LEFT JOIN daer_competition_members m
-			ON m.competition_id = c.competition_id AND m.user_id = $1
-		WHERE c.ended_at IS NULL AND (c.owner_id = $1 OR m.status IN ('active', 'pending'))
-		ORDER BY c.created_at DESC`, userID)
+			ON m.competition_id = c.competition_id AND m.user_id = ?
+		WHERE c.ended_at IS NULL AND (c.owner_id = ? OR m.status IN ('active', 'pending'))
+		ORDER BY c.created_at DESC`, userID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +186,7 @@ func (s *Store) GetCompetitionDetail(ctx context.Context, competitionID, userID 
 
 	var membership string
 	err = s.db.QueryRowContext(ctx, `SELECT status FROM daer_competition_members
-		WHERE competition_id = $1 AND user_id = $2`, competitionID, userID).Scan(&membership)
+		WHERE competition_id = ? AND user_id = ?`, competitionID, userID).Scan(&membership)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
@@ -216,7 +223,7 @@ func (s *Store) GetCompetitionDetail(ctx context.Context, competitionID, userID 
 func (s *Store) competitionMembers(ctx context.Context, competitionID, status string) ([]CompetitionMember, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT user_id, nickname, joined_at
 		FROM daer_competition_members
-		WHERE competition_id = $1 AND status = $2
+		WHERE competition_id = ? AND status = ?
 		ORDER BY COALESCE(joined_at, applied_at), user_id`, competitionID, status)
 	if err != nil {
 		return nil, err
@@ -251,7 +258,7 @@ func (s *Store) ApplyCompetition(ctx context.Context, competitionID, userID stri
 
 	var status string
 	err = s.db.QueryRowContext(ctx, `SELECT status FROM daer_competition_members
-		WHERE competition_id = $1 AND user_id = $2`, competitionID, userID).Scan(&status)
+		WHERE competition_id = ? AND user_id = ?`, competitionID, userID).Scan(&status)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
@@ -260,14 +267,23 @@ func (s *Store) ApplyCompetition(ctx context.Context, competitionID, userID stri
 	}
 
 	var nickname string
-	_ = s.db.QueryRowContext(ctx, `SELECT nickname FROM daer_users WHERE user_id = $1`, userID).Scan(&nickname)
+	_ = s.db.QueryRowContext(ctx, `SELECT nickname FROM daer_users WHERE user_id = ?`, userID).Scan(&nickname)
+	// MySQL 不支持 ON DUPLICATE KEY UPDATE 的 WHERE 过滤，用 IF 按旧状态保留 active/pending。
+	// 赋值自左向右生效，status 必须最后赋值，前面的条件才能读到旧值。
 	result, err := s.db.ExecContext(ctx, `INSERT INTO daer_competition_members
 		(competition_id, user_id, nickname, status, applied_at, joined_at, updated_at)
-		VALUES ($1, $2, $3, $4, now(), NULL, now())
-		ON CONFLICT (competition_id, user_id) DO UPDATE SET
-			nickname = EXCLUDED.nickname, status = EXCLUDED.status,
-			applied_at = now(), joined_at = NULL, updated_at = now()
-		WHERE daer_competition_members.status IN ('left', 'removed', 'rejected')`,
+		VALUES (?, ?, ?, ?, UTC_TIMESTAMP(6), NULL, UTC_TIMESTAMP(6)) AS new
+		ON DUPLICATE KEY UPDATE
+			nickname = IF(daer_competition_members.status IN ('left', 'removed', 'rejected'),
+				new.nickname, daer_competition_members.nickname),
+			applied_at = IF(daer_competition_members.status IN ('left', 'removed', 'rejected'),
+				new.applied_at, daer_competition_members.applied_at),
+			joined_at = IF(daer_competition_members.status IN ('left', 'removed', 'rejected'),
+				NULL, daer_competition_members.joined_at),
+			updated_at = IF(daer_competition_members.status IN ('left', 'removed', 'rejected'),
+				new.updated_at, daer_competition_members.updated_at),
+			status = IF(daer_competition_members.status IN ('left', 'removed', 'rejected'),
+				new.status, daer_competition_members.status)`,
 		competitionID, userID, nickname, CompetitionStatusPending)
 	if err != nil {
 		return "", err
@@ -299,9 +315,9 @@ func (s *Store) ReviewCompetition(ctx context.Context, competitionID, ownerID, t
 		next = CompetitionStatusActive
 	}
 	result, err := s.db.ExecContext(ctx, `UPDATE daer_competition_members
-		SET status = $3, joined_at = CASE WHEN $4 THEN now() ELSE NULL END, updated_at = now()
-		WHERE competition_id = $1 AND user_id = $2 AND status = 'pending'`,
-		competitionID, targetID, next, approve)
+		SET status = ?, joined_at = CASE WHEN ? THEN UTC_TIMESTAMP(6) ELSE NULL END, updated_at = UTC_TIMESTAMP(6)
+		WHERE competition_id = ? AND user_id = ? AND status = 'pending'`,
+		next, approve, competitionID, targetID)
 	if err != nil {
 		return "", err
 	}
@@ -313,8 +329,8 @@ func (s *Store) ReviewCompetition(ctx context.Context, competitionID, ownerID, t
 
 // EndCompetition 结束比赛，仅 owner 可操作。
 func (s *Store) EndCompetition(ctx context.Context, competitionID, ownerID string) error {
-	result, err := s.db.ExecContext(ctx, `UPDATE daer_competitions SET ended_at = now()
-		WHERE competition_id = $1 AND owner_id = $2 AND ended_at IS NULL`, competitionID, ownerID)
+	result, err := s.db.ExecContext(ctx, `UPDATE daer_competitions SET ended_at = UTC_TIMESTAMP(6)
+		WHERE competition_id = ? AND owner_id = ? AND ended_at IS NULL`, competitionID, ownerID)
 	if err != nil {
 		return err
 	}
@@ -341,8 +357,8 @@ func (s *Store) LeaveCompetition(ctx context.Context, competitionID, userID stri
 		return ErrCompetitionForbidden
 	}
 	result, err := s.db.ExecContext(ctx, `UPDATE daer_competition_members
-		SET status = 'left', updated_at = now()
-		WHERE competition_id = $1 AND user_id = $2 AND status = 'active'`, competitionID, userID)
+		SET status = 'left', updated_at = UTC_TIMESTAMP(6)
+		WHERE competition_id = ? AND user_id = ? AND status = 'active'`, competitionID, userID)
 	if err != nil {
 		return err
 	}
@@ -365,8 +381,8 @@ func (s *Store) RemoveCompetitionMember(ctx context.Context, competitionID, owne
 		return ErrCompetitionState
 	}
 	result, err := s.db.ExecContext(ctx, `UPDATE daer_competition_members
-		SET status = 'removed', updated_at = now()
-		WHERE competition_id = $1 AND user_id = $2 AND status IN ('active', 'pending')`,
+		SET status = 'removed', updated_at = UTC_TIMESTAMP(6)
+		WHERE competition_id = ? AND user_id = ? AND status IN ('active', 'pending')`,
 		competitionID, targetID)
 	if err != nil {
 		return err
@@ -383,7 +399,7 @@ func (s *Store) IsCompetitionMember(ctx context.Context, competitionID, userID s
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
 		SELECT 1 FROM daer_competition_members m
 		JOIN daer_competitions c ON c.competition_id = m.competition_id
-		WHERE m.competition_id = $1 AND m.user_id = $2
+		WHERE m.competition_id = ? AND m.user_id = ?
 			AND m.status = 'active' AND c.ended_at IS NULL)`, competitionID, userID).Scan(&exists)
 	return exists, err
 }
@@ -400,12 +416,12 @@ func (s *Store) IsCompetitionOwner(ctx context.Context, competitionID, userID st
 // CompetitionLeaderboard 按累计净得分统计比赛参与者在时间段内的表现。
 func (s *Store) CompetitionLeaderboard(ctx context.Context, competitionID string, start, end time.Time) ([]CompetitionLeaderboardEntry, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT p.user_id, COALESCE(MAX(u.nickname), ''),
-			COUNT(*), COUNT(*) FILTER (WHERE p.is_winner), COALESCE(SUM(p.delta), 0)
+			COUNT(*), COUNT(CASE WHEN p.is_winner = 1 THEN 1 END), COALESCE(SUM(p.delta), 0)
 		FROM daer_round_players p
 		JOIN daer_rounds r ON r.round_id = p.round_id AND r.finished_at = p.finished_at
 		LEFT JOIN daer_users u ON u.user_id = p.user_id
-		WHERE r.competition_id = $1 AND r.finished_at >= $2 AND r.finished_at < $3
-			AND NOT COALESCE(u.is_bot, FALSE)
+		WHERE r.competition_id = ? AND r.finished_at >= ? AND r.finished_at < ?
+			AND COALESCE(u.is_bot, 0) = 0
 		GROUP BY p.user_id
 		ORDER BY 5 DESC, 4 DESC, 3 ASC, p.user_id
 		LIMIT 200`, competitionID, start, end)

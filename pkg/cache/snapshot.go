@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -53,6 +54,18 @@ func (s *RoomSnapshotStore) Delete(ctx context.Context, roomID string) error {
 	pipe.SRem(ctx, roomSnapshotIndex, roomID)
 	_, err := pipe.Exec(ctx)
 	return err
+}
+
+// Load 返回单个房间的原始快照；房间不存在时返回 nil, nil。
+func (s *RoomSnapshotStore) Load(ctx context.Context, roomID string) ([]byte, error) {
+	data, err := s.rdb.Get(ctx, roomSnapshotPrefix+roomID).Bytes()
+	if errors.Is(err, redis.Nil) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return data, nil
 }
 
 // LoadAll 返回索引中的全部快照，并清理已过期的索引项。

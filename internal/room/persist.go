@@ -11,7 +11,7 @@ import (
 	"github.com/muque777777/daer_code/internal/game"
 )
 
-const snapshotVersion = 2
+const snapshotVersion = 3
 
 // SnapshotStore 持久化房间全量快照；由 Redis 实现，测试可用内存替身。
 type SnapshotStore interface {
@@ -49,6 +49,8 @@ type roomSnapshot struct {
 	LastActionAt    time.Time
 	// 训练房标记：机器人明示身份并跨场次常驻。
 	Training bool
+	// 测试房标记：归属后台标记的测试比赛，可应用预设手牌。
+	IsTest bool
 	// 匹配房状态：匹配房无房主，重启后仍需继续参与匹配。
 	IsMatch          bool
 	MatchFingerprint string
@@ -122,6 +124,7 @@ func (r *Room) buildSnapshot() roomSnapshot {
 		RoundPersisted:   r.roundPersisted,
 		LastActionAt:     r.lastActionAt,
 		Training:         r.training,
+		IsTest:           r.isTest,
 		IsMatch:          r.isMatch,
 		MatchFingerprint: r.matchFingerprint,
 		MatchRequest:     append([]byte(nil), r.matchRequest...),
@@ -271,6 +274,7 @@ func restoreRoom(snapshot roomSnapshot, opts Options) (*Room, error) {
 		gameMode:         snapshot.GameMode,
 		competitionID:    snapshot.CompetitionID,
 		training:         snapshot.Training,
+		isTest:           snapshot.IsTest,
 		isMatch:          snapshot.IsMatch,
 		matchFingerprint: snapshot.MatchFingerprint,
 		matchRequest:     append([]byte(nil), snapshot.MatchRequest...),
