@@ -263,7 +263,7 @@ func (e *Engine) recommendPlay(p *PlayerState) *Recommendation {
 		return &Recommendation{Action: RecommendSelfDrawWin, Reason: "已三招，建议直接胡牌", Score: 300000}
 	}
 	if e.turn.justDrew || e.turn.opening {
-		if ok, hu := CanWin(all, p.Melds); ok {
+		if ok, hu := CanWin(all, p.Melds); ok && !e.tanDaBlocks(p.Seat, Card{}, true) {
 			return &Recommendation{
 				Action: RecommendSelfDrawWin,
 				Reason: fmt.Sprintf("已经成牌（%d 胡），建议自摸", hu),

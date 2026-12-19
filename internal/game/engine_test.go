@@ -479,15 +479,17 @@ func TestReplacementDrawEntersHiddenHand(t *testing.T) {
 func TestReplacementSelfClaimDoesNotDuplicate(t *testing.T) {
 	d := c(SuitLower, 2)
 	cases := []struct {
-		name      string
-		have      int
-		wantMeld  MeldKind
-		wantHand  int
-		wantCards int
+		name        string
+		have        int
+		wantMeld    MeldKind
+		wantHand    int
+		wantCards   int
+		declareLong bool
 	}{
 		{name: "只有一张时不碰", have: 1, wantHand: 2, wantCards: 2},
 		{name: "两张时碰", have: 2, wantMeld: MeldPeng, wantHand: 0, wantCards: 3},
-		{name: "三张时招", have: 3, wantMeld: MeldZhao, wantHand: 0, wantCards: 4},
+		// 补牌凑成第 4 张按垅处理，不再自动招，由玩家声明垅。
+		{name: "三张时补牌成垅", have: 3, wantMeld: MeldLong, wantHand: 0, wantCards: 4, declareLong: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -497,6 +499,14 @@ func TestReplacementSelfClaimDoesNotDuplicate(t *testing.T) {
 			e.drawInto(1, true)
 
 			p := e.Player(1)
+			if tc.declareLong {
+				if !p.longCandidates[d.Face()] {
+					t.Fatalf("补牌凑成第 4 张应标记为垅候选: %+v", p.longCandidates)
+				}
+				if err := e.DeclareQuad(1, d); err != nil {
+					t.Fatalf("声明垅失败: %v", err)
+				}
+			}
 			if len(p.Melds) == 0 {
 				if tc.wantMeld != 0 {
 					t.Fatalf("应形成 %v，实际无明牌", tc.wantMeld)
@@ -667,6 +677,51 @@ func TestChiAfterDiscardAndCompare(t *testing.T) {
 	}
 }
 
+func TestChiCompareWorksForAnyConnectedRun(t *testing.T) {
+	e := controlledEngine(DefaultRuleConfig())
+	d := c(SuitLower, 8)
+	e.Player(0).Hand = []Card{d}
+	e.Player(1).Hand = []Card{
+		c(SuitLower, 7), c(SuitLower, 8), c(SuitLower, 9),
+		c(SuitLower, 9), c(SuitLower, 10),
+	}
+	e.Player(2).Hand = []Card{c(SuitUpper, 4)}
+	if err := e.Discard(0, d); err != nil {
+		t.Fatal(err)
+	}
+	pair := [2]Card{c(SuitLower, 9), c(SuitLower, 10)}
+	idx := matchChiOptionIndex(e.claim.pending[1].ChiOptions, []Card{pair[0], pair[1]})
+	if idx < 0 {
+		t.Fatalf("应能吃成八九十: %+v", e.claim.pending[1].ChiOptions)
+	}
+	candidates := e.claim.pending[1].ChiCompareOptions[idx]
+	want := []Card{c(SuitLower, 7), c(SuitLower, 8), c(SuitLower, 9)}
+	if len(candidates) != 1 {
+		t.Fatalf("非一二三相连列吃后也应生成比牌候选: %+v", candidates)
+	}
+	for i := range want {
+		if candidates[0][i] != want[i] {
+			t.Fatalf("比牌整列 = %v, 期望 %v", candidates[0], want)
+		}
+	}
+	// 单一候选时客户端可不带比牌，服务端自动补全。
+	if err := e.ClaimChi(1, pair); err != nil {
+		t.Fatal(err)
+	}
+	melds := e.Player(1).Melds
+	if len(melds) != 2 || melds[1].Kind != MeldChi {
+		t.Fatalf("吃与比牌应各成一列: %+v", melds)
+	}
+	for i := range want {
+		if melds[1].Cards[i] != want[i] {
+			t.Fatalf("比牌列 = %v, 期望 %v", melds[1].Cards, want)
+		}
+	}
+	if len(e.Player(1).Hand) != 0 {
+		t.Fatalf("吃 2 张与比牌 3 张都应从手牌移出: %+v", e.Player(1).Hand)
+	}
+}
+
 func TestChiCompareRequiresChoiceWhenMultiple(t *testing.T) {
 	e := controlledEngine(DefaultRuleConfig())
 	d := c(SuitLower, 3)
@@ -722,7 +777,7 @@ func TestChiCompareFailureMarksPassed(t *testing.T) {
 	}
 }
 
-func TestSameRankChiExemptFromCompare(t *testing.T) {
+func TestSameRankChiAlsoCompares(t *testing.T) {
 	e := controlledEngine(DefaultRuleConfig())
 	d := c(SuitLower, 3)
 	e.Player(0).Hand = []Card{d}
@@ -736,14 +791,30 @@ func TestSameRankChiExemptFromCompare(t *testing.T) {
 	if idx < 0 {
 		t.Fatalf("应能同点吃: %+v", e.claim.pending[1].ChiOptions)
 	}
-	if got := len(e.claim.pending[1].ChiCompareOptions[idx]); got != 0 {
-		t.Fatalf("同点吃应免比，实际候选 %d", got)
+	candidates := e.claim.pending[1].ChiCompareOptions[idx]
+	want := []Card{c(SuitLower, 3), c(SuitLower, 4), c(SuitLower, 5)}
+	if len(candidates) != 1 {
+		t.Fatalf("同点吃也应生成比牌候选: %+v", candidates)
+	}
+	for i := range want {
+		if candidates[0][i] != want[i] {
+			t.Fatalf("比牌整列 = %v, 期望 %v", candidates[0], want)
+		}
 	}
 	if err := e.ClaimChi(1, pair); err != nil {
 		t.Fatal(err)
 	}
-	if len(e.Player(1).Melds) != 1 {
-		t.Fatalf("免比时只应有一个吃列: %+v", e.Player(1).Melds)
+	melds := e.Player(1).Melds
+	if len(melds) != 2 || melds[1].Kind != MeldChi {
+		t.Fatalf("同点吃与比牌应各成一列: %+v", melds)
+	}
+	for i := range want {
+		if melds[1].Cards[i] != want[i] {
+			t.Fatalf("比牌列 = %v, 期望 %v", melds[1].Cards, want)
+		}
+	}
+	if len(e.Player(1).Hand) != 0 {
+		t.Fatalf("吃 2 张与比牌 3 张都应从手牌移出: %+v", e.Player(1).Hand)
 	}
 }
 
@@ -918,20 +989,32 @@ func TestPengAllowsDealtQuadDeclaration(t *testing.T) {
 	}
 }
 
-func TestEightBlockSkipsDiscard(t *testing.T) {
+func TestSecondZhaoSkipsDrawAndDiscard(t *testing.T) {
 	e := controlledEngine(DefaultRuleConfig())
 	e.Player(0).Hand = repeat(c(SuitLower, 1), 4)
 	e.Player(0).dealtQuads = nil // 行牌中凑齐的四张按招处理
-	e.Player(0).QuadActionCount = 1
-	e.turn.wall = []Card{c(SuitUpper, 4), c(SuitUpper, 5)}
+	e.Player(0).ZhaoCount = 1
+	e.Player(1).Hand = nil
+	e.Player(2).Hand = nil
+	e.turn.wall = []Card{c(SuitUpper, 4)}
 	if err := e.DeclareQuad(0, c(SuitLower, 1)); err != nil {
 		t.Fatal(err)
 	}
-	if e.Player(0).QuadActionCount != 2 || e.CurrentSeat() != 1 {
-		t.Fatalf("第二次招垅应八块免出并交给下家: current=%d", e.CurrentSeat())
+	p := e.Player(0)
+	if p.ZhaoCount != 2 || p.QuadActionCount != 1 {
+		t.Fatalf("招次数错误: zhao=%d quad=%d", p.ZhaoCount, p.QuadActionCount)
+	}
+	if len(p.Discards) != 0 {
+		t.Fatalf("第二次招应免出牌: %v", p.Discards)
+	}
+	// 招不再补牌，牌墙由下家正常翻牌消耗。
+	for _, card := range p.Hand {
+		if sameFace(card, c(SuitUpper, 4)) {
+			t.Fatalf("招不应补牌，手牌出现底牌: %v", p.Hand)
+		}
 	}
 	if e.WallRemain() != 0 {
-		t.Fatalf("补牌与下家摸牌后底牌应为 0, 实际 %d", e.WallRemain())
+		t.Fatalf("下家翻牌后底牌应为 0，实际 %d", e.WallRemain())
 	}
 }
 
@@ -1037,6 +1120,89 @@ func TestFinishDeclaringTwoLongsDrawBonus(t *testing.T) {
 	}
 }
 
+// TestThreeLongsDrawTwoBonuses 覆盖累计 3 个垅：第一个不补，第二、第三个各补一张。
+func TestThreeLongsDrawTwoBonuses(t *testing.T) {
+	e := declaringEngine()
+	p := e.Player(1)
+	p.Hand = nil
+	p.Hand = append(p.Hand, repeat(c(SuitLower, 2), 4)...)
+	p.Hand = append(p.Hand, repeat(c(SuitLower, 4), 4)...)
+	p.Hand = append(p.Hand, repeat(c(SuitLower, 6), 4)...)
+	p.Hand = append(p.Hand, repeat(c(SuitLower, 8), 3)...)
+	p.Hand = append(p.Hand, repeat(c(SuitLower, 10), 3)...)
+	p.Hand = append(p.Hand, repeat(c(SuitUpper, 2), 2)...)
+	p.dealtQuads = map[Card]bool{
+		c(SuitLower, 2): true, c(SuitLower, 4): true, c(SuitLower, 6): true,
+	}
+	first, second := c(SuitUpper, 4), c(SuitUpper, 6)
+	dealerExtra := c(SuitUpper, 8)
+	e.turn.wall = []Card{first, second, dealerExtra}
+
+	for _, seat := range e.players {
+		e.revealRemainingLongs(seat)
+	}
+	e.declare.bonusDue = e.collectLongBonusSeats()
+	e.beginSpecialStage(nil)
+	e.advanceDeclare()
+	closeDeclaring(t, e)
+
+	longs := 0
+	for _, meld := range p.Melds {
+		if meld.Kind == MeldLong {
+			longs++
+		}
+	}
+	if longs != 3 {
+		t.Fatalf("应示众 3 个垅，实际 %d: %+v", longs, p.Melds)
+	}
+	if len(p.Hand) != 10 || countOf(p.Hand, first) != 1 || countOf(p.Hand, second) != 1 {
+		t.Fatalf("三个垅应补 2 张、手牌保持 3n+1=10，实际 %d: %v", len(p.Hand), p.Hand)
+	}
+	if e.WallRemain() != 0 {
+		t.Fatalf("垅补牌与庄家补牌后底牌应为 0，实际 %d", e.WallRemain())
+	}
+	if len(e.Player(0).Hand) != 21 || countOf(e.Player(0).Hand, dealerExtra) != 1 {
+		t.Fatalf("闲家全部补完后庄家应补第 21 张，实际 %d", len(e.Player(0).Hand))
+	}
+}
+
+// TestDealerOpening21FormsLongKeepsTurn 覆盖庄家第 21 张凑成第 4 张：
+// 声明垅后进入正常首回合，可以正常出牌。
+func TestDealerOpening21FormsLongKeepsTurn(t *testing.T) {
+	e := declaringEngine()
+	dealer := e.Player(0)
+	fourth := c(SuitLower, 1)
+	e.turn.wall = []Card{fourth}
+	e.beginSpecialStage(nil)
+	e.advanceDeclare()
+	closeDeclaring(t, e)
+
+	if !dealer.longCandidates[fourth.Face()] {
+		t.Fatalf("庄家第 21 张凑成第 4 张应标记为垅候选: %+v", dealer.longCandidates)
+	}
+	if len(dealer.Hand) != 21 {
+		t.Fatalf("庄家第 21 张应进手牌，实际 %d", len(dealer.Hand))
+	}
+	if err := e.DeclareQuad(0, fourth); err != nil {
+		t.Fatalf("庄家首回合声明垅失败: %v", err)
+	}
+	if len(dealer.Melds) != 1 || dealer.Melds[0].Kind != MeldLong {
+		t.Fatalf("应形成垅: %+v", dealer.Melds)
+	}
+	if len(dealer.Hand) != 17 {
+		t.Fatalf("垅后手牌应为 17 张（3n+1），实际 %d", len(dealer.Hand))
+	}
+	if e.Phase() != PhasePlaying || e.CurrentSeat() != 0 || !e.turn.awaiting {
+		t.Fatalf("庄家第 21 张成垅后应保留出牌权: phase=%v current=%d awaiting=%v", e.Phase(), e.CurrentSeat(), e.turn.awaiting)
+	}
+	if err := e.Discard(0, c(SuitUpper, 3)); err != nil {
+		t.Fatalf("垅后应立即正常出牌: %v", err)
+	}
+	if len(dealer.Hand) != 16 {
+		t.Fatalf("首回合出牌后手牌应为 16 张（3n+1），实际 %d", len(dealer.Hand))
+	}
+}
+
 func TestExpireDeclareRevealsRemainingLongs(t *testing.T) {
 	e := declaringEngine()
 	e.Player(2).Hand = append(repeat(c(SuitUpper, 9), 4), plainHand20()...)
@@ -1068,6 +1234,138 @@ func TestExpireDeclareRevealsRemainingLongs(t *testing.T) {
 	}
 }
 
+func TestSpecialStageAsksDealerFirstSerially(t *testing.T) {
+	cfg := DefaultRuleConfig()
+	cfg.SpecialPlays = []SpecialPlay{SpecialBlackOpening}
+	e := controlledEngine(cfg)
+	e.dealer = 1
+	for seat := 0; seat < 3; seat++ {
+		e.players[seat].Hand = []Card{c(SuitLower, 1), c(SuitLower, 3), c(SuitLower, 4)}
+		e.players[seat].Melds = nil
+	}
+	e.turn.phase = PhaseDeclaring
+	e.turn.opening = true
+	if !e.beginSpecialStage(nil) {
+		t.Fatal("应有座位可以摆牌")
+	}
+	queue := e.declare.specialQueue
+	if len(queue) != 3 || queue[0] != 1 || queue[1] != 2 || queue[2] != 0 {
+		t.Fatalf("摆牌顺序 = %v, 期望庄家优先 [1 2 0]", queue)
+	}
+	if len(e.declare.specialPending) != 1 || !e.declare.specialPending[1] {
+		t.Fatalf("串行询问应只等待庄家，实际 %v", e.declare.specialPending)
+	}
+	if err := e.DeclineSpecial(1); err != nil {
+		t.Fatalf("庄家放弃摆牌失败: %v", err)
+	}
+	if len(e.declare.specialPending) != 1 || !e.declare.specialPending[2] {
+		t.Fatalf("庄家过牌后应只等待下家 2，实际 %v", e.declare.specialPending)
+	}
+	if err := e.DeclineSpecial(0); err == nil {
+		t.Fatal("非队头座位不应能表态摆牌")
+	}
+}
+
+func TestExpireDeclareSpecialAdvancesOneSeat(t *testing.T) {
+	cfg := DefaultRuleConfig()
+	cfg.SpecialPlays = []SpecialPlay{SpecialBlackOpening}
+	e := controlledEngine(cfg)
+	e.dealer = 1
+	for seat := 0; seat < 3; seat++ {
+		e.players[seat].Hand = []Card{c(SuitLower, 1), c(SuitLower, 3), c(SuitLower, 4)}
+		e.players[seat].Melds = nil
+	}
+	e.turn.phase = PhaseDeclaring
+	e.turn.opening = true
+	e.beginSpecialStage(nil)
+	e.declare.expiry = time.Now().Add(-time.Second)
+	if !e.ExpireDeclare(time.Now()) {
+		t.Fatal("摆牌队头超时应推进到下一人")
+	}
+	if len(e.declare.specialPending) != 1 || !e.declare.specialPending[2] {
+		t.Fatalf("超时只应过掉队头，实际等待 %v", e.declare.specialPending)
+	}
+	if e.Phase() != PhaseDeclaring {
+		t.Fatalf("其他座位仍在等待时不应结束声明阶段: %v", e.Phase())
+	}
+}
+
+func TestExpireClaimsOnlyExpiresDueSeats(t *testing.T) {
+	e := controlledEngine(DefaultRuleConfig())
+	now := time.Now()
+	e.turn.phase = PhaseClaiming
+	e.claim.lastDiscard = []Card{c(SuitLower, 5)}
+	e.claim.lastDiscardSeat = 0
+	e.claim.pending = map[int]ClaimOptions{1: {CanHu: true}, 2: {CanChi: true}}
+	e.claim.claims = map[int]Claim{}
+	e.claim.responded = map[int]bool{}
+	e.claim.deadlines = map[int]time.Time{1: now.Add(-time.Second), 2: now.Add(time.Minute)}
+	if !e.ExpireClaims(now) {
+		t.Fatal("到期座位应被处理")
+	}
+	if !e.claim.responded[1] {
+		t.Fatal("到期且可胡的座位应视为放弃响应")
+	}
+	if e.claim.responded[2] {
+		t.Fatal("未到期座位不应被连带处理")
+	}
+	if e.turn.phase != PhaseClaiming {
+		t.Fatalf("仍有座位等待时不应结算响应: %v", e.turn.phase)
+	}
+}
+
+func TestRenewClaimDeadlinesExtendsWaitingSeats(t *testing.T) {
+	e := controlledEngine(DefaultRuleConfig())
+	e.turn.phase = PhaseClaiming
+	e.claim.lastDiscard = []Card{c(SuitLower, 5)}
+	e.claim.lastDiscardSeat = 0
+	e.claim.pending = map[int]ClaimOptions{1: {CanChi: true}, 2: {CanChi: true}}
+	e.claim.claims = map[int]Claim{}
+	e.claim.responded = map[int]bool{}
+	e.claim.deadlines = map[int]time.Time{1: time.Now().Add(time.Second), 2: time.Now().Add(time.Second)}
+	if err := e.Pass(1); err != nil {
+		t.Fatalf("过牌失败: %v", err)
+	}
+	if _, ok := e.claim.deadlines[1]; ok {
+		t.Fatal("已表态座位不应保留倒计时")
+	}
+	if e.claim.deadlines[2].Before(time.Now().Add(9 * time.Second)) {
+		t.Fatalf("未表态座位应续期到 10 秒后，实际 %v", e.claim.deadlines[2])
+	}
+	if e.claim.renewals != 1 {
+		t.Fatalf("续期次数 = %d, 期望 1", e.claim.renewals)
+	}
+	// 续期最多两次，超过后不再延长。
+	e.claim.deadlines[2] = time.Now().Add(time.Second)
+	e.renewClaimDeadlines(0)
+	e.claim.deadlines[2] = time.Now().Add(time.Second)
+	e.renewClaimDeadlines(0)
+	if e.claim.renewals != maxResponseRenewals {
+		t.Fatalf("续期次数 = %d, 期望上限 %d", e.claim.renewals, maxResponseRenewals)
+	}
+}
+
+func TestExpireDeclareBaoPerSeatTimeout(t *testing.T) {
+	e := controlledEngine(DefaultRuleConfig())
+	now := time.Now()
+	e.turn.phase = PhaseDeclaring
+	e.declare.stage = DeclareStageBao
+	e.declare.baoPending = map[int]bool{1: true, 2: true}
+	e.declare.baoDeadlines = map[int]time.Time{1: now.Add(-time.Second), 2: now.Add(time.Minute)}
+	if !e.ExpireDeclare(now) {
+		t.Fatal("到期座位应被处理")
+	}
+	if e.declare.baoPending[1] || !e.players[1].DeclareResponded {
+		t.Fatal("到期的爆牌座位应按过处理")
+	}
+	if !e.declare.baoPending[2] {
+		t.Fatal("未到期座位不应被连带处理")
+	}
+	if e.declare.stage != DeclareStageBao {
+		t.Fatalf("仍有座位等待时不应离开爆牌阶段: %v", e.declare.stage)
+	}
+}
+
 func TestOpeningBlackWin(t *testing.T) {
 	cfg := DefaultRuleConfig()
 	cfg.SpecialPlays = []SpecialPlay{SpecialBlackOpening}
@@ -1080,10 +1378,10 @@ func TestOpeningBlackWin(t *testing.T) {
 	if err := e.SelfDrawWin(1); err != nil {
 		t.Fatal(err)
 	}
-	if e.Result().Score.Special != SpecialWinBlackOpening || e.Result().Score.BaoType != "" {
+	if e.Result().Score.Special != SpecialWinBlackOpening {
 		t.Fatalf("黑摆结算错误: %+v", e.Result())
 	}
-	// 黑摆是固定分：不计胡息与番数，只保留黑摆名堂，也不叠加黑胡/天爆。
+	// 黑摆是固定分：不计胡息与番数，只保留黑摆名堂，也不叠加黑胡/爆牌。
 	if e.Result().HuShu != 0 || e.Result().Score.Fan != 0 {
 		t.Fatalf("黑摆不应计胡息与番数: hu=%d fan=%d", e.Result().HuShu, e.Result().Score.Fan)
 	}
@@ -1102,11 +1400,12 @@ func TestOpeningBlackWin(t *testing.T) {
 
 func TestOpeningThreeLongOrFourKan(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		hand []Card
+		name   string
+		hand   []Card
+		wantHu int
 	}{
-		{"三垅", append(append(repeat(c(SuitLower, 1), 4), repeat(c(SuitUpper, 3), 4)...), repeat(c(SuitLower, 4), 4)...)},
-		{"四坎", append(append(append(repeat(c(SuitLower, 1), 3), repeat(c(SuitUpper, 3), 3)...), repeat(c(SuitLower, 4), 3)...), repeat(c(SuitUpper, 5), 3)...)},
+		{"三垅", append(append(repeat(c(SuitLower, 1), 4), repeat(c(SuitUpper, 3), 4)...), repeat(c(SuitLower, 4), 4)...), 39},
+		{"四坎", append(append(append(repeat(c(SuitLower, 1), 3), repeat(c(SuitUpper, 3), 3)...), repeat(c(SuitLower, 4), 3)...), repeat(c(SuitUpper, 5), 3)...), 30},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := DefaultRuleConfig()
@@ -1120,14 +1419,45 @@ func TestOpeningThreeLongOrFourKan(t *testing.T) {
 			if err := e.SelfDrawWin(0); err != nil {
 				t.Fatal(err)
 			}
-			if e.Result().Score.Special != SpecialWinThreeLongKan || e.Result().Score.BaoType != "天爆" {
-				t.Fatalf("特殊胡 = %s 爆牌 = %s, 期望天爆", e.Result().Score.Special, e.Result().Score.BaoType)
+			res := e.Result()
+			if res.Score.Special != SpecialWinThreeLongKan {
+				t.Fatalf("特殊胡 = %s, 期望三拢四坎", res.Score.Special)
+			}
+			if res.HuShu != tc.wantHu {
+				t.Fatalf("三拢四坎胡息 = %d, 期望 %d", res.HuShu, tc.wantHu)
+			}
+			if res.Score.Fan != 0 || res.Score.Points != EffectiveBase(cfg, tc.wantHu) {
+				t.Fatalf("三拢四坎应为 0 番、按牌型胡息计分: %+v", res.Score)
+			}
+			if got := sumHuItems(res.Score.HuDetails); got != res.HuShu {
+				t.Fatalf("胡息明细合计 = %d, 期望 %d", got, res.HuShu)
 			}
 		})
 	}
 }
 
-func TestReplacementDrawSelfWinIsDiBao(t *testing.T) {
+func TestOpeningSpecialEndsRoundInBloodBattle(t *testing.T) {
+	cfg := DefaultRuleConfig()
+	cfg.SpecialPlays = []SpecialPlay{SpecialBlackOpening, SpecialBloodBattle}
+	e := controlledEngine(cfg)
+	e.turn.phase = PhaseDeclaring
+	e.turn.opening = true
+	e.declare.stage = DeclareStageSpecial
+	e.declare.specialPending = map[int]bool{1: true}
+	e.Player(1).Hand = []Card{c(SuitLower, 1), c(SuitLower, 3), c(SuitLower, 4)}
+	if err := e.SelfDrawWin(1); err != nil {
+		t.Fatal(err)
+	}
+	if e.Phase() != PhaseFinished {
+		t.Fatalf("摆牌应直接结束本局，实际 %v", e.Phase())
+	}
+	res := e.Result()
+	if res == nil || res.Reason != "hu" || res.Score.Special != SpecialWinBlackOpening || res.WinnerSeat != 1 {
+		t.Fatalf("摆牌结算错误: %+v", res)
+	}
+}
+
+func TestReplacementDrawSelfWinHasNoDiBao(t *testing.T) {
 	e := controlledEngine(DefaultRuleConfig())
 	p := e.Player(0)
 	// 六个坎 + 两张边张，补牌摸进中间张成列，凑成 7 列。
@@ -1139,9 +1469,6 @@ func TestReplacementDrawSelfWinIsDiBao(t *testing.T) {
 	e.turn.wall = []Card{c(SuitUpper, 3)}
 
 	e.drawInto(0, true)
-	if !p.baoNext {
-		t.Fatal("招/垅补牌后应标记地爆候选")
-	}
 	if err := e.SelfDrawWin(0); err != nil {
 		t.Fatalf("补牌自摸失败: %v", err)
 	}
@@ -1150,8 +1477,10 @@ func TestReplacementDrawSelfWinIsDiBao(t *testing.T) {
 	if res == nil || res.WinType != WinSelfDraw || res.WinnerSeat != 0 {
 		t.Fatalf("补牌自摸结算错误: %+v", res)
 	}
-	if res.Score.BaoType != "地爆" || !containsString(res.Score.Patterns, "地爆") {
-		t.Fatalf("爆牌类型 = %q patterns=%v, 期望地爆", res.Score.BaoType, res.Score.Patterns)
+	for _, pattern := range res.Score.Patterns {
+		if pattern == "地爆" || pattern == "bao_hu" || pattern == "bao_pai_1" {
+			t.Fatalf("未爆牌时不应出现爆牌名堂: %v", res.Score.Patterns)
+		}
 	}
 }
 
@@ -1161,14 +1490,23 @@ func TestThirdZhaoWinsWithoutTenHu(t *testing.T) {
 	e := controlledEngine(cfg)
 	e.Player(1).Hand = repeat(c(SuitLower, 2), 3)
 	e.Player(1).ZhaoCount = 2
+	e.Player(1).Melds = []Meld{
+		{Kind: MeldZhao, Cards: repeat(c(SuitLower, 3), 4), FromSeat: -1},
+		{Kind: MeldZhao, Cards: repeat(c(SuitUpper, 4), 4), FromSeat: -1},
+	}
 	e.Player(2).Hand = []Card{c(SuitUpper, 9)}
 	e.turn.wall = []Card{c(SuitLower, 2)}
 	e.startTurn(0)
-	if e.Phase() != PhaseFinished || e.Result().Score.Special != SpecialWinThreeZhao || e.Result().HuShu != 0 {
-		t.Fatalf("三招胡应自动执行且不受 10 胡限制: %+v", e.Result())
+	res := e.Result()
+	if e.Phase() != PhaseFinished || res.Score.Special != SpecialWinThreeZhao {
+		t.Fatalf("三招胡应自动执行且不受 10 胡限制: %+v", res)
 	}
-	if e.Result().Score.BaoType != "顶爆" {
-		t.Fatalf("三招胡爆牌类型 = %q, 期望顶爆", e.Result().Score.BaoType)
+	// 三个招的胡息：小2 红小招 12 + 小3 黑小招 9 + 大4 黑大招 12 = 33。
+	if res.HuShu != 33 {
+		t.Fatalf("三招胡息 = %d, 期望 33", res.HuShu)
+	}
+	if res.Score.Fan != 0 || res.Score.Points != EffectiveBase(cfg, 33) {
+		t.Fatalf("三招胡应为 0 番、按招的胡息计分，实际 %+v: %v", res.Score, res.Score.Patterns)
 	}
 }
 
@@ -1205,7 +1543,12 @@ func TestBloodBattleTwoWinners(t *testing.T) {
 }
 
 func TestDrawCheckReadyAndDealer(t *testing.T) {
-	e := controlledEngine(DefaultRuleConfig())
+	cfg := DefaultRuleConfig()
+	cfg.Region = RegionXingwen
+	cfg.BaseScore = 2
+	cfg.Cap = 80
+	cfg.SpecialPlays = []SpecialPlay{SpecialCheckReady}
+	e := controlledEngine(cfg)
 	for _, rank := range []Rank{1, 2, 3, 4, 5, 6} {
 		e.Player(0).Hand = append(e.Player(0).Hand, repeat(c(SuitLower, rank), 3)...)
 	}
@@ -1227,7 +1570,10 @@ func TestDrawCheckReadyAndDealer(t *testing.T) {
 
 func TestDealerOpeningDrawIsNotWaterDrift(t *testing.T) {
 	cfg := DefaultRuleConfig()
-	cfg.SpecialPlays = []SpecialPlay{SpecialWaterDrift}
+	cfg.Region = RegionXingwen
+	cfg.BaseScore = 2
+	cfg.Cap = 80
+	cfg.SpecialPlays = []SpecialPlay{SpecialAirFly}
 	e := controlledEngine(cfg)
 	p := e.Player(0)
 	for _, rank := range []Rank{1, 2, 3, 4, 5, 6} {
@@ -1247,7 +1593,10 @@ func TestDealerOpeningDrawIsNotWaterDrift(t *testing.T) {
 
 func TestWaterDriftFirstPlayDraw(t *testing.T) {
 	cfg := DefaultRuleConfig()
-	cfg.SpecialPlays = []SpecialPlay{SpecialWaterDrift}
+	cfg.Region = RegionXingwen
+	cfg.BaseScore = 2
+	cfg.Cap = 80
+	cfg.SpecialPlays = []SpecialPlay{SpecialAirFly}
 	e := controlledEngine(cfg)
 	p := e.Player(1)
 	for _, rank := range []Rank{1, 2, 3, 4, 5, 6} {
@@ -1267,7 +1616,10 @@ func TestWaterDriftFirstPlayDraw(t *testing.T) {
 
 func TestWaterDriftClaimedByOther(t *testing.T) {
 	cfg := DefaultRuleConfig()
-	cfg.SpecialPlays = []SpecialPlay{SpecialWaterDrift}
+	cfg.Region = RegionXingwen
+	cfg.BaseScore = 2
+	cfg.Cap = 80
+	cfg.SpecialPlays = []SpecialPlay{SpecialAirFly}
 	e := controlledEngine(cfg)
 	d := c(SuitUpper, 7)
 	e.Player(1).Hand = []Card{c(SuitUpper, 1)}
@@ -1289,7 +1641,10 @@ func TestWaterDriftClaimedByOther(t *testing.T) {
 
 func TestSeaBottomLastWallDraw(t *testing.T) {
 	cfg := DefaultRuleConfig()
-	cfg.SpecialPlays = []SpecialPlay{SpecialSeaBottom}
+	cfg.Region = RegionXingwen
+	cfg.BaseScore = 2
+	cfg.Cap = 80
+	cfg.SpecialPlays = []SpecialPlay{SpecialAirFly}
 	e := controlledEngine(cfg)
 	p := e.Player(1)
 	for _, rank := range []Rank{1, 2, 3, 4, 5, 6} {
@@ -1309,7 +1664,10 @@ func TestSeaBottomLastWallDraw(t *testing.T) {
 
 func TestSeaBottomClaimedLastDraw(t *testing.T) {
 	cfg := DefaultRuleConfig()
-	cfg.SpecialPlays = []SpecialPlay{SpecialSeaBottom}
+	cfg.Region = RegionXingwen
+	cfg.BaseScore = 2
+	cfg.Cap = 80
+	cfg.SpecialPlays = []SpecialPlay{SpecialAirFly}
 	e := controlledEngine(cfg)
 	d := c(SuitUpper, 7)
 	e.Player(1).Hand = []Card{c(SuitUpper, 1)}
@@ -1329,32 +1687,12 @@ func TestSeaBottomClaimedLastDraw(t *testing.T) {
 	}
 }
 
-func TestSeaBottomStacksWithRedBottom(t *testing.T) {
-	cfg := DefaultRuleConfig()
-	cfg.SpecialPlays = []SpecialPlay{SpecialSeaBottom, SpecialRedBottom}
-	e := controlledEngine(cfg)
-	p := e.Player(1)
-	for _, rank := range []Rank{1, 2, 3, 4, 5, 6} {
-		p.Hand = append(p.Hand, repeat(c(SuitLower, rank), 3)...)
-	}
-	p.Hand = append(p.Hand, repeat(c(SuitLower, 7), 2)...)
-	last := c(SuitLower, 7) // 7 为红牌，最后一张同时满足红底
-	e.turn.wall = []Card{last}
-	e.settle.bottomCard = last
-
-	e.drawInto(1, false)
-	if err := e.SelfDrawWin(1); err != nil {
-		t.Fatalf("摸最后一张自摸失败: %v", err)
-	}
-	patterns := e.Result().Score.Patterns
-	if !containsString(patterns, "sea_bottom") || !containsString(patterns, "red_bottom") {
-		t.Fatalf("海底捞与红底应叠加: %v", patterns)
-	}
-}
-
 func TestSeaBottomPaoEmptyWall(t *testing.T) {
 	cfg := DefaultRuleConfig()
-	cfg.SpecialPlays = []SpecialPlay{SpecialSeaBottomPao}
+	cfg.Region = RegionXingwen
+	cfg.BaseScore = 2
+	cfg.Cap = 80
+	cfg.SpecialPlays = []SpecialPlay{SpecialAirFly}
 	e := controlledEngine(cfg)
 	d := c(SuitUpper, 7)
 	e.Player(0).Hand = []Card{d}
@@ -1428,7 +1766,7 @@ func TestDealerOpeningDrawIsTianHu(t *testing.T) {
 }
 
 // TestBaoDealerOpeningDrawCountsSelfDrawTianHu 覆盖口径：庄家已爆牌时第21张仍公开，
-// 庄家拿到后自摸 = 自摸 + 天胡 + 爆胡，且不再叠加天爆。
+// 庄家拿到后自摸 = 自摸 + 天胡 + 爆牌×1。
 func TestBaoDealerOpeningDrawCountsSelfDrawTianHu(t *testing.T) {
 	e := controlledEngine(DefaultRuleConfig())
 	p := e.Player(0)
@@ -1453,11 +1791,8 @@ func TestBaoDealerOpeningDrawCountsSelfDrawTianHu(t *testing.T) {
 		t.Fatalf("爆牌天胡结算错误: %+v", res)
 	}
 	if !containsString(res.Score.Patterns, "tian_hu") || !containsString(res.Score.Patterns, "self_draw") ||
-		!containsString(res.Score.Patterns, "bao_hu") {
-		t.Fatalf("应同时包含天胡/自摸/爆胡: %v", res.Score.Patterns)
-	}
-	if res.Score.BaoType != "" {
-		t.Fatalf("第21张不应叠加天爆，实际 %q", res.Score.BaoType)
+		!containsString(res.Score.Patterns, "bao_pai_1") {
+		t.Fatalf("应同时包含天胡/自摸/爆牌×1: %v", res.Score.Patterns)
 	}
 }
 
@@ -1493,7 +1828,7 @@ func TestOpening21AutoPassNotDiHu(t *testing.T) {
 	e := controlledEngine(DefaultRuleConfig())
 	e.turn.discardCount = 1
 	e.turn.opening21Discarded = true
-	e.finishHu(1, 0, WinDiscard, 20, SpecialWinNormal, "", nil)
+	e.finishHu(1, 0, WinDiscard, 20, SpecialWinNormal, nil)
 	res := e.Result()
 	if res == nil {
 		t.Fatal("结算结果为空")
@@ -1720,7 +2055,8 @@ func TestDiscardsShownAndRemovedWhenClaimed(t *testing.T) {
 	}
 }
 
-func TestAirFlyFromWall(t *testing.T) {
+// TestAirFlyNotAfterFirstPlayDraw 覆盖行牌阶段第一次摸牌后自摸不再计空中飞。
+func TestAirFlyNotAfterFirstPlayDraw(t *testing.T) {
 	cfg := DefaultRuleConfig()
 	cfg.SpecialPlays = []SpecialPlay{SpecialAirFly}
 	e := controlledEngine(cfg)
@@ -1731,7 +2067,7 @@ func TestAirFlyFromWall(t *testing.T) {
 	e.Player(1).Hand = []Card{c(SuitLower, 4)}
 	e.Player(2).Hand = []Card{c(SuitLower, 5)}
 	e.turn.wall = []Card{c(SuitUpper, 7)}
-	// 跳过庄家第 21 张的天胡窗口，验证普通翻牌自摸的空中飞。
+	// 行牌阶段摸第一张牌后，牌墙已动，不再算空中飞。
 	e.turn.dealerFirstDrawDone = true
 	e.startTurn(0)
 	if phase := e.Phase(); phase != PhasePlaying && phase != PhaseClaiming {
@@ -1743,8 +2079,53 @@ func TestAirFlyFromWall(t *testing.T) {
 	if err := e.SelfDrawWin(0); err != nil {
 		t.Fatal(err)
 	}
-	if e.Result().Score.Special != SpecialWinAirFly || e.Result().Score.BaoType != "顶爆" {
-		t.Fatalf("空中飞结算错误: %+v", e.Result().Score)
+	if containsString(e.Result().Score.Patterns, "air_fly") {
+		t.Fatalf("行牌摸牌后自摸不应计空中飞: %+v", e.Result().Score)
+	}
+}
+
+// TestTianHuCountsAirFly 庄家第 21 张自摸时牌墙仍未动，天胡叠加空中飞。
+func TestTianHuCountsAirFly(t *testing.T) {
+	cfg := DefaultRuleConfig()
+	cfg.SpecialPlays = []SpecialPlay{SpecialAirFly}
+	e := controlledEngine(cfg)
+	p := e.Player(0)
+	for _, rank := range []Rank{1, 2, 3, 4, 5, 6} {
+		p.Hand = append(p.Hand, repeat(c(SuitLower, rank), 3)...)
+	}
+	p.Hand = append(p.Hand, repeat(c(SuitLower, 7), 2)...)
+	e.turn.wall = []Card{c(SuitLower, 7)}
+	e.dealDealerDraw()
+	if err := e.SelfDrawWin(0); err != nil {
+		t.Fatalf("庄家第 21 张自摸失败: %v", err)
+	}
+	patterns := e.Result().Score.Patterns
+	if !containsString(patterns, "tian_hu") || !containsString(patterns, "air_fly") {
+		t.Fatalf("天胡应叠加空中飞: %v", patterns)
+	}
+}
+
+// TestDiHuCountsAirFly 庄家首张弃牌被胡时牌墙仍未动，地胡叠加空中飞。
+func TestDiHuCountsAirFly(t *testing.T) {
+	cfg := DefaultRuleConfig()
+	cfg.SpecialPlays = []SpecialPlay{SpecialAirFly}
+	e := controlledEngine(cfg)
+	d := c(SuitUpper, 7)
+	e.Player(0).Hand = []Card{d, c(SuitLower, 9)}
+	for _, rank := range []Rank{1, 2, 3, 4, 5, 6} {
+		e.Player(1).Hand = append(e.Player(1).Hand, repeat(c(SuitUpper, rank), 3)...)
+	}
+	e.Player(1).Hand = append(e.Player(1).Hand, repeat(d, 2)...)
+	e.Player(2).Hand = []Card{c(SuitLower, 8)}
+	if err := e.Discard(0, d); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ClaimHu(1); err != nil {
+		t.Fatal(err)
+	}
+	patterns := e.Result().Score.Patterns
+	if !containsString(patterns, "di_hu") || !containsString(patterns, "air_fly") {
+		t.Fatalf("地胡应叠加空中飞: %v", patterns)
 	}
 }
 
@@ -1936,6 +2317,10 @@ func TestChiChoicesExposedAndApplied(t *testing.T) {
 	if len(melds) != 1 || melds[0].Kind != MeldChi || len(melds[0].Cards) != 3 {
 		t.Fatalf("应按玩家选择组成三四五列，实际 %+v", melds)
 	}
+	// 展示契约：吃的来源牌固定排在最后一张，FromSeat 记录出牌者，前端据此画来源箭头。
+	if melds[0].FromSeat != 0 || melds[0].Cards[2] != d {
+		t.Fatalf("来源牌应位于 Cards[2] 且 FromSeat=0，实际 %+v", melds[0])
+	}
 	wantCards := map[Card]bool{d: true, c(SuitLower, 4): true, c(SuitLower, 5): true}
 	for _, card := range melds[0].Cards {
 		if !wantCards[card] {
@@ -1954,7 +2339,7 @@ func containsString(values []string, want string) bool {
 	return false
 }
 
-func TestClaimZhaoDrawsReplacement(t *testing.T) {
+func TestClaimZhaoDoesNotDrawAndMustDiscard(t *testing.T) {
 	e := controlledEngine(DefaultRuleConfig())
 	d := c(SuitLower, 2)
 	replacement := c(SuitUpper, 4)
@@ -1970,43 +2355,40 @@ func TestClaimZhaoDrawsReplacement(t *testing.T) {
 	if len(p.Melds) != 1 || p.Melds[0].Kind != MeldZhao {
 		t.Fatalf("应自动招: %+v", p.Melds)
 	}
-	if len(p.Hand) != 1 || p.Hand[0] != replacement {
-		t.Fatalf("响应招必须补牌进入手牌，实际手牌 %v", p.Hand)
+	if len(p.Hand) != 0 {
+		t.Fatalf("招不再补牌，手牌应为空，实际 %v", p.Hand)
 	}
-	if e.WallRemain() != 1 {
-		t.Fatalf("补牌后牌墙应剩 1 张，实际 %d", e.WallRemain())
+	if e.WallRemain() != 2 {
+		t.Fatalf("招不补牌，牌墙应保持 2 张，实际 %d", e.WallRemain())
 	}
+	// 本局第一次招必须打出一张牌。
 	if e.Phase() != PhasePlaying || e.CurrentSeat() != 1 || !e.turn.awaiting {
-		t.Fatalf("补牌后应轮到招牌者出牌: phase=%v current=%d awaiting=%v", e.Phase(), e.CurrentSeat(), e.turn.awaiting)
+		t.Fatalf("第一次招后应轮到招牌者出牌: phase=%v current=%d awaiting=%v", e.Phase(), e.CurrentSeat(), e.turn.awaiting)
 	}
 }
 
-func TestClaimZhaoEightBlockDrawsThenSkips(t *testing.T) {
+func TestSecondClaimZhaoSkipsDrawAndDiscard(t *testing.T) {
 	e := controlledEngine(DefaultRuleConfig())
 	d := c(SuitLower, 2)
 	replacement := c(SuitUpper, 4)
 	e.Player(0).Hand = []Card{d}
 	e.Player(1).Hand = repeat(d, 3)
-	e.Player(1).QuadActionCount = 1
+	e.Player(1).ZhaoCount = 1
 	e.Player(2).Hand = []Card{c(SuitUpper, 9)}
 	e.turn.wall = []Card{replacement, c(SuitUpper, 6)}
 
 	if err := e.Discard(0, d); err != nil {
 		t.Fatalf("Discard 失败: %v", err)
 	}
-	if indexOf(e.Player(1).Hand, replacement) < 0 {
-		t.Fatalf("八块免出前仍应补牌，手牌 %v", e.Player(1).Hand)
+	p := e.Player(1)
+	if p.ZhaoCount != 2 {
+		t.Fatalf("应累计第二次招，实际 %d", p.ZhaoCount)
 	}
-	// 八块免出：补牌后不再出牌，下家摸牌；下家翻牌无人可用同样自动过。
-	if e.WallRemain() != 0 {
-		t.Fatalf("补牌与下家摸牌后牌墙应为 0，实际 %d", e.WallRemain())
+	if len(p.Hand) != 0 || indexOf(p.Hand, replacement) >= 0 {
+		t.Fatalf("第二次招不补牌，手牌应为空，实际 %v", p.Hand)
 	}
-	p2 := e.Player(2)
-	if len(p2.Discards) != 1 || p2.Discards[0] != c(SuitUpper, 6) {
-		t.Fatalf("下家应摸到翻牌: %v", p2.Discards)
-	}
-	if len(p2.DiscardTags) != 1 || p2.DiscardTags[0] != DiscardTagFlip {
-		t.Fatalf("下家翻牌标记错误: %v", p2.DiscardTags)
+	if len(p.Discards) != 0 {
+		t.Fatalf("第二次招免出牌，实际牌河 %v", p.Discards)
 	}
 }
 
@@ -2055,8 +2437,8 @@ func TestDeclareQuadWhileFlipPendingLeavesNoResidue(t *testing.T) {
 	if err := e.DeclareQuad(0, quad); err != nil {
 		t.Fatalf("DeclareQuad 失败: %v", err)
 	}
-	if indexOf(e.Player(0).Hand, replacement) < 0 {
-		t.Fatalf("招后应补牌进入手牌，实际 %v", e.Player(0).Hand)
+	if indexOf(e.Player(0).Hand, replacement) >= 0 || e.WallRemain() != 1 {
+		t.Fatalf("招不再补牌，底牌应保留 1 张: hand=%v wall=%d", e.Player(0).Hand, e.WallRemain())
 	}
 	// 旧翻牌仍可正常打出，不会永久卡在明示区。
 	if err := e.Discard(0, old); err != nil {
@@ -2133,41 +2515,27 @@ func TestBloodBattleLastWinNotOverwrittenByDraw(t *testing.T) {
 	}
 }
 
-func TestFinishHuUsesWallHeadAsBottomCard(t *testing.T) {
-	e := controlledEngine(DefaultRuleConfig())
-	head := c(SuitUpper, 4)
-	e.settle.bottomCard = c(SuitLower, 2)
-	e.turn.wall = []Card{head, c(SuitUpper, 5)}
-	for _, rank := range []Rank{1, 2, 3, 4, 5, 6, 8} {
-		e.Player(0).Hand = append(e.Player(0).Hand, repeat(c(SuitLower, rank), 3)...)
+func TestRedBottomUsesDealtBottomCard(t *testing.T) {
+	winHand := func(e *Engine) {
+		for _, rank := range []Rank{1, 2, 3, 4, 5, 6, 8} {
+			e.Player(0).Hand = append(e.Player(0).Hand, repeat(c(SuitLower, rank), 3)...)
+		}
+		e.turn.justDrew = true
 	}
-	e.turn.justDrew = true
 
-	if err := e.SelfDrawWin(0); err != nil {
-		t.Fatalf("SelfDrawWin 失败: %v", err)
-	}
-	if got := e.Result().Score.BottomCard; got != head {
-		t.Fatalf("红底判定牌应取牌堆第一张 %v，实际 %v", head, got)
-	}
-}
-
-func TestFinishHuFallsBackToWallTailWhenEmpty(t *testing.T) {
+	// 底牌为红牌：即使牌堆第一张是黑牌，也应成立红底。
 	cfg := DefaultRuleConfig()
 	cfg.SpecialPlays = []SpecialPlay{SpecialRedBottom}
+	cfg.BottomReveal = BottomRevealStart
 	e := controlledEngine(cfg)
-	tail := c(SuitLower, 7)
-	e.settle.bottomCard = tail
-	e.turn.wall = nil
-	for _, rank := range []Rank{1, 2, 3, 4, 5, 6, 8} {
-		e.Player(0).Hand = append(e.Player(0).Hand, repeat(c(SuitLower, rank), 3)...)
-	}
-	e.turn.justDrew = true
-
+	e.settle.bottomCard = c(SuitLower, 2)
+	e.turn.wall = []Card{c(SuitLower, 1), c(SuitUpper, 5)}
+	winHand(e)
 	if err := e.SelfDrawWin(0); err != nil {
 		t.Fatalf("SelfDrawWin 失败: %v", err)
 	}
-	if got := e.Result().Score.BottomCard; got != tail {
-		t.Fatalf("牌堆为空时红底判定牌应取牌堆最后一张 %v，实际 %v", tail, got)
+	if got := e.Result().Score.BottomCard; got != c(SuitLower, 2) {
+		t.Fatalf("红底判定牌应取发牌底牌 %v，实际 %v", c(SuitLower, 2), got)
 	}
 	found := false
 	for _, pattern := range e.Result().Score.Patterns {
@@ -2176,18 +2544,77 @@ func TestFinishHuFallsBackToWallTailWhenEmpty(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("牌堆空且最后一张为红牌时应成立红底: %v", e.Result().Score.Patterns)
+		t.Fatalf("底牌为红牌时应成立红底: %v", e.Result().Score.Patterns)
+	}
+
+	// 牌堆第一张为红、底牌为黑：不再按牌堆头判红底。
+	cfg2 := DefaultRuleConfig()
+	cfg2.SpecialPlays = []SpecialPlay{SpecialRedBottom}
+	cfg2.BottomReveal = BottomRevealStart
+	e2 := controlledEngine(cfg2)
+	e2.settle.bottomCard = c(SuitLower, 1)
+	e2.turn.wall = []Card{c(SuitLower, 2), c(SuitUpper, 5)}
+	winHand(e2)
+	if err := e2.SelfDrawWin(0); err != nil {
+		t.Fatalf("SelfDrawWin 失败: %v", err)
+	}
+	for _, pattern := range e2.Result().Score.Patterns {
+		if pattern == "red_bottom" {
+			t.Fatal("底牌为黑牌时不应按牌堆第一张判红底")
+		}
 	}
 }
 
-func TestRedBottomUsesWallHead(t *testing.T) {
-	cfg := DefaultRuleConfig()
-	cfg.SpecialPlays = []SpecialPlay{SpecialRedBottom}
-	e := controlledEngine(cfg)
-	head := c(SuitUpper, 7)
-	e.turn.wall = []Card{head, c(SuitLower, 1)}
-	e.settle.bottomCard = c(SuitLower, 2)
+func TestBottomRevealVisibility(t *testing.T) {
+	bottom := c(SuitUpper, 4)
+	newEngine := func(reveal BottomReveal, plays ...SpecialPlay) *Engine {
+		cfg := DefaultRuleConfig()
+		cfg.SpecialPlays = plays
+		cfg.BottomReveal = reveal
+		e := controlledEngine(cfg)
+		e.settle.bottomCard = bottom
+		e.turn.wall = []Card{c(SuitLower, 1)}
+		return e
+	}
+
+	start := newEngine(BottomRevealStart, SpecialRedBottom)
+	if got := start.SnapshotCommon().BottomCard; got != bottom {
+		t.Fatalf("开局翻应在行牌中展示底牌 %v，实际 %v", bottom, got)
+	}
+
+	end := newEngine(BottomRevealEnd, SpecialRedBottom)
+	if got := end.SnapshotCommon().BottomCard; got.Valid() {
+		t.Fatalf("结束翻在行牌中不应展示底牌，实际 %v", got)
+	}
 	for _, rank := range []Rank{1, 2, 3, 4, 5, 6, 8} {
+		end.Player(0).Hand = append(end.Player(0).Hand, repeat(c(SuitLower, rank), 3)...)
+	}
+	end.turn.justDrew = true
+	if err := end.SelfDrawWin(0); err != nil {
+		t.Fatalf("SelfDrawWin 失败: %v", err)
+	}
+	if got := end.SnapshotCommon().BottomCard; got != bottom {
+		t.Fatalf("结束翻应在局后展示底牌 %v，实际 %v", bottom, got)
+	}
+
+	off := newEngine(BottomRevealUnspecified)
+	if got := off.SnapshotCommon().BottomCard; got.Valid() {
+		t.Fatalf("未开启红底/堂底归时不应展示底牌，实际 %v", got)
+	}
+}
+
+func TestRedBottomAndHallBottomGuiCombine(t *testing.T) {
+	cfg := DefaultRuleConfig()
+	cfg.SpecialPlays = []SpecialPlay{SpecialRedBottom, SpecialHallBottomGui}
+	cfg.BottomReveal = BottomRevealStart
+	e := controlledEngine(cfg)
+	bottom := c(SuitLower, 2)
+	e.settle.bottomCard = bottom
+	e.turn.wall = []Card{c(SuitUpper, 5)}
+	e.Player(0).Melds = []Meld{{Kind: MeldLong, Cards: repeat(bottom, 4), FromSeat: -1}}
+	e.Player(0).Hand = append([]Card{c(SuitLower, 9), c(SuitLower, 9)},
+		repeat(c(SuitLower, 1), 3)...)
+	for _, rank := range []Rank{3, 4, 5, 6} {
 		e.Player(0).Hand = append(e.Player(0).Hand, repeat(c(SuitLower, rank), 3)...)
 	}
 	e.turn.justDrew = true
@@ -2195,17 +2622,47 @@ func TestRedBottomUsesWallHead(t *testing.T) {
 	if err := e.SelfDrawWin(0); err != nil {
 		t.Fatalf("SelfDrawWin 失败: %v", err)
 	}
-	if got := e.Result().Score.BottomCard; got != head {
-		t.Fatalf("红底判定牌应取牌堆第一张 %v，实际 %v", head, got)
+	patterns := make(map[string]bool)
+	for _, pattern := range e.Result().Score.Patterns {
+		patterns[pattern] = true
+	}
+	if !patterns["red_bottom"] || !patterns["hall_bottom_gui"] {
+		t.Fatalf("红底与堂底归应同时成立: %v", e.Result().Score.Patterns)
+	}
+}
+
+func TestHallBottomGuiUsesDealtBottomCard(t *testing.T) {
+	cfg := DefaultRuleConfig()
+	cfg.SpecialPlays = []SpecialPlay{SpecialHallBottomGui}
+	cfg.BottomReveal = BottomRevealStart
+	e := controlledEngine(cfg)
+	bottom := c(SuitUpper, 4)
+	e.settle.bottomCard = bottom
+	// 牌堆第一张刻意换成别的牌面，确保判定不会误用牌堆头。
+	e.turn.wall = []Card{c(SuitLower, 7), c(SuitLower, 8)}
+	// 一个与底牌同牌面的垅 + 一对将牌 + 5 个坎，凑成 7 列。
+	e.Player(0).Melds = []Meld{{Kind: MeldLong, Cards: repeat(bottom, 4), FromSeat: -1}}
+	e.Player(0).Hand = append([]Card{c(SuitLower, 9), c(SuitLower, 9)},
+		repeat(c(SuitLower, 1), 3)...)
+	for _, rank := range []Rank{2, 3, 5, 6} {
+		e.Player(0).Hand = append(e.Player(0).Hand, repeat(c(SuitLower, rank), 3)...)
+	}
+	e.turn.justDrew = true
+
+	if err := e.SelfDrawWin(0); err != nil {
+		t.Fatalf("SelfDrawWin 失败: %v", err)
+	}
+	if got := e.Result().Score.BottomCard; got != bottom {
+		t.Fatalf("堂底归判定牌应取发牌时的底牌 %v，实际 %v", bottom, got)
 	}
 	found := false
 	for _, pattern := range e.Result().Score.Patterns {
-		if pattern == "red_bottom" {
+		if pattern == "hall_bottom_gui" {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("牌堆第一张为红牌时应成立红底: %v", e.Result().Score.Patterns)
+		t.Fatalf("垅与底牌同牌面时应成立堂底归: %v", e.Result().Score.Patterns)
 	}
 }
 
@@ -2262,8 +2719,8 @@ func TestExpireClaimsDisabledByDefault(t *testing.T) {
 	e.turn.phase = PhaseClaiming
 	e.claim.pending = map[int]ClaimOptions{1: {CanPeng: true}}
 	e.claim.responded = map[int]bool{}
-	if !e.claim.expiry.IsZero() {
-		t.Fatalf("默认不应设置响应截止时间，实际 %v", e.claim.expiry)
+	if len(e.claim.deadlines) != 0 {
+		t.Fatalf("默认不应设置响应截止时间，实际 %v", e.claim.deadlines)
 	}
 	if e.ExpireClaims(time.Now().Add(time.Hour)) {
 		t.Fatal("未配置响应时限时不应自动推进")
@@ -2475,5 +2932,162 @@ func TestExpireTurnFallsBackToDraw(t *testing.T) {
 	}
 	if e.Phase() != PhaseFinished || e.Result() == nil || e.Result().Reason != "draw" {
 		t.Fatalf("无合法动作时应按黄庄结束: phase=%v result=%+v", e.Phase(), e.Result())
+	}
+}
+
+// tanDaDiscardReady 返回 20 张：5 个坎 + 小一二三，胡大叁后与大壹大贰成列。
+func tanDaDiscardReady() []Card {
+	var hand []Card
+	for _, rank := range []Rank{4, 5, 8, 9} {
+		hand = append(hand, repeat(c(SuitLower, rank), 3)...)
+	}
+	hand = append(hand, repeat(c(SuitUpper, 7), 3)...)
+	hand = append(hand, c(SuitLower, 1), c(SuitLower, 2), c(SuitLower, 3))
+	hand = append(hand, c(SuitUpper, 1), c(SuitUpper, 2))
+	return hand
+}
+
+func TestTanDaBlocksEqualFanAfterPass(t *testing.T) {
+	e := controlledEngine(DefaultRuleConfig())
+	d := c(SuitUpper, 3)
+	e.Player(0).Hand = []Card{d}
+	e.Player(1).Hand = []Card{c(SuitUpper, 9)}
+	e.Player(2).Hand = tanDaDiscardReady()
+	if err := e.Discard(0, d); err != nil {
+		t.Fatal(err)
+	}
+	fan, ok := e.candidateHuFan(2, d, false)
+	if !ok || fan <= 0 {
+		t.Fatalf("应可胡: fan=%d ok=%v", fan, ok)
+	}
+	if err := e.Pass(2); err != nil {
+		t.Fatalf("过胡失败: %v", err)
+	}
+	p2 := e.Player(2)
+	if !p2.TanDaActive || p2.TanDaMinFan != fan {
+		t.Fatalf("过胡后贪大状态错误: active=%v min=%d want=%d", p2.TanDaActive, p2.TanDaMinFan, fan)
+	}
+	if opts := e.claimOptionsFor(2, d); opts.CanHu {
+		t.Fatal("同番不应再提供胡")
+	}
+	now, ok := e.candidateHuFan(2, d, false)
+	if !ok {
+		t.Fatal("应可预判当前胡牌番数")
+	}
+	p2.TanDaMinFan = now
+	if opts := e.claimOptionsFor(2, d); opts.CanHu {
+		t.Fatal("同番不应再提供胡")
+	}
+	p2.TanDaMinFan = now - 1
+	if opts := e.claimOptionsFor(2, d); !opts.CanHu {
+		t.Fatal("番数高于门槛时应提供胡")
+	}
+}
+
+func TestTanDaCandidateFanMatchesSettlement(t *testing.T) {
+	e := controlledEngine(DefaultRuleConfig())
+	d := c(SuitUpper, 3)
+	e.Player(0).Hand = []Card{d}
+	e.Player(1).Hand = []Card{c(SuitUpper, 9)}
+	e.Player(2).Hand = tanDaDiscardReady()
+	if err := e.Discard(0, d); err != nil {
+		t.Fatal(err)
+	}
+	fan, ok := e.candidateHuFan(2, d, false)
+	if !ok {
+		t.Fatal("应可预判胡牌番数")
+	}
+	if err := e.ClaimHu(2); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.Result().Score.Fan; got != fan {
+		t.Fatalf("预判番数 = %d, 结算番数 = %d", fan, got)
+	}
+}
+
+func TestTanDaBlocksSelfDraw(t *testing.T) {
+	e := controlledEngine(DefaultRuleConfig())
+	var hand []Card
+	for _, rank := range []Rank{2, 3, 4, 5, 6, 8, 9} {
+		hand = append(hand, repeat(c(SuitLower, rank), 3)...)
+	}
+	e.Player(0).Hand = hand
+	e.turn.justDrew = true
+	fan, ok := e.candidateHuFan(0, Card{}, true)
+	if !ok || fan <= 0 {
+		t.Fatalf("应可自摸: fan=%d ok=%v", fan, ok)
+	}
+	p0 := e.Player(0)
+	p0.TanDaActive = true
+	p0.TanDaMinFan = fan
+	if err := e.SelfDrawWin(0); err != ErrTanDaTooSmall {
+		t.Fatalf("同番自摸错误 = %v, 期望 ErrTanDaTooSmall", err)
+	}
+	if e.Phase() == PhaseFinished {
+		t.Fatal("被贪大拦截后本局不应结束")
+	}
+	p0.TanDaMinFan = fan - 1
+	if err := e.SelfDrawWin(0); err != nil {
+		t.Fatalf("番数高于门槛应允许自摸: %v", err)
+	}
+	if e.Phase() != PhaseFinished || e.Result() == nil || e.Result().WinnerSeat != 0 {
+		t.Fatalf("自摸后应结算: phase=%v result=%+v", e.Phase(), e.Result())
+	}
+}
+
+func TestTanDaRecordsPassWhenPengInsteadOfHu(t *testing.T) {
+	e := controlledEngine(DefaultRuleConfig())
+	d := c(SuitUpper, 7)
+	e.Player(0).Hand = []Card{d}
+	hand := make([]Card, 0, 20)
+	for _, rank := range []Rank{1, 2, 3, 4, 5, 6} {
+		hand = append(hand, repeat(c(SuitUpper, rank), 3)...)
+	}
+	hand = append(hand, repeat(d, 2)...)
+	e.Player(1).Hand = hand
+	e.Player(2).Hand = []Card{c(SuitLower, 9)}
+	if err := e.Discard(0, d); err != nil {
+		t.Fatal(err)
+	}
+	fan, ok := e.candidateHuFan(1, d, false)
+	if !ok {
+		t.Fatal("应可预判胡牌番数")
+	}
+	opts := e.claimOptionsFor(1, d)
+	if !opts.CanHu || !opts.CanPeng {
+		t.Fatalf("应同时可胡可碰: %+v", opts)
+	}
+	if err := e.ClaimPeng(1); err != nil {
+		t.Fatal(err)
+	}
+	p1 := e.Player(1)
+	if !p1.TanDaActive || p1.TanDaMinFan != fan {
+		t.Fatalf("能胡选碰后贪大状态错误: active=%v min=%d want=%d", p1.TanDaActive, p1.TanDaMinFan, fan)
+	}
+}
+
+func TestTanDaRecordsSelfDrawPassOnDiscard(t *testing.T) {
+	e := controlledEngine(DefaultRuleConfig())
+	var hand []Card
+	for _, rank := range []Rank{4, 5, 8, 9} {
+		hand = append(hand, repeat(c(SuitLower, rank), 3)...)
+	}
+	hand = append(hand, repeat(c(SuitUpper, 7), 3)...)
+	hand = append(hand, c(SuitLower, 1), c(SuitLower, 2), c(SuitLower, 3))
+	hand = append(hand, c(SuitUpper, 1), c(SuitUpper, 2), c(SuitUpper, 3))
+	e.Player(0).Hand = hand
+	e.Player(1).Hand = []Card{c(SuitUpper, 9)}
+	e.Player(2).Hand = []Card{c(SuitUpper, 8)}
+	e.turn.justDrew = true
+	fan, ok := e.candidateHuFan(0, Card{}, true)
+	if !ok || fan <= 0 {
+		t.Fatalf("应可自摸: fan=%d ok=%v", fan, ok)
+	}
+	if err := e.Discard(0, c(SuitLower, 1)); err != nil {
+		t.Fatalf("能胡打牌应视为放弃并记录贪大: %v", err)
+	}
+	p0 := e.Player(0)
+	if !p0.TanDaActive || p0.TanDaMinFan != fan {
+		t.Fatalf("自摸过牌后贪大状态错误: active=%v min=%d want=%d", p0.TanDaActive, p0.TanDaMinFan, fan)
 	}
 }

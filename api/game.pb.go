@@ -998,7 +998,7 @@ type GamePlayerState struct {
 	NoChi           bool                   `protobuf:"varint,7,opt,name=no_chi,json=noChi,proto3" json:"no_chi,omitempty"`                                  // 本局是否发生过主动过张（放弃可吃）；仅表示状态，具体禁吃哪张由服务端判定。
 	NoPeng          bool                   `protobuf:"varint,8,opt,name=no_peng,json=noPeng,proto3" json:"no_peng,omitempty"`                               // 已废弃：过张不再禁止碰，恒为 false。
 	ZhaoCount       int32                  `protobuf:"varint,9,opt,name=zhao_count,json=zhaoCount,proto3" json:"zhao_count,omitempty"`                      // 招（明杠）次数，用于三招胡判定。
-	QuadActionCount int32                  `protobuf:"varint,10,opt,name=quad_action_count,json=quadActionCount,proto3" json:"quad_action_count,omitempty"` // 招+垅总次数；大于 1 时触发八块免出。
+	QuadActionCount int32                  `protobuf:"varint,10,opt,name=quad_action_count,json=quadActionCount,proto3" json:"quad_action_count,omitempty"` // 招+垅总次数，仅作统计；免出牌改由招的次数与垅规则决定。
 	Out             bool                   `protobuf:"varint,11,opt,name=out,proto3" json:"out,omitempty"`                                                  // 血战中是否已胡牌退出本局。
 	Hand            []*Card                `protobuf:"bytes,12,rep,name=hand,proto3" json:"hand,omitempty"`                                                 // 剩余手牌；仅本局结束公示时有值，行牌中为空。
 	Bao             bool                   `protobuf:"varint,19,opt,name=bao,proto3" json:"bao,omitempty"`                                                  // 本局是否已爆牌（叫牌）。
@@ -1381,15 +1381,17 @@ type GameState struct {
 	// 翻牌人是否仍需表态：
 	//   true  -> 翻牌人还能胡/碰/招/吃，需要先操作；过牌后翻牌由系统自动打入牌河。
 	//   false -> 翻牌人已无响应或已过牌。
-	DrawAckRequired   bool                  `protobuf:"varint,13,opt,name=draw_ack_required,json=drawAckRequired,proto3" json:"draw_ack_required,omitempty"`
-	ClaimOptions      *ClaimOptions         `protobuf:"bytes,14,opt,name=claim_options,json=claimOptions,proto3" json:"claim_options,omitempty"`                     // 仅当本座位有可选响应时存在。
-	SelfQuadCards     []*Card               `protobuf:"bytes,15,rep,name=self_quad_cards,json=selfQuadCards,proto3" json:"self_quad_cards,omitempty"`                // 当前可声明的招/垅牌面；declaring 阶段为待示众的起手垅，playing 阶段仅本人回合有值。
+	DrawAckRequired bool          `protobuf:"varint,13,opt,name=draw_ack_required,json=drawAckRequired,proto3" json:"draw_ack_required,omitempty"`
+	ClaimOptions    *ClaimOptions `protobuf:"bytes,14,opt,name=claim_options,json=claimOptions,proto3" json:"claim_options,omitempty"`      // 仅当本座位有可选响应时存在。
+	SelfQuadCards   []*Card       `protobuf:"bytes,15,rep,name=self_quad_cards,json=selfQuadCards,proto3" json:"self_quad_cards,omitempty"` // 当前可声明的招/垅牌面；declaring 阶段为待示众的起手垅，playing 阶段仅本人回合有值。
+	// 牌桌中央底牌位展示的牌：红底或堂底归开启且到达翻开时机（开局翻/结束翻）时为本局底牌（牌墙最后一张）；否则为空。
+	BottomCard        *Card                 `protobuf:"bytes,16,opt,name=bottom_card,json=bottomCard,proto3" json:"bottom_card,omitempty"`
 	CircleCard        *Card                 `protobuf:"bytes,17,opt,name=circle_card,json=circleCard,proto3" json:"circle_card,omitempty"`                           // 本局圈牌（跨局圈序），用于圈相关番型；无则为空。
 	ResultSeq         int32                 `protobuf:"varint,18,opt,name=result_seq,json=resultSeq,proto3" json:"result_seq,omitempty"`                             // 结算序号；每次结算/中间胡递增，可用于去重与排序。
 	SelfCanSpecialWin bool                  `protobuf:"varint,19,opt,name=self_can_special_win,json=selfCanSpecialWin,proto3" json:"self_can_special_win,omitempty"` // 自己当前是否可起手特殊胡（如黑开）。
 	ActionDeadlineAt  int64                 `protobuf:"varint,20,opt,name=action_deadline_at,json=actionDeadlineAt,proto3" json:"action_deadline_at,omitempty"`      // 房间无有效行动自动解散时间（Unix 秒）；0 表示暂无。
 	Recommendation    *ActionRecommendation `protobuf:"bytes,21,opt,name=recommendation,proto3" json:"recommendation,omitempty"`                                     // 当前接收者自己的行牌推荐；无建议时为空。
-	// 协议版本号，见 api.ProtocolVersion（当前为 4）。
+	// 协议版本号，见 api.ProtocolVersion。
 	// 客户端据此判断服务端协议能力，新增字段/语义变更时递增。
 	ProtocolVersion int32 `protobuf:"varint,22,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
 	// 全桌公共牌河/副露/翻牌；v3 起与 players 分离，只下发一次。
@@ -1536,6 +1538,13 @@ func (x *GameState) GetSelfQuadCards() []*Card {
 	return nil
 }
 
+func (x *GameState) GetBottomCard() *Card {
+	if x != nil {
+		return x.BottomCard
+	}
+	return nil
+}
+
 func (x *GameState) GetCircleCard() *Card {
 	if x != nil {
 		return x.CircleCard
@@ -1610,7 +1619,7 @@ type GameResult struct {
 	DiscarderSeat  int32                  `protobuf:"varint,4,opt,name=discarder_seat,json=discarderSeat,proto3" json:"discarder_seat,omitempty"`       // 点炮者座位；自摸或黄庄为 -1。
 	WinType        string                 `protobuf:"bytes,5,opt,name=win_type,json=winType,proto3" json:"win_type,omitempty"`                          // "self_draw"=自摸；"discard"=点炮；黄庄为空。
 	HuShu          int32                  `protobuf:"varint,6,opt,name=hu_shu,json=huShu,proto3" json:"hu_shu,omitempty"`                               // 胡数；乱胡为 0。
-	Fan            int32                  `protobuf:"varint,7,opt,name=fan,proto3" json:"fan,omitempty"`                                                // 番数（含恰/乱、自摸、特殊番型）。
+	Fan            int32                  `protobuf:"varint,7,opt,name=fan,proto3" json:"fan,omitempty"`                                                // 总倍数（各名堂倍数连乘；0 表示无名堂）。
 	Points         int32                  `protobuf:"varint,8,opt,name=points,proto3" json:"points,omitempty"`                                          // 单局基础分（已按封顶截断）；实际得失看 deltas。
 	Deltas         []int32                `protobuf:"varint,9,rep,packed,name=deltas,proto3" json:"deltas,omitempty"`                                   // 本次结算各座位净得分，下标为座位号（长度=3）。
 	QiaHu          bool                   `protobuf:"varint,10,opt,name=qia_hu,json=qiaHu,proto3" json:"qia_hu,omitempty"`                              // 是否恰胡（胡数为 10 的倍数）。
@@ -1618,24 +1627,27 @@ type GameResult struct {
 	ResultSeq      int32                  `protobuf:"varint,12,opt,name=result_seq,json=resultSeq,proto3" json:"result_seq,omitempty"`                  // 结算序号；同一局内递增，前端可用它去重。
 	NextDealerSeat int32                  `protobuf:"varint,13,opt,name=next_dealer_seat,json=nextDealerSeat,proto3" json:"next_dealer_seat,omitempty"` // 下一局庄家座位。
 	// 番型标识列表，前端可映射为中文展示；常见值：
-	//   self_draw / qia_hu / luan_hu / black_opening / black_hu /
-	//   red_bottom_follow / hall_bottom_gui / three_long_four_kan / three_zhao / air_fly 等。
+	//   self_draw / black_opening / black_hu / red_hu / kun_hu / gui / circle /
+	//   tian_hu / di_hu / air_fly / water_drift / sea_bottom / sea_bottom_pao /
+	//   whole_hu_double / red_bottom / hall_bottom_gui / qr_code /
+	//   bao_pai_1 / bao_pai_2 / bao_pai_3 / three_long_four_kan / three_zhao 等。
 	Patterns    []string `protobuf:"bytes,14,rep,name=patterns,proto3" json:"patterns,omitempty"`
 	TotalDeltas []int32  `protobuf:"varint,15,rep,packed,name=total_deltas,json=totalDeltas,proto3" json:"total_deltas,omitempty"` // 本局累计得失分（血战多次胡会累加），下标为座位号。
 	RedCount    int32    `protobuf:"varint,16,opt,name=red_count,json=redCount,proto3" json:"red_count,omitempty"`                 // 红牌数量（2/7/10），用于红底等展示。
 	Tier        string   `protobuf:"bytes,17,opt,name=tier,proto3" json:"tier,omitempty"`                                          // 台数档位：小/中/大/甲台/双甲台/三甲台/四甲台/五甲台；无则空。
-	// 特殊胡来源：
-	//   ""（普通）/ three_long_four_kan / three_zhao / black_opening / air_fly。
+	// 特殊胡来源：""（普通）/ three_long_four_kan / three_zhao / black_opening。
 	Special string `protobuf:"bytes,18,opt,name=special,proto3" json:"special,omitempty"`
-	// 爆牌类型：空 / 地爆 / 顶爆 / 天爆。
+	// 已废弃：爆牌统一按爆牌人数计「爆牌×N」番，恒为空。
+	//
+	// Deprecated: Marked as deprecated in api/proto/game.proto.
 	BaoType          string  `protobuf:"bytes,19,opt,name=bao_type,json=baoType,proto3" json:"bao_type,omitempty"`
-	BottomCard       *Card   `protobuf:"bytes,20,opt,name=bottom_card,json=bottomCard,proto3" json:"bottom_card,omitempty"`                             // 红底判定牌：胡牌后牌堆第一张，牌堆为空时取牌堆最后一张。
+	BottomCard       *Card   `protobuf:"bytes,20,opt,name=bottom_card,json=bottomCard,proto3" json:"bottom_card,omitempty"`                             // 本局底牌（发牌时牌墙最后一张），红底与堂底归共用。
 	TingSeats        []int32 `protobuf:"varint,21,rep,packed,name=ting_seats,json=tingSeats,proto3" json:"ting_seats,omitempty"`                        // 黄庄查叫或血战终局查叫时，已下叫的座位列表。
 	Round            int32   `protobuf:"varint,22,opt,name=round,proto3" json:"round,omitempty"`                                                        // 本场第几局，从 1 开始。
 	FinalRound       bool    `protobuf:"varint,23,opt,name=final_round,json=finalRound,proto3" json:"final_round,omitempty"`                            // 是否为本场最后一局（打满局数或提前结束）。
 	MatchTotalDeltas []int32 `protobuf:"varint,24,rep,packed,name=match_total_deltas,json=matchTotalDeltas,proto3" json:"match_total_deltas,omitempty"` // 本场累计净得分（含本局），下标为座位号。
 	RoundId          string  `protobuf:"bytes,25,opt,name=round_id,json=roundId,proto3" json:"round_id,omitempty"`                                      // 本局唯一 ID；可用于 game_history_get 查询详情。
-	// 协议版本号，见 api.ProtocolVersion（当前为 4）。
+	// 协议版本号，见 api.ProtocolVersion。
 	ProtocolVersion int32   `protobuf:"varint,27,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
 	BaoSeats        []int32 `protobuf:"varint,28,rep,packed,name=bao_seats,json=baoSeats,proto3" json:"bao_seats,omitempty"` // 本局爆牌（叫牌）的座位列表。
 	unknownFields   protoimpl.UnknownFields
@@ -1798,6 +1810,7 @@ func (x *GameResult) GetSpecial() string {
 	return ""
 }
 
+// Deprecated: Marked as deprecated in api/proto/game.proto.
 func (x *GameResult) GetBaoType() string {
 	if x != nil {
 		return x.BaoType
@@ -2170,7 +2183,7 @@ const file_api_proto_game_proto_rawDesc = "" +
 	"\x05cards\x18\x03 \x03(\v2\x0e.daer.api.CardR\x05cards\x123\n" +
 	"\rcompare_cards\x18\x04 \x03(\v2\x0e.daer.api.CardR\fcompareCards\x12\x16\n" +
 	"\x06reason\x18\x05 \x01(\tR\x06reason\x12\x14\n" +
-	"\x05score\x18\x06 \x01(\x05R\x05score\"\xd2\b\n" +
+	"\x05score\x18\x06 \x01(\x05R\x05score\"\xfd\b\n" +
 	"\tGameState\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x14\n" +
 	"\x05phase\x18\x02 \x01(\tR\x05phase\x12&\n" +
@@ -2190,6 +2203,8 @@ const file_api_proto_game_proto_rawDesc = "" +
 	"\x11draw_ack_required\x18\r \x01(\bR\x0fdrawAckRequired\x12;\n" +
 	"\rclaim_options\x18\x0e \x01(\v2\x16.daer.api.ClaimOptionsR\fclaimOptions\x126\n" +
 	"\x0fself_quad_cards\x18\x0f \x03(\v2\x0e.daer.api.CardR\rselfQuadCards\x12/\n" +
+	"\vbottom_card\x18\x10 \x01(\v2\x0e.daer.api.CardR\n" +
+	"bottomCard\x12/\n" +
 	"\vcircle_card\x18\x11 \x01(\v2\x0e.daer.api.CardR\n" +
 	"circleCard\x12\x1d\n" +
 	"\n" +
@@ -2203,7 +2218,7 @@ const file_api_proto_game_proto_rawDesc = "" +
 	"\x13declare_deadline_ms\x18\x19 \x01(\x03R\x11declareDeadlineMsB\x0f\n" +
 	"\r_current_seatB\f\n" +
 	"\n" +
-	"_self_seatJ\x04\b\x10\x10\x11\"\xbc\x06\n" +
+	"_self_seat\"\xc0\x06\n" +
 	"\n" +
 	"GameResult\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x16\n" +
@@ -2226,8 +2241,8 @@ const file_api_proto_game_proto_rawDesc = "" +
 	"\ftotal_deltas\x18\x0f \x03(\x05R\vtotalDeltas\x12\x1b\n" +
 	"\tred_count\x18\x10 \x01(\x05R\bredCount\x12\x12\n" +
 	"\x04tier\x18\x11 \x01(\tR\x04tier\x12\x18\n" +
-	"\aspecial\x18\x12 \x01(\tR\aspecial\x12\x19\n" +
-	"\bbao_type\x18\x13 \x01(\tR\abaoType\x12/\n" +
+	"\aspecial\x18\x12 \x01(\tR\aspecial\x12\x1d\n" +
+	"\bbao_type\x18\x13 \x01(\tB\x02\x18\x01R\abaoType\x12/\n" +
 	"\vbottom_card\x18\x14 \x01(\v2\x0e.daer.api.CardR\n" +
 	"bottomCard\x12\x1d\n" +
 	"\n" +
@@ -2337,25 +2352,26 @@ var file_api_proto_game_proto_depIdxs = []int32{
 	2,  // 22: daer.api.GameState.self_hand:type_name -> daer.api.Card
 	17, // 23: daer.api.GameState.claim_options:type_name -> daer.api.ClaimOptions
 	2,  // 24: daer.api.GameState.self_quad_cards:type_name -> daer.api.Card
-	2,  // 25: daer.api.GameState.circle_card:type_name -> daer.api.Card
-	21, // 26: daer.api.GameState.recommendation:type_name -> daer.api.ActionRecommendation
-	20, // 27: daer.api.GameState.table:type_name -> daer.api.GameTable
-	2,  // 28: daer.api.GameResult.bottom_card:type_name -> daer.api.Card
-	4,  // 29: daer.api.GameCmd.discard:type_name -> daer.api.DiscardRequest
-	5,  // 30: daer.api.GameCmd.self_draw_win:type_name -> daer.api.SelfDrawWinRequest
-	6,  // 31: daer.api.GameCmd.declare_quad:type_name -> daer.api.DeclareQuadRequest
-	7,  // 32: daer.api.GameCmd.claim_hu:type_name -> daer.api.ClaimHuRequest
-	8,  // 33: daer.api.GameCmd.claim_peng:type_name -> daer.api.ClaimPengRequest
-	10, // 34: daer.api.GameCmd.claim_chi:type_name -> daer.api.ClaimChiRequest
-	9,  // 35: daer.api.GameCmd.claim_zhao:type_name -> daer.api.ClaimZhaoRequest
-	11, // 36: daer.api.GameCmd.pass:type_name -> daer.api.PassRequest
-	12, // 37: daer.api.GameCmd.declare_bao:type_name -> daer.api.DeclareBaoRequest
-	13, // 38: daer.api.GameCmd.voice:type_name -> daer.api.VoiceRequest
-	39, // [39:39] is the sub-list for method output_type
-	39, // [39:39] is the sub-list for method input_type
-	39, // [39:39] is the sub-list for extension type_name
-	39, // [39:39] is the sub-list for extension extendee
-	0,  // [0:39] is the sub-list for field type_name
+	2,  // 25: daer.api.GameState.bottom_card:type_name -> daer.api.Card
+	2,  // 26: daer.api.GameState.circle_card:type_name -> daer.api.Card
+	21, // 27: daer.api.GameState.recommendation:type_name -> daer.api.ActionRecommendation
+	20, // 28: daer.api.GameState.table:type_name -> daer.api.GameTable
+	2,  // 29: daer.api.GameResult.bottom_card:type_name -> daer.api.Card
+	4,  // 30: daer.api.GameCmd.discard:type_name -> daer.api.DiscardRequest
+	5,  // 31: daer.api.GameCmd.self_draw_win:type_name -> daer.api.SelfDrawWinRequest
+	6,  // 32: daer.api.GameCmd.declare_quad:type_name -> daer.api.DeclareQuadRequest
+	7,  // 33: daer.api.GameCmd.claim_hu:type_name -> daer.api.ClaimHuRequest
+	8,  // 34: daer.api.GameCmd.claim_peng:type_name -> daer.api.ClaimPengRequest
+	10, // 35: daer.api.GameCmd.claim_chi:type_name -> daer.api.ClaimChiRequest
+	9,  // 36: daer.api.GameCmd.claim_zhao:type_name -> daer.api.ClaimZhaoRequest
+	11, // 37: daer.api.GameCmd.pass:type_name -> daer.api.PassRequest
+	12, // 38: daer.api.GameCmd.declare_bao:type_name -> daer.api.DeclareBaoRequest
+	13, // 39: daer.api.GameCmd.voice:type_name -> daer.api.VoiceRequest
+	40, // [40:40] is the sub-list for method output_type
+	40, // [40:40] is the sub-list for method input_type
+	40, // [40:40] is the sub-list for extension type_name
+	40, // [40:40] is the sub-list for extension extendee
+	0,  // [0:40] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_game_proto_init() }

@@ -24,4 +24,6 @@ package api
 //	11 匹配场调整：一场固定 1 局、MatchRoomRequest 参数全部由服务端设置；
 //	   行牌中可退出并由服务端托管保留座位（RoomPlayer.left）；
 //	   RoomState 新增结算后等待截止时间 wait_deadline_ms。
-const ProtocolVersion int32 = 11
+//	12 新增等待阶段投票踢人：RoomCmd.vote_kick、RoomState.kick_vote、
+//	   RoomEvent.kick_vote_result 与 closed.reason=kicked。
+const ProtocolVersion int32 = 12

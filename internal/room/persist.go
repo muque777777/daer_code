@@ -46,7 +46,9 @@ type roomSnapshot struct {
 	RoundID         string
 	RoundStartedAt  time.Time
 	RoundPersisted  bool
-	LastActionAt    time.Time
+	// RoundSettles 保存本局已产生的结算明细，重启后落库仍能带出完整算分过程。
+	RoundSettles []roundSettle
+	LastActionAt time.Time
 	// 训练房标记：机器人明示身份并跨场次常驻。
 	Training bool
 	// 测试房标记：归属后台标记的测试比赛，可应用预设手牌。
@@ -80,23 +82,28 @@ type memberSnapshot struct {
 	LeftAt   time.Time
 	IsBot    bool
 	ClientIP string
+	// JoinSource/InviterNickname 保留首次进房来源，重启后广播一致。
+	JoinSource      daerapi.JoinSource
+	InviterNickname string
 }
 
 func (r *Room) buildSnapshot() roomSnapshot {
 	members := make([]memberSnapshot, 0, len(r.members))
 	for _, m := range r.members {
 		members = append(members, memberSnapshot{
-			UserID:      m.userID,
-			Nickname:    m.nickname,
-			AvatarURL:   m.avatarURL,
-			Seat:        m.seat,
-			Ready:       m.ready,
-			TrusteeMode: m.trusteeMode,
-			TrusteeAuto: m.trusteeAuto,
-			Left:        m.left,
-			LeftAt:      m.leftAt,
-			IsBot:       m.isBot,
-			ClientIP:    m.clientIP,
+			UserID:          m.userID,
+			Nickname:        m.nickname,
+			AvatarURL:       m.avatarURL,
+			Seat:            m.seat,
+			Ready:           m.ready,
+			TrusteeMode:     m.trusteeMode,
+			TrusteeAuto:     m.trusteeAuto,
+			Left:            m.left,
+			LeftAt:          m.leftAt,
+			IsBot:           m.isBot,
+			ClientIP:        m.clientIP,
+			JoinSource:      m.joinSource,
+			InviterNickname: m.inviterNickname,
 		})
 	}
 	snapshot := roomSnapshot{
@@ -122,6 +129,7 @@ func (r *Room) buildSnapshot() roomSnapshot {
 		RoundID:          r.roundID,
 		RoundStartedAt:   r.roundStartedAt,
 		RoundPersisted:   r.roundPersisted,
+		RoundSettles:     append([]roundSettle(nil), r.roundSettles...),
 		LastActionAt:     r.lastActionAt,
 		Training:         r.training,
 		IsTest:           r.isTest,
@@ -297,6 +305,7 @@ func restoreRoom(snapshot roomSnapshot, opts Options) (*Room, error) {
 		roundID:          snapshot.RoundID,
 		roundStartedAt:   snapshot.RoundStartedAt,
 		roundPersisted:   snapshot.RoundPersisted,
+		roundSettles:     append([]roundSettle(nil), snapshot.RoundSettles...),
 		sessionID:        snapshot.SessionID,
 		sessionStartedAt: snapshot.SessionStartedAt,
 		sessionSettled:   snapshot.SessionSettled,
@@ -317,6 +326,8 @@ func restoreRoom(snapshot roomSnapshot, opts Options) (*Room, error) {
 		replayLimit:      opts.ReplayBufferSize,
 		acks:             make(map[int]uint32),
 		dedup:            make(map[string]time.Time),
+		// 被踢名单只在房间存活期内有效，恢复后从空集合重新开始。
+		kicked: make(map[string]bool),
 	}
 	if room.createdAt.IsZero() {
 		room.createdAt = now
@@ -334,17 +345,19 @@ func restoreRoom(snapshot roomSnapshot, opts Options) (*Room, error) {
 		}
 		seats[persisted.Seat] = true
 		room.members[persisted.UserID] = &member{
-			userID:      persisted.UserID,
-			nickname:    persisted.Nickname,
-			avatarURL:   persisted.AvatarURL,
-			seat:        persisted.Seat,
-			ready:       persisted.Ready,
-			trusteeMode: persisted.TrusteeMode,
-			trusteeAuto: persisted.TrusteeAuto,
-			left:        persisted.Left,
-			leftAt:      persisted.LeftAt,
-			isBot:       persisted.IsBot,
-			clientIP:    persisted.ClientIP,
+			userID:          persisted.UserID,
+			nickname:        persisted.Nickname,
+			avatarURL:       persisted.AvatarURL,
+			seat:            persisted.Seat,
+			ready:           persisted.Ready,
+			trusteeMode:     persisted.TrusteeMode,
+			trusteeAuto:     persisted.TrusteeAuto,
+			left:            persisted.Left,
+			leftAt:          persisted.LeftAt,
+			isBot:           persisted.IsBot,
+			clientIP:        persisted.ClientIP,
+			joinSource:      persisted.JoinSource,
+			inviterNickname: persisted.InviterNickname,
 		}
 	}
 

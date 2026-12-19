@@ -30,6 +30,31 @@ func TestCommandEnvelopeRoundTripKeepsProfile(t *testing.T) {
 	}
 }
 
+// 跨节点踢人投票必须保留目标玩家，否则属主节点无法定位被踢者。
+func TestCommandEnvelopeRoundTripKeepsKickTarget(t *testing.T) {
+	msg := commandEnvelope("node-a", Command{
+		UserID:       "user-1",
+		SessionID:    "sess-1",
+		Op:           OpVoteKick,
+		RoomID:       "room-1",
+		TargetUserID: "user-3",
+		Agree:        true,
+	})
+
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatalf("marshal envelope: %v", err)
+	}
+	var got envelope
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal envelope: %v", err)
+	}
+	if got.TargetUserID != "user-3" || !got.Agree || got.Op != OpVoteKick {
+		t.Fatalf("kick target lost in envelope: target=%q agree=%v op=%q",
+			got.TargetUserID, got.Agree, got.Op)
+	}
+}
+
 // 跨节点消息必须能通过 HMAC 校验；篡改内容或时间戳过期的消息必须被拒绝。
 func TestEnvelopeSignatureVerification(t *testing.T) {
 	secret := []byte("test-cluster-secret")

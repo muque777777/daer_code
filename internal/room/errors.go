@@ -40,6 +40,14 @@ var (
 	ErrCannotChangeTable = errors.New("cannot change table now")
 	// ErrInvalidTrusteeMode 表示托管模式不是 normal/smart。
 	ErrInvalidTrusteeMode = errors.New("invalid trustee mode")
+	// ErrCannotKickOwner 表示投票踢人不能以房主为目标。
+	ErrCannotKickOwner = errors.New("cannot kick room owner")
+	// ErrKickVotePending 表示已有针对其他目标的踢人投票进行中。
+	ErrKickVotePending = errors.New("another kick vote is pending")
+	// ErrKickVoteUnavailable 表示当前不能发起或参与踢人投票（非等待阶段、目标非法等）。
+	ErrKickVoteUnavailable = errors.New("kick vote unavailable")
+	// ErrKickedFromRoom 表示玩家已被本房间投票踢出，房间解散前不能再次加入。
+	ErrKickedFromRoom = errors.New("kicked from room")
 )
 
 // Code 把房间层与引擎错误映射为稳定的协议错误码。
@@ -55,7 +63,8 @@ func Code(err error) daerapi.ErrorCode {
 		return daerapi.ErrorCode_ERROR_CODE_ROOM_FULL
 	case errors.Is(err, ErrAlreadyInRoom):
 		return daerapi.ErrorCode_ERROR_CODE_ALREADY_IN_ROOM
-	case errors.Is(err, ErrNotInRoom), errors.Is(err, ErrRoomStarted), errors.Is(err, ErrRoomNotReady):
+	case errors.Is(err, ErrNotInRoom), errors.Is(err, ErrRoomStarted), errors.Is(err, ErrRoomNotReady),
+		errors.Is(err, ErrKickVotePending), errors.Is(err, ErrKickVoteUnavailable):
 		return daerapi.ErrorCode_ERROR_CODE_ROOM_NOT_READY
 	case errors.Is(err, ErrCannotLeaveDuringRound):
 		return daerapi.ErrorCode_ERROR_CODE_CANNOT_LEAVE_DURING_ROUND
@@ -74,7 +83,8 @@ func Code(err error) daerapi.ErrorCode {
 	case errors.Is(err, game.ErrCardNotFound), errors.Is(err, game.ErrInvalidCard):
 		return daerapi.ErrorCode_ERROR_CODE_INVALID_CARD
 	case errors.Is(err, ErrUnsupported), errors.Is(err, ErrInvalidRules), errors.Is(err, ErrCompetitionRequired),
-		errors.Is(err, ErrCannotChangeTable), errors.Is(err, ErrInvalidTrusteeMode):
+		errors.Is(err, ErrCannotChangeTable), errors.Is(err, ErrInvalidTrusteeMode),
+		errors.Is(err, ErrCannotKickOwner), errors.Is(err, ErrKickedFromRoom):
 		return daerapi.ErrorCode_ERROR_CODE_ILLEGAL_ACTION
 	case errors.Is(err, game.ErrWrongPhase), errors.Is(err, game.ErrCannotWin),
 		errors.Is(err, game.ErrCannotClaim), errors.Is(err, game.ErrGameFinished),

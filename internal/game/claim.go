@@ -33,11 +33,17 @@ func (e *Engine) beginClaiming() {
 	}
 	e.autoClaimPengZhao()
 	e.turn.phase = PhaseClaiming
-	// 默认不设响应超时：等待玩家操作，直到房间因无行动自动解散。
+	// 每人独立计时：先响应的人不会缩短其他人的倒计时；默认不设超时。
+	e.claim.deadlines = make(map[int]time.Time, len(e.claim.pending))
+	e.claim.renewals = 0
 	if e.claim.timeout > 0 {
-		e.claim.expiry = time.Now().Add(e.claim.timeout)
-	} else {
-		e.claim.expiry = time.Time{}
+		deadline := time.Now().Add(e.claim.timeout)
+		for seat := range e.claim.pending {
+			if e.claim.responded[seat] {
+				continue
+			}
+			e.claim.deadlines[seat] = deadline
+		}
 	}
 	// 翻牌不可保留：翻牌人只有在仍可胡/碰/砍/吃时才需要表态；
 	// 其余情况视为已放弃响应，待其他座位结算后直接进入打牌阶段打出翻牌。
@@ -90,7 +96,7 @@ func (e *Engine) autoClaimPengZhao() {
 // claimWouldLeaveNoCard 判断完成一次吃/碰后，玩家是否会变成“手牌为空且已凑齐 7 列”。
 // 这种状态若不能胡，就既不能打牌也不能声明招/垅，会形成死局。
 // 按手牌数不变量，6 个明牌时手牌恰好剩 2 张：碰/吃会把手牌降到 0（需要过滤），
-// 招需要 3 张手牌、且必补摸 1 张，不会无牌可打，因此招不调用本函数。
+// 招只消耗 3 张手牌且需要手牌至少有 3 张，因此招不调用本函数。
 // skipsDiscard 为 true 时不需要出牌，不算死局。
 func claimWouldLeaveNoCard(p *PlayerState, total, consumed, addedMelds int, skipsDiscard bool) bool {
 	if skipsDiscard || total > consumed {
@@ -105,9 +111,9 @@ func chiOptionsForClaim(p *PlayerState, hand []Card, d Card, total, baseConsumed
 	keptPairs := make([][2]Card, 0, len(pairs))
 	keptCompares := make([][][3]Card, 0, len(pairs))
 	for i, pair := range pairs {
-		// 合江严格口径：相连列吃进后，若手中仍留有与舍牌同面的牌却无法成列比出，
-		// 则该吃法不成立。同点吃（大大小/小小大）免比，不受此限制。
-		if len(compares[i]) == 0 && isRun([]Card{pair[0], pair[1], d}) && sameFaceRemains(hand, pair, d) {
+		// 合江严格口径：吃进后若手中仍留有与舍牌同面的牌却无法成列比出，
+		// 则该吃法不成立；相连列与同点吃一致。
+		if len(compares[i]) == 0 && sameFaceRemains(hand, pair, d) {
 			continue
 		}
 		consumed := baseConsumed
@@ -133,7 +139,7 @@ func (e *Engine) claimOptionsFor(seat int, d Card) ClaimOptions {
 	// 翻牌在明示区时不能再次计入碰/砍的张数；补牌与庄家首摸会直接进手牌，
 	// 此时 d 已包含在 count 中，需要减掉自己，避免把翻牌当成额外的同名手牌。
 	if seat == e.claim.lastDiscardSeat && e.turn.lastCardIsDraw {
-		if ok, _ := CanWin(allCards(p), p.Melds); ok {
+		if ok, _ := CanWin(allCards(p), p.Melds); ok && !e.tanDaBlocks(seat, Card{}, true) {
 			opts.CanHu = true
 		}
 		count := countOf(p.Hand, d)
@@ -149,10 +155,14 @@ func (e *Engine) claimOptionsFor(seat int, d Card) ClaimOptions {
 		total := len(p.Hand) + len(p.ExposedDraws)
 		// 有对必碰、有坎必招：翻牌是自己摸进的牌，碰/招不受此前过张影响；
 		// 吃仍受同牌面过张限制（该牌面一旦过张，本局不能再吃）。
-		// 招必补摸一张，即使凑成第 7 列也仍有牌可出，不存在死局，因此招不做过滤；
-		// 碰不补摸，凑成第 7 列会导致手牌归零，此时不提供碰，避免拆坎降级。
-		opts.CanZhao = count >= 3
-		opts.CanPeng = count >= 2 && !claimWouldLeaveNoCard(p, total, 3, 1, false)
+		// 补牌恰好凑成第 4 张时按垅处理，不自动招/碰，保留出牌权由玩家声明垅。
+		if p.longCandidates[d.Face()] {
+			opts.CanZhao = false
+			opts.CanPeng = false
+		} else {
+			opts.CanZhao = count >= 3
+			opts.CanPeng = count >= 2 && !claimWouldLeaveNoCard(p, total, 3, 1, false)
+		}
 		// 过张只禁吃被放弃的牌面，且不影响吃其他牌。
 		if !p.passedChi(d) {
 			opts.ChiOptions, opts.ChiCompareOptions = chiOptionsForClaim(p, hand, d, total, 3)
@@ -163,13 +173,13 @@ func (e *Engine) claimOptionsFor(seat int, d Card) ClaimOptions {
 		return opts
 	}
 	all := allCards(p)
-	if ok, _ := CanWin(append(append([]Card(nil), all...), d), p.Melds); ok {
+	if ok, _ := CanWin(append(append([]Card(nil), all...), d), p.Melds); ok && !e.tanDaBlocks(seat, d, false) {
 		opts.CanHu = true
 	}
 	count := countOf(all, d)
 	total := len(all)
-	// 招必补摸一张，凑成第 7 列后仍有牌可出，不存在死局，因此招不做过滤；
-	// 碰不补摸，凑成第 7 列会导致手牌归零，此时不提供碰，避免拆坎降级。
+	// 招消耗 3 张手牌，凑成第 7 列时手牌仍可能保留将牌，不存在无牌可打；
+	// 碰不补牌，凑成第 7 列会导致手牌归零，此时不提供碰，避免拆坎降级。
 	opts.CanZhao = count >= 3
 	opts.CanPeng = count >= 2 && !claimWouldLeaveNoCard(p, total, 2, 1, false)
 	// 吃：翻牌只有翻牌人可先吃；翻牌被打出到出牌区后，才轮到下家吃。
@@ -238,6 +248,10 @@ func (e *Engine) Pass(seat int) error {
 		if opts, ok := e.claim.pending[seat]; ok && !e.claim.responded[seat] && opts.MustClaim {
 			return ErrMustClaim
 		}
+		// 放弃翻牌自摸同样触发贪大。
+		if opts, ok := e.claim.pending[seat]; ok && !e.claim.responded[seat] && opts.CanHu {
+			e.markTanDaPass(seat, Card{}, true)
+		}
 		e.turn.drawerAck = true
 		e.turn.drawAckRequired = false
 		// 过牌即放弃本次自摸机会，翻牌由系统自动打入牌河。
@@ -246,6 +260,8 @@ func (e *Engine) Pass(seat int) error {
 		if _, ok := e.claim.pending[seat]; ok {
 			e.claim.responded[seat] = true
 			delete(e.claim.pending, seat)
+			delete(e.claim.deadlines, seat)
+			e.renewClaimDeadlines(seat)
 		}
 		e.recordAction("pass", seat, append([]Card(nil), e.claim.lastDiscard...), -1, "翻牌")
 		e.maybeResolveClaims()
@@ -261,8 +277,14 @@ func (e *Engine) Pass(seat int) error {
 	if opts.MustClaim {
 		return ErrMustClaim
 	}
+	// 放弃可胡的舍牌即触发贪大，本局之后只能胡番数更高的牌。
+	if opts.CanHu && len(e.claim.lastDiscard) > 0 {
+		e.markTanDaPass(seat, e.claim.lastDiscard[0], false)
+	}
 	e.claim.responded[seat] = true
 	e.recordAction("pass", seat, nil, -1, "")
+	delete(e.claim.deadlines, seat)
+	e.renewClaimDeadlines(seat)
 	if opts.CanChi {
 		e.players[seat].markPassedChi(e.claim.lastDiscard)
 	}
@@ -348,8 +370,19 @@ func (e *Engine) submitClaim(seat int, claim Claim) error {
 	default:
 		return ErrCannotClaim
 	}
+	// 能胡却选择碰/招/吃，同样视为主动放弃本次胡牌机会（贪大）。
+	if claim.Type != ClaimHu && opts.CanHu {
+		selfDraw := e.turn.lastCardIsDraw && seat == e.claim.lastDiscardSeat
+		card := Card{}
+		if !selfDraw && len(e.claim.lastDiscard) > 0 {
+			card = e.claim.lastDiscard[0]
+		}
+		e.markTanDaPass(seat, card, selfDraw)
+	}
 	e.claim.claims[seat] = claim
 	e.claim.responded[seat] = true
+	delete(e.claim.deadlines, seat)
+	e.renewClaimDeadlines(seat)
 	// 翻牌人自己响应翻牌时，同时视为已完成翻牌确认。
 	if e.turn.lastCardIsDraw && seat == e.claim.lastDiscardSeat {
 		e.turn.drawerAck = true
@@ -371,14 +404,20 @@ func (e *Engine) maybeResolveClaims() {
 	e.resolveClaims()
 }
 
-// ExpireClaims 在配置了响应时限时，超时后必碰/必招自动执行，其余可选响应视为放弃。
-// 未配置时限（默认）时始终返回 false，等待玩家自行操作。
+// ExpireClaims 在配置了响应时限时，只处理各自已到期的座位：必碰/必招自动执行，其余可选响应视为放弃。
+// 其他仍在倒计时的座位继续等待，不再被某一人的超时连带兜底。
 func (e *Engine) ExpireClaims(now time.Time) bool {
-	if e.turn.phase != PhaseClaiming || e.claim.expiry.IsZero() || now.Before(e.claim.expiry) {
+	if e.turn.phase != PhaseClaiming || len(e.claim.deadlines) == 0 {
 		return false
 	}
+	expired := false
+	drawerExpired := false
 	for seat, opts := range e.claim.pending {
 		if e.claim.responded[seat] {
+			continue
+		}
+		deadline, ok := e.claim.deadlines[seat]
+		if !ok || now.Before(deadline) {
 			continue
 		}
 		switch {
@@ -388,19 +427,80 @@ func (e *Engine) ExpireClaims(now time.Time) bool {
 			e.claim.claims[seat] = Claim{Type: ClaimPeng}
 		}
 		e.claim.responded[seat] = true
-	}
-	e.turn.drawerAck = true
-	e.turn.drawAckRequired = false
-	// 翻牌响应超时视为放弃：未执行胡/招/碰的翻牌人不得在随后直接自摸。
-	if e.turn.lastCardIsDraw && e.claim.lastDiscardSeat >= 0 {
-		drawer := e.claim.lastDiscardSeat
-		if claim, ok := e.claim.claims[drawer]; !ok || claim.Type != ClaimHu {
-			e.turn.justDrew = false
-			e.players[drawer].lastDraw = Card{}
+		delete(e.claim.deadlines, seat)
+		expired = true
+		if e.turn.lastCardIsDraw && seat == e.claim.lastDiscardSeat {
+			drawerExpired = true
 		}
 	}
-	e.resolveClaims()
+	if !expired {
+		return false
+	}
+	// 翻牌人自己超时视为放弃：未执行胡/招/碰的翻牌人不得在随后直接自摸。
+	if drawerExpired {
+		e.turn.drawerAck = true
+		e.turn.drawAckRequired = false
+		if claim, ok := e.claim.claims[e.claim.lastDiscardSeat]; !ok || claim.Type != ClaimHu {
+			e.turn.justDrew = false
+			e.players[e.claim.lastDiscardSeat].lastDraw = Card{}
+		}
+	}
+	e.maybeResolveClaims()
 	return true
+}
+
+// ClaimExpiry 返回当前响应窗口中最早的座位截止时间，供前端倒计时。
+func (e *Engine) ClaimExpiry() time.Time {
+	if e.turn.phase != PhaseClaiming {
+		return time.Time{}
+	}
+	var earliest time.Time
+	for seat := range e.claim.pending {
+		if e.claim.responded[seat] {
+			continue
+		}
+		deadline, ok := e.claim.deadlines[seat]
+		if !ok {
+			continue
+		}
+		if earliest.IsZero() || deadline.Before(earliest) {
+			earliest = deadline
+		}
+	}
+	return earliest
+}
+
+const (
+	// responseRenewGrace 为窗口内有人响应后，给未响应座位保留的最短剩余时间。
+	responseRenewGrace = 10 * time.Second
+	// maxResponseRenewals 限制同一响应窗口的活动续期次数，避免无限拖延。
+	maxResponseRenewals = 2
+)
+
+// renewClaimDeadlines 在响应窗口内有人操作后，给仍未响应的座位续期，
+// 避免“其他人刚操作完，我的倒计时只剩一两秒”。
+func (e *Engine) renewClaimDeadlines(actor int) {
+	if e.claim.renewals >= maxResponseRenewals || len(e.claim.deadlines) == 0 {
+		return
+	}
+	now := time.Now()
+	renewed := false
+	for seat := range e.claim.pending {
+		if seat == actor || e.claim.responded[seat] {
+			continue
+		}
+		deadline, ok := e.claim.deadlines[seat]
+		if !ok {
+			continue
+		}
+		if next := now.Add(responseRenewGrace); deadline.Before(next) {
+			e.claim.deadlines[seat] = next
+			renewed = true
+		}
+	}
+	if renewed {
+		e.claim.renewals++
+	}
 }
 
 // Abandon 在玩家离线/离场时立即处理其待执行操作，避免其他玩家无限等待。
@@ -526,21 +626,14 @@ func (e *Engine) resolveClaims() {
 		}
 		p := e.players[winner]
 		p.Hand = insertHand(p.Hand, d)
-		analysis, shaped := Analyze(allCards(p), p.Melds)
+		analysis, shaped := AnalyzeWin(allCards(p), p.Melds)
 		pre := analysisPtr(analysis, shaped)
-		// 翻牌人胡自己的翻牌按自摸结算，保留空中飞等自摸番型。
+		// 翻牌人胡自己的翻牌按自摸结算，保留自摸与空中飞等番型。
 		if isDraw && winner == source {
-			bao := p.baoNextBao()
-			special := SpecialWinNormal
-			// 庄家爆牌后的第 21 张自摸按天胡 + 爆胡结算，不叠加空中飞/顶爆。
-			if e.cfg.Enabled(SpecialAirFly) && !e.turn.dealerOpeningDraw {
-				special = SpecialWinAirFly
-				bao = "顶爆"
-			}
-			e.finishHu(winner, -1, WinSelfDraw, analysis.HuShu, special, bao, pre)
+			e.finishHu(winner, -1, WinSelfDraw, analysis.HuShu, SpecialWinNormal, pre)
 			return
 		}
-		e.finishHu(winner, source, WinDiscard, analysis.HuShu, SpecialWinNormal, "", pre)
+		e.finishHu(winner, source, WinDiscard, analysis.HuShu, SpecialWinNormal, pre)
 		return
 	}
 	if winner, ok := e.pickClaim(ClaimZhao); ok {
@@ -605,7 +698,7 @@ func (e *Engine) applyPeng(seat, source int, d Card) {
 	e.recordAction("peng", seat, append([]Card(nil), cards...), source, "")
 	// 碰同样占用一次进牌，避免闲家起手有垅时因必须先碰而无法示众。
 	p.HasEntered = true
-	// 碰没有摸牌，清空上一轮残留的摸牌标记，避免误判空中飞/地爆或直接自摸。
+	// 碰没有摸牌，清空上一轮残留的摸牌标记，避免误判空中飞或直接自摸。
 	p.lastDraw = Card{}
 	p.baoNext = false
 	e.turn.justDrew = false
@@ -628,22 +721,18 @@ func (e *Engine) applyZhao(seat, source int, d Card) {
 	p.ZhaoCount++
 	p.QuadActionCount++
 	p.HasEntered = true
-	p.lastDraw = Card{}
-	p.baoNext = false
-	// 招与自行声明一样必须先补牌；爆牌玩家招牌后免出，第二次及以后（八块）同样免出。
-	p.skipDiscard = p.Bao || p.QuadActionCount > 1
 	e.clearClaimState()
 	e.turn.inPlayFirstWall = false
 	e.turn.inPlayLastWall = false
 	e.turn.current = seat
 	e.turn.awaiting = false
 	e.turn.opening = false
-	e.turn.justDrew = false
 	if e.cfg.Enabled(SpecialThreeZhaoWin) && p.ZhaoCount >= 3 {
-		e.finishHu(seat, -1, WinSelfDraw, 0, SpecialWinThreeZhao, "顶爆", nil)
+		e.finishHu(seat, -1, WinSelfDraw, 0, SpecialWinThreeZhao, nil)
 		return
 	}
-	e.drawInto(seat, true)
+	// 招不补牌：第一次招必须出牌，其余情况免出并直接下家翻牌。
+	e.finishZhao(seat)
 }
 
 func (e *Engine) applyChi(seat, source int, d Card) {
@@ -660,8 +749,8 @@ func (e *Engine) applyChi(seat, source int, d Card) {
 	meld := Meld{Kind: MeldChi, Cards: cards, FromSeat: source}
 	p.Melds = append(p.Melds, meld)
 	e.recordAction("chi", seat, append([]Card(nil), meld.Cards...), source, "")
-	// 比牌：同大小写吃后，手牌中与舍牌同面的牌若能与另两张手牌组成一列，
-	// 则整列移入明牌；同点吃免比。
+	// 比牌：吃牌（相连列或同点吃）后，手牌中与舍牌同面的牌若能与另两张手牌组成一列，
+	// 则整列移入明牌。
 	if len(claim.Compare) == 3 {
 		compare := make([]Card, 0, 3)
 		compareQR := false
@@ -699,6 +788,8 @@ func (e *Engine) clearClaimState() {
 	e.claim.pending = nil
 	e.claim.claims = nil
 	e.claim.responded = nil
+	e.claim.deadlines = nil
+	e.claim.renewals = 0
 	e.claim.lastDiscard = nil
 	e.claim.lastDiscardSeat = -1
 	e.turn.lastCardIsDraw = false

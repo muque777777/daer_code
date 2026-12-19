@@ -295,12 +295,13 @@ message GetProfileResponse {
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `base_mode` | BaseMode | `1` 加底 / `2` 不加底 |
-| `base_score` | int32 | 加底 3/4/5/6/7；不加底 2/3/4 |
+| `base_score` | int32 | 泸州为底分阶梯起始值：不加底 2、加底 3（不可单独选择）；兴文为方案首档 2/5/10 |
 | `score_cap` | int32 | 封顶颗数 48/96/128/256/280 |
 | `qia_luan_mode` | QiaLuanMode | `1` 默认(2/2)、`2` 恰五乱六(5/6)、`3` 恰八乱八(8/8)、`4` 恰八乱十(8/10) |
+| `bottom_reveal` | BottomReveal | 红底与堂底归共用的底牌翻开时机：`1` 开局翻、`2` 结束翻；开启任一玩法时必须为 1/2，否则为 0 |
 | `self_draw_double` | bool | 特殊玩法 1：自摸翻倍 |
 | `discard_pay_all` | bool | 特殊玩法 2：放炮包赔 |
-| `special_plays` | repeated SpecialPlay | 特殊玩法 3～16：三垅四坎、归、三招胡、圈、空中飞、黑摆、昆归、红底、堂底归、二维码、血战、水上漂、海底捞、海底炮 |
+| `special_plays` | repeated SpecialPlay | 特殊玩法 3～13、15～16：三垅四坎、归、三招胡、圈、空中飞、黑摆、昆归、红底、堂底归、二维码、血战、整胡翻倍、查叫 |
 | `max_players` | int32 | 房间人数，属于开局配置；首期仅支持 `3`，传 `0` 也按 3 处理 |
 
 **响应：CreateRoomResponse**
@@ -334,13 +335,15 @@ enum QiaLuanMode {
 
 message GameRuleConfig {
   BaseMode base_mode = 1;
-  int32 base_score = 2;
+  int32 base_score = 2; // 泸州：阶梯起始值（不加底 2、加底 3）；兴文：方案首档
   int32 score_cap = 3;
   QiaLuanMode qia_luan_mode = 4;
   bool self_draw_double = 5;
   bool discard_pay_all = 6;
-  repeated SpecialPlay special_plays = 7; // 枚举值 3～13
+  repeated SpecialPlay special_plays = 7; // 枚举值 3～13、15～16
   int32 max_players = 8; // 房间人数，属于开局配置；首期仅支持 3
+  Region region = 9;
+  BottomReveal bottom_reveal = 10; // 红底/堂底归共用的底牌翻开时机
 }
 
 message CreateRoomRequest {
@@ -1449,7 +1452,7 @@ async function reconnect(newToken, newRefreshToken, location) {
 | `discarder_seat` | int32 | 点炮座位（自摸为 -1） |
 | `win_type` | string | `self_draw` / `discard` |
 | `hu_shu` | int32 | 胡牌总胡数 |
-| `fan` | int32 | 番数 |
+| `fan` | int32 | 总倍数（各名堂倍数连乘；0 表示无名堂） |
 | `points` | int32 | 每家应付分数（已封顶） |
 | `deltas` | repeated int32 | 各座位净得分，下标为座位号 |
 | `qia_hu` / `luan_hu` | bool | 恰胡 / 乱胡标记 |
@@ -1459,7 +1462,7 @@ async function reconnect(newToken, newRefreshToken, location) {
 | `total_deltas` | repeated int32 | 血战累计得失分 |
 | `red_count` / `tier` | int32 / string | 红牌数 / 台数档位 |
 | `special` / `bao_type` | string | 特殊胡 / 爆牌类型 |
-| `bottom_card` | Card | 红底判定牌：胡牌后牌堆第一张，牌墙为空时取最后一张 |
+| `bottom_card` | Card | 本局底牌（发牌时牌墙最后一张），红底与堂底归共用 |
 | `ting_seats` | repeated int32 | 黄庄查叫时已下叫座位 |
 | `bao_seats` | repeated int32 | 本局爆牌（叫牌）座位 |
 | `round` | int32 | 本场第几局，1 起 |
@@ -1604,7 +1607,7 @@ message ClaimChiRequest {
 - 动作优先级：自摸 > 胡 > 垅 > 招 > 碰 > 吃；同类冲突取距离来源最近（上家优先）。翻牌窗口的吃仅限翻牌人先吃；翻牌打出到牌河后，舍牌窗口的吃仅限来源玩家的下家。
 - 对舍牌或翻牌的碰/招由服务端直接执行，不等待玩家选择，也不下发对应 `claim_options`；可同时招时必招。可胡的座位仍保留选择权，胡优先于招/碰。
 - `must_claim=true` 仅可能出现在可胡且可招/碰的座位上；不胡而超时则自动招/碰。主动 `PASS` 放弃可吃牌后，本局只是不能再吃该牌面，仍可碰、可胡；因更高优先级自动招/碰失去吃牌机会不算过张。
-- 吃后比牌：同大小写相连列吃牌后，若手牌中仍有与舍牌同牌面的牌且能与另外两张手牌组成一列，则整列 3 张移入明牌，成为独立 `MeldChi`；若手中仍留有同面牌却无法组列，则该吃法不成立，不提供该吃选项（合江严格口径）。同点吃（小大小/大小大等）免比。多个比牌候选时由玩家在 `ClaimChiRequest.compare_cards` 中选择。第二次及以后招/垅触发八块免出。
+- 吃后比牌：吃牌（同大小写相连列或同点大小写混合）后，若手牌中仍有与舍牌同牌面的牌且能与另外两张手牌组成一列，则整列 3 张移入明牌，成为独立 `MeldChi`；若手中仍留有同面牌却无法组列，则该吃法不成立，不提供该吃选项（合江严格口径，同点吃同样适用）。多个比牌候选时由玩家在 `ClaimChiRequest.compare_cards` 中选择。第二次及以后招/垅触发八块免出。
 - 血战每次胡牌都广播递增 `result_seq` 的 `GAME_RESULT`，房间保持 `playing`；只有整局结束时 `phase=finished` 的 `GameState` 才公示所有人手牌，避免中间胡牌泄露未退出玩家的手牌。
 - 黄庄执行查双赔付，`ting_seats` 给出下叫座位，`next_dealer_seat` 给出换庄结果。
 - 非法动作（未到该玩家、阶段不符、手牌不含该牌、碰/招已自动执行后的迟到请求）服务端静默忽略并记录日志，不下发错误帧。

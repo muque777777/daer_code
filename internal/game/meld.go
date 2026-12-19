@@ -52,6 +52,8 @@ func (k MeldKind) IsTriple() bool {
 type Meld struct {
 	Kind MeldKind
 	// Cards 组合内的牌。碰/坎 3 张、招/垅 4 张、吃 3 张。
+	// 展示契约：有来源（FromSeat >= 0）的明牌把来源牌固定放在最后一张，
+	// 即碰/吃为 Cards[2]、招为 Cards[3]；前端据此高亮来源牌并指向来源座位。
 	Cards []Card
 	// FromSeat 该组合来源座位（碰/吃来自舍牌时记录；自摸的坎/垅/招为 -1）。
 	FromSeat int

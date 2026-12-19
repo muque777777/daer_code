@@ -144,7 +144,7 @@ func TestPlayingRoomKeepsOfflineGrace(t *testing.T) {
 	}
 	roomID := snapshot.GetSnapshot().GetRoom().GetRoomId()
 	for _, conn := range conns[1:] {
-		if err := manager.Join(ctx, conn, roomID, 0, 0); err != nil {
+		if err := manager.Join(ctx, conn, roomID, 0, 0, JoinInfo{}); err != nil {
 			t.Fatalf("join room: %v", err)
 		}
 	}
@@ -189,7 +189,7 @@ func TestWaitingOfflineMemberRemoved(t *testing.T) {
 	roomID := owner.find(func(ev *daerapi.RoomEvent) bool {
 		return ev.GetSnapshot() != nil
 	}).GetSnapshot().GetRoom().GetRoomId()
-	if err := manager.Join(ctx, guest, roomID, 0, 0); err != nil {
+	if err := manager.Join(ctx, guest, roomID, 0, 0, JoinInfo{}); err != nil {
 		t.Fatalf("join: %v", err)
 	}
 
@@ -225,7 +225,7 @@ func TestWaitingOwnerOfflineDissolvesRoom(t *testing.T) {
 	roomID := owner.find(func(ev *daerapi.RoomEvent) bool {
 		return ev.GetSnapshot() != nil
 	}).GetSnapshot().GetRoom().GetRoomId()
-	if err := manager.Join(ctx, guest, roomID, 0, 0); err != nil {
+	if err := manager.Join(ctx, guest, roomID, 0, 0, JoinInfo{}); err != nil {
 		t.Fatalf("join: %v", err)
 	}
 
@@ -520,7 +520,7 @@ func TestForceEndForBanWaitingRoomKeepsAlive(t *testing.T) {
 	roomID := owner.find(func(ev *daerapi.RoomEvent) bool {
 		return ev.GetSnapshot() != nil
 	}).GetSnapshot().GetRoom().GetRoomId()
-	if err := manager.Join(ctx, guest, roomID, 0, 0); err != nil {
+	if err := manager.Join(ctx, guest, roomID, 0, 0, JoinInfo{}); err != nil {
 		t.Fatalf("join: %v", err)
 	}
 
@@ -595,7 +595,7 @@ func TestManagerRoomFlow(t *testing.T) {
 	}
 
 	for _, conn := range conns[1:] {
-		if err := manager.Join(ctx, conn, roomID, 0, 0); err != nil {
+		if err := manager.Join(ctx, conn, roomID, 0, 0, JoinInfo{}); err != nil {
 			t.Fatalf("join room: %v", err)
 		}
 		if !waitFor(t, time.Second, func() bool {
@@ -710,7 +710,7 @@ func TestManagerErrors(t *testing.T) {
 	snapshot := owner.find(func(ev *daerapi.RoomEvent) bool { return ev.GetSnapshot() != nil })
 	roomID := snapshot.GetSnapshot().GetRoom().GetRoomId()
 
-	if err := manager.Join(ctx, guest, "000000", 0, 0); err != ErrRoomNotFound {
+	if err := manager.Join(ctx, guest, "000000", 0, 0, JoinInfo{}); err != ErrRoomNotFound {
 		t.Fatalf("join missing room: got %v", err)
 	}
 	if err := manager.Ready(ctx, guest, true, ""); err != ErrNotInRoom {
@@ -719,7 +719,7 @@ func TestManagerErrors(t *testing.T) {
 	if err := manager.Dissolve(ctx, guest, roomID, ""); err != ErrRoomNotFound {
 		t.Fatalf("dissolve as non-member: got %v", err)
 	}
-	if err := manager.Join(ctx, guest, roomID, 0, 0); err != nil {
+	if err := manager.Join(ctx, guest, roomID, 0, 0, JoinInfo{}); err != nil {
 		t.Fatalf("join: %v", err)
 	}
 	if err := manager.Dissolve(ctx, guest, roomID, ""); err != ErrNotOwner {
@@ -733,7 +733,7 @@ func TestManagerErrors(t *testing.T) {
 	}) {
 		t.Fatal("guest did not receive room closed event")
 	}
-	if err := manager.Join(ctx, guest, roomID, 0, 0); err != ErrRoomNotFound {
+	if err := manager.Join(ctx, guest, roomID, 0, 0, JoinInfo{}); err != ErrRoomNotFound {
 		t.Fatalf("join dissolved room: got %v", err)
 	}
 }
@@ -781,7 +781,7 @@ func TestJoinCarriesPlayerAvatar(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	roomID := manager.RoomOf("10000001")
-	if err := manager.Join(ctx, guest, roomID, 0, 0); err != nil {
+	if err := manager.Join(ctx, guest, roomID, 0, 0, JoinInfo{}); err != nil {
 		t.Fatalf("join: %v", err)
 	}
 
@@ -801,7 +801,7 @@ func TestJoinCarriesPlayerAvatar(t *testing.T) {
 	// 同一玩家重连：用新连接携带的头像替换。
 	reconnected := newFakeConn("10000002", "s-guest-2")
 	reconnected.avatar = "https://example.com/guest-new.png"
-	if err := manager.Join(ctx, reconnected, roomID, 0, 0); err != nil {
+	if err := manager.Join(ctx, reconnected, roomID, 0, 0, JoinInfo{}); err != nil {
 		t.Fatalf("reconnect: %v", err)
 	}
 	if !waitFor(t, time.Second, func() bool {
@@ -818,6 +818,79 @@ func TestJoinCarriesPlayerAvatar(t *testing.T) {
 	}
 }
 
+// TestJoinSourceBroadcast 进房来源随 RoomState 广播；重连不改写首次来源。
+func TestJoinSourceBroadcast(t *testing.T) {
+	manager := NewManager(Options{TickInterval: 10 * time.Millisecond})
+	ctx := context.Background()
+
+	owner := newFakeConn("10000001", "s-owner")
+	guest := newFakeConn("10000002", "s-guest")
+	if err := manager.Create(ctx, owner, &daerapi.CreateRoomRequest{Rules: testRules()}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	roomID := manager.RoomOf("10000001")
+	info := JoinInfo{
+		Source:          daerapi.JoinSource_JOIN_SOURCE_INVITE_LINK,
+		InviterNickname: " 小明 ",
+	}
+	if err := manager.Join(ctx, guest, roomID, 0, 0, info); err != nil {
+		t.Fatalf("join with invite: %v", err)
+	}
+	findPlayer := func(ev *daerapi.RoomEvent, userID string) *daerapi.RoomPlayer {
+		for _, p := range ev.GetRoom().GetPlayers() {
+			if p.GetUserId() == userID {
+				return p
+			}
+		}
+		return nil
+	}
+	if !waitFor(t, time.Second, func() bool {
+		ev := owner.find(func(ev *daerapi.RoomEvent) bool {
+			p := findPlayer(ev, "10000002")
+			return p != nil && p.GetJoinSource() == daerapi.JoinSource_JOIN_SOURCE_INVITE_LINK
+		})
+		return ev != nil
+	}) {
+		t.Fatal("room state did not broadcast invite join source")
+	}
+	if got := findPlayer(owner.find(func(ev *daerapi.RoomEvent) bool {
+		return findPlayer(ev, "10000002") != nil && ev.GetRoom() != nil
+	}), "10000002").GetInviterNickname(); got != "小明" {
+		t.Fatalf("inviter nickname = %q, want %q", got, "小明")
+	}
+
+	// 重连即使上报房号来源，也保留首次进房来源。
+	mark := owner.count()
+	reconnected := newFakeConn("10000002", "s-guest-2")
+	if err := manager.Join(ctx, reconnected, roomID, 0, 0,
+		JoinInfo{Source: daerapi.JoinSource_JOIN_SOURCE_ROOM_ID}); err != nil {
+		t.Fatalf("reconnect: %v", err)
+	}
+	if !waitFor(t, time.Second, func() bool {
+		return owner.findAfter(mark, func(ev *daerapi.RoomEvent) bool {
+			p := findPlayer(ev, "10000002")
+			return p != nil && p.GetJoinSource() == daerapi.JoinSource_JOIN_SOURCE_INVITE_LINK &&
+				p.GetInviterNickname() == "小明"
+		}) != nil
+	}) {
+		t.Fatal("reconnect overwrote first join source")
+	}
+
+	// 未上报来源的普通进房按房号处理，且不携带邀请人。
+	other := newFakeConn("10000003", "s-other")
+	if err := manager.Join(ctx, other, roomID, 0, 0, JoinInfo{}); err != nil {
+		t.Fatalf("join other: %v", err)
+	}
+	if !waitFor(t, time.Second, func() bool {
+		return owner.find(func(ev *daerapi.RoomEvent) bool {
+			p := findPlayer(ev, "10000003")
+			return p != nil && p.GetJoinSource() == daerapi.JoinSource_JOIN_SOURCE_ROOM_ID && p.GetInviterNickname() == ""
+		}) != nil
+	}) {
+		t.Fatal("room state did not normalize join source to room id")
+	}
+}
+
 // TestDuplicateClientMsgID 回归：同一 client_msg_id 在去重窗口内只执行一次。
 func TestDuplicateClientMsgID(t *testing.T) {
 	manager := NewManager(Options{TickInterval: 10 * time.Millisecond})
@@ -830,7 +903,7 @@ func TestDuplicateClientMsgID(t *testing.T) {
 	}
 	snapshot := owner.find(func(ev *daerapi.RoomEvent) bool { return ev.GetSnapshot() != nil })
 	roomID := snapshot.GetSnapshot().GetRoom().GetRoomId()
-	if err := manager.Join(ctx, guest, roomID, 0, 0); err != nil {
+	if err := manager.Join(ctx, guest, roomID, 0, 0, JoinInfo{}); err != nil {
 		t.Fatalf("join: %v", err)
 	}
 

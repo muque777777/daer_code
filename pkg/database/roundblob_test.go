@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
 	"reflect"
@@ -53,9 +54,31 @@ func TestRoundActionsBlobPersistence(t *testing.T) {
 		{Seq: 3, Type: "peng", Seat: 1, SourceSeat: 0, CardsJSON: `[{"suit":1,"rank":9}]`, Detail: "碰"},
 	}
 	const testUserID = "10000001"
+	settleBlob, err := json.Marshal([]RoundSettle{{
+		Seq: 1, Reason: "hu", WinType: "self_draw", WinnerSeat: 0, DiscarderSeat: -1, DealerSeat: 1,
+		HuShu: 24, Tier: "双甲台", Fan: 4, Base: 20, Cap: 96, Points: 96,
+		FanDetails: []RoundFanItem{{Pattern: "self_draw", Fan: 2}, {Pattern: "tian_bao", Fan: 2}},
+		HuDetails:  []RoundHuItem{{Kind: "碰", Cards: "[]", Hu: 9}, {Kind: "坎", Cards: "[]", Hu: 6}},
+		Patterns:   []string{"self_draw", "tian_bao"}, Deltas: []int{288, -96, -192},
+		ReadyDetails: []RoundReadyItem{{
+			Seat: 1, Ting: true, WinCard: `[{"suit":1,"rank":8}]`, HuShu: 16, Fan: 8, Points: 96, Delta: 192,
+			Patterns:   []string{"kun_hu", "check_extra"},
+			FanDetails: []RoundFanItem{{Pattern: "kun_hu", Fan: 4}, {Pattern: "check_extra", Fan: 2}},
+			HuDetails:  []RoundHuItem{{Kind: "碰", Cards: "[]", Hu: 9}, {Kind: "将", Cards: "[]", Hu: 0}},
+		}},
+	}})
+	if err != nil {
+		t.Fatalf("marshal settle: %v", err)
+	}
 	rec := RoundRecord{
 		RoundID: roundID, RoomID: "room-test", GameMode: "classic", RoundNo: 1, RoundsTotal: 1,
 		DealerSeat: 0, WinnerSeat: 0, StartedAt: time.Now().Add(-time.Minute), FinishedAt: time.Now(),
+		SettleJSON: string(settleBlob),
+		Rules: &RoundRules{
+			GameMode: "classic", Rounds: 4, Region: 1, MaxPlayers: 3, BaseMode: 2,
+			BaseScore: 2, Cap: 32, QiaLuan: 1, SelfDrawDouble: true, DiscardPayAll: false,
+			BottomReveal: 1, SpecialPlays: []int{4, 12},
+		},
 	}
 	if err := store.SaveRound(ctx, rec, []RoundPlayer{{Seat: 0, UserID: testUserID, Delta: 10, MatchTotal: 10}}, actions); err != nil {
 		t.Fatalf("save round: %v", err)
@@ -78,6 +101,38 @@ func TestRoundActionsBlobPersistence(t *testing.T) {
 	}
 	if !reflect.DeepEqual(detail.Actions, actions) {
 		t.Fatalf("读取动作不一致:\n got=%+v\nwant=%+v", detail.Actions, actions)
+	}
+
+	adminDetail, err := store.GetAdminRound(ctx, roundID)
+	if err != nil {
+		t.Fatalf("get admin round: %v", err)
+	}
+	if len(adminDetail.Settles) != 1 {
+		t.Fatalf("结算明细未回读: %+v", adminDetail.Settles)
+	}
+	settle := adminDetail.Settles[0]
+	if settle.Fan != 4 || settle.Points != 96 || len(settle.FanDetails) != 2 {
+		t.Fatalf("结算明细不一致: %+v", settle)
+	}
+	if len(settle.HuDetails) != 2 || settle.HuDetails[0].Kind != "碰" || settle.HuDetails[0].Hu != 9 {
+		t.Fatalf("胡息明细不一致: %+v", settle.HuDetails)
+	}
+	if len(settle.ReadyDetails) != 1 {
+		t.Fatalf("查叫明细未回读: %+v", settle.ReadyDetails)
+	}
+	ready := settle.ReadyDetails[0]
+	if ready.Seat != 1 || !ready.Ting || ready.Points != 96 || ready.Delta != 192 {
+		t.Fatalf("查叫明细不一致: %+v", ready)
+	}
+	if len(ready.FanDetails) != 2 || ready.FanDetails[1].Pattern != "check_extra" {
+		t.Fatalf("查叫名堂明细不一致: %+v", ready.FanDetails)
+	}
+	if len(ready.HuDetails) != 2 || ready.HuDetails[0].Hu != 9 {
+		t.Fatalf("查叫胡息明细不一致: %+v", ready.HuDetails)
+	}
+	if adminDetail.Rules == nil || adminDetail.Rules.Cap != 32 || adminDetail.Rules.BaseScore != 2 ||
+		len(adminDetail.Rules.SpecialPlays) != 2 || adminDetail.Rules.SpecialPlays[1] != 12 {
+		t.Fatalf("房间设置未回读: %+v", adminDetail.Rules)
 	}
 
 	// 当前时间所在分区应已登记。

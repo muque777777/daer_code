@@ -140,7 +140,7 @@ func RunSnapshots(ctx context.Context, opts Options) (*SnapshotReport, error) {
 		}
 		roomID := manager.RoomOf(owner.userID)
 		guest := &fakeMemberConn{userID: fmt.Sprintf("snap-%d-1", i)}
-		if err := manager.Join(ctx, guest, roomID, 0, 0); err != nil {
+		if err := manager.Join(ctx, guest, roomID, 0, 0, room.JoinInfo{}); err != nil {
 			return nil, fmt.Errorf("join room %d: %w", i, err)
 		}
 		rooms = append(rooms, roomID)

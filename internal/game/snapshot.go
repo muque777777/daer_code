@@ -26,8 +26,10 @@ type Snapshot struct {
 	ActionExpiry      time.Time
 	DeclareExpiry     time.Time
 	CircleCard        Card
-	ResultSeq         int
-	Result            *RoundResult
+	// BottomCard 为牌桌中央底牌位展示的牌：堂底归开局/结束翻出的底牌，或胡牌后的红底判定牌。
+	BottomCard Card
+	ResultSeq  int
+	Result     *RoundResult
 }
 
 type PlayerSnapshot struct {
@@ -57,12 +59,17 @@ func (e *Engine) SnapshotCommon() Snapshot {
 		Phase: e.turn.phase.String(), CurrentSeat: e.turn.current, DealerSeat: e.dealer,
 		WallRemain: len(e.turn.wall), LastDiscard: append([]Card(nil), e.claim.lastDiscard...),
 		LastDiscardSeat: e.claim.lastDiscardSeat, LastCardIsDraw: e.turn.lastCardIsDraw,
-		ClaimExpiry: e.claim.expiry, ActionExpiry: e.turn.deadline, DeclareExpiry: e.DeclareExpiry(),
+		ClaimExpiry: e.ClaimExpiry(), ActionExpiry: e.turn.deadline, DeclareExpiry: e.DeclareExpiry(),
 		CircleCard: e.settle.circleCard, ResultSeq: e.settle.resultSeq,
 		Result: cloneRoundResult(e.settle.result),
 	}
 	// 仅在本局结束时对外公示所有玩家手牌，避免行牌中经快照泄牌。
 	showHands := e.turn.phase == PhaseFinished
+	// 红底与堂底归共用底牌：开局翻整局展示，结束翻仅本局结束后展示。
+	if (e.cfg.Enabled(SpecialRedBottom) || e.cfg.Enabled(SpecialHallBottomGui)) &&
+		(e.cfg.BottomReveal == BottomRevealStart || showHands) {
+		snap.BottomCard = e.settle.bottomCard
+	}
 	for _, p := range e.players {
 		var hand []Card
 		if showHands {
@@ -83,10 +90,17 @@ func (e *Engine) SnapshotCommon() Snapshot {
 	return snap
 }
 
-// declareResponded 按当前子阶段折算座位是否已表态，供前端展示与按钮控制。
+// declareResponded 按当前阶段折算座位是否已表态，供前端展示等待对象与按钮控制。
+// 响应窗口内，仍有待响应选项且未表态的座位视为等待方。
 func (e *Engine) declareResponded(seat int) bool {
 	if e.turn.phase == PhaseDealerBao {
 		return !e.declare.dealerBaoPending || seat != e.dealer
+	}
+	if e.turn.phase == PhaseClaiming {
+		if _, ok := e.claim.pending[seat]; ok && !e.claim.responded[seat] {
+			return false
+		}
+		return true
 	}
 	if e.turn.phase != PhaseDeclaring {
 		return true
@@ -153,7 +167,23 @@ func cloneRoundResult(res *RoundResult) *RoundResult {
 	clone.TotalDeltas = append([]int(nil), res.TotalDeltas...)
 	clone.TingSeats = append([]int(nil), res.TingSeats...)
 	clone.BaoSeats = append([]int(nil), res.BaoSeats...)
+	clone.ReadyDetails = cloneReadyDetails(res.ReadyDetails)
 	return &clone
+}
+
+// cloneReadyDetails 深拷贝查叫明细，避免快照与引擎内部切片共享底层数组。
+func cloneReadyDetails(items []ReadyDetail) []ReadyDetail {
+	if len(items) == 0 {
+		return nil
+	}
+	clone := make([]ReadyDetail, len(items))
+	for i, item := range items {
+		clone[i] = item
+		clone[i].Patterns = append([]string(nil), item.Patterns...)
+		clone[i].FanDetails = append([]FanItem(nil), item.FanDetails...)
+		clone[i].HuDetails = append([]HuItem(nil), item.HuDetails...)
+	}
+	return clone
 }
 
 // cloneMelds 深拷贝副露，避免 Meld.Cards 与引擎内部数组共享底层存储。

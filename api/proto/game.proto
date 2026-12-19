@@ -156,7 +156,7 @@ message GamePlayerState {
   bool no_chi = 7;       // 本局是否发生过主动过张（放弃可吃）；仅表示状态，具体禁吃哪张由服务端判定。
   bool no_peng = 8;      // 已废弃：过张不再禁止碰，恒为 false。
   int32 zhao_count = 9;  // 招（明杠）次数，用于三招胡判定。
-  int32 quad_action_count = 10; // 招+垅总次数；大于 1 时触发八块免出。
+  int32 quad_action_count = 10; // 招+垅总次数，仅作统计；免出牌改由招的次数与垅规则决定。
   bool out = 11;         // 血战中是否已胡牌退出本局。
   repeated Card hand = 12; // 剩余手牌；仅本局结束公示时有值，行牌中为空。
   bool bao = 19; // 本局是否已爆牌（叫牌）。
@@ -235,13 +235,14 @@ message GameState {
   bool draw_ack_required = 13;
   ClaimOptions claim_options = 14; // 仅当本座位有可选响应时存在。
   repeated Card self_quad_cards = 15; // 当前可声明的招/垅牌面；declaring 阶段为待示众的起手垅，playing 阶段仅本人回合有值。
-  reserved 16; // 原 exposed_wall_card：底牌不再对外展示。
+  // 牌桌中央底牌位展示的牌：红底或堂底归开启且到达翻开时机（开局翻/结束翻）时为本局底牌（牌墙最后一张）；否则为空。
+  Card bottom_card = 16;
   Card circle_card = 17;       // 本局圈牌（跨局圈序），用于圈相关番型；无则为空。
   int32 result_seq = 18;       // 结算序号；每次结算/中间胡递增，可用于去重与排序。
   bool self_can_special_win = 19; // 自己当前是否可起手特殊胡（如黑开）。
   int64 action_deadline_at = 20;  // 房间无有效行动自动解散时间（Unix 秒）；0 表示暂无。
   ActionRecommendation recommendation = 21; // 当前接收者自己的行牌推荐；无建议时为空。
-  // 协议版本号，见 api.ProtocolVersion（当前为 4）。
+  // 协议版本号，见 api.ProtocolVersion。
   // 客户端据此判断服务端协议能力，新增字段/语义变更时递增。
   int32 protocol_version = 22;
   // 全桌公共牌河/副露/翻牌；v3 起与 players 分离，只下发一次。
@@ -264,32 +265,33 @@ message GameResult {
   int32 discarder_seat = 4; // 点炮者座位；自摸或黄庄为 -1。
   string win_type = 5;     // "self_draw"=自摸；"discard"=点炮；黄庄为空。
   int32 hu_shu = 6;        // 胡数；乱胡为 0。
-  int32 fan = 7;           // 番数（含恰/乱、自摸、特殊番型）。
+  int32 fan = 7;           // 总倍数（各名堂倍数连乘；0 表示无名堂）。
   int32 points = 8;        // 单局基础分（已按封顶截断）；实际得失看 deltas。
   repeated int32 deltas = 9; // 本次结算各座位净得分，下标为座位号（长度=3）。
   bool qia_hu = 10;        // 是否恰胡（胡数为 10 的倍数）。
   bool luan_hu = 11;       // 是否乱胡（胡数为 0）。
   int32 result_seq = 12;   // 结算序号；同一局内递增，前端可用它去重。
   int32 next_dealer_seat = 13; // 下一局庄家座位。
-  // 番型标识列表，前端可映射为中文展示；常见值：
-  //   self_draw / qia_hu / luan_hu / black_opening / black_hu /
-  //   red_bottom_follow / hall_bottom_gui / three_long_four_kan / three_zhao / air_fly 等。
+  // 名堂标识列表，前端可映射为中文展示；常见值：
+  //   self_draw / black_opening / black_hu / red_hu / kun_hu / gui / circle /
+  //   tian_hu / di_hu / air_fly / water_drift / sea_bottom / sea_bottom_pao /
+  //   whole_hu_double / red_bottom / hall_bottom_gui / qr_code /
+  //   bao_pai_1 / bao_pai_2 / bao_pai_3 / three_long_four_kan / three_zhao 等。
   repeated string patterns = 14;
   repeated int32 total_deltas = 15; // 本局累计得失分（血战多次胡会累加），下标为座位号。
   int32 red_count = 16;   // 红牌数量（2/7/10），用于红底等展示。
   string tier = 17;       // 台数档位：小/中/大/甲台/双甲台/三甲台/四甲台/五甲台；无则空。
-  // 特殊胡来源：
-  //   ""（普通）/ three_long_four_kan / three_zhao / black_opening / air_fly。
+  // 特殊胡来源：""（普通）/ three_long_four_kan / three_zhao / black_opening。
   string special = 18;
-  // 爆牌类型：空 / 地爆 / 顶爆 / 天爆。
-  string bao_type = 19;
-  Card bottom_card = 20;  // 红底判定牌：胡牌后牌堆第一张，牌堆为空时取牌堆最后一张。
+  // 已废弃：爆牌统一按爆牌人数计「爆牌×N」番，恒为空。
+  string bao_type = 19 [deprecated = true];
+  Card bottom_card = 20;  // 本局底牌（发牌时牌墙最后一张），红底与堂底归共用。
   repeated int32 ting_seats = 21; // 黄庄查叫或血战终局查叫时，已下叫的座位列表。
   int32 round = 22;       // 本场第几局，从 1 开始。
   bool final_round = 23;  // 是否为本场最后一局（打满局数或提前结束）。
   repeated int32 match_total_deltas = 24; // 本场累计净得分（含本局），下标为座位号。
   string round_id = 25;   // 本局唯一 ID；可用于 game_history_get 查询详情。
-  // 协议版本号，见 api.ProtocolVersion（当前为 4）。
+  // 协议版本号，见 api.ProtocolVersion。
   int32 protocol_version = 27;
   repeated int32 bao_seats = 28; // 本局爆牌（叫牌）的座位列表。
 }

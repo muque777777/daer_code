@@ -109,6 +109,10 @@
   .wallet strong { font-size: 18px; font-variant-numeric: tabular-nums; }
   .chip { display: inline-block; margin: 1px 3px 1px 0; padding: 1px 7px; border-radius: 12px; background: var(--panel-2); border: 1px solid var(--line); font-size: 11px; }
   .chip.win { color: var(--green); border-color: rgba(63, 185, 80, .5); }
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0; }
+  .settle-card { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin: 10px 0; background: var(--panel-2); }
+  .settle-card h4 { margin: 0 0 10px; font-size: 13px; font-weight: 500; }
+  .settle-step { color: var(--muted); font-size: 12px; margin: 8px 0; }
   .muted { color: var(--muted); }
   .money { color: var(--yellow); font-variant-numeric: tabular-nums; }
   .billing-tabs { display: flex; gap: 8px; margin: 12px 0; }
@@ -993,6 +997,281 @@
     }).join("");
   }
 
+  // 行牌记录类型与名堂编码统一在这里转中文，未知编码原样展示。
+  const ACTION_TYPE = {
+    start: "开局", draw: "摸牌", discard: "弃牌", keep: "留牌", quad: "垅",
+    peng: "碰", zhao: "招", chi: "吃", pass: "过", hu: "胡牌",
+    special: "摆牌", bao: "爆牌", dealer_bao: "补爆窗口", draw_result: "黄庄查叫",
+  };
+  const ACTION_DETAIL = { self_draw: "自摸", discard: "点炮" };
+  const ROUND_REASON = { hu: "胡牌", draw: "黄庄", aborted: "中断" };
+  const PATTERN_LABEL = {
+    qia_hu: "恰胡", luan_hu: "乱胡", self_draw: "自摸", red_hu: "红胡", black_hu: "黑胡",
+    gui: "归", circle: "圈", air_fly: "空中飞", three_long_four_kan: "三拢四坎", three_zhao: "三招胡",
+    tian_hu: "天胡", di_hu: "地胡", water_drift: "水上漂", sea_bottom: "海底捞",
+    sea_bottom_pao: "海底炮", whole_hu_double: "整胡翻倍",
+    bao_pai_1: "爆牌×1", bao_pai_2: "爆牌×2", bao_pai_3: "爆牌×3",
+    kun_hu: "昆胡", red_bottom: "红底", hall_bottom_gui: "堂底归",
+    qr_code: "二维码", black_opening: "黑摆", check_extra: "查叫加番",
+  };
+  const PATTERN_DESC = {
+    qia_hu: "胡息为 10 的整数倍", luan_hu: "胡息为 0", self_draw: "自摸胡牌",
+    red_hu: "红牌不少于 10 张", black_hu: "全手无红牌", gui: "每个招/垅 2 番",
+    circle: "圈牌成坎或垅", air_fly: "行牌中自摸", three_long_four_kan: "三拢四坎特殊胡，只计垅/坎胡息",
+    three_zhao: "三招胡特殊胡，只计三个招的胡息", tian_hu: "庄家第 21 张自摸", di_hu: "闲家胡庄家首张弃牌",
+    water_drift: "胡到行牌阶段牌堆第一张", sea_bottom: "胡到牌堆最后一张",
+    sea_bottom_pao: "牌堆为 0 时胡他家舍牌", whole_hu_double: "胡息为 10 的整数倍，赢分×2",
+    bao_pai_1: "本局 1 家爆牌，任意胡牌者 +2", bao_pai_2: "本局 2 家爆牌，任意胡牌者 +4",
+    bao_pai_3: "本局 3 家爆牌，任意胡牌者 +8", kun_hu: "除将牌外每列都有胡息",
+    red_bottom: "底牌为红牌", hall_bottom_gui: "招/垅与底牌同牌面",
+    qr_code: "胡牌中含二维码牌", black_opening: "黑摆，按固定分计",
+    check_extra: "黄庄查叫的查双与底牌附加番",
+  };
+  const REGION_LABEL = { 1: "泸州大贰", 2: "兴文大贰" };
+  const BASE_MODE_LABEL = { 1: "加底", 2: "不加底" };
+  const QIA_LUAN_LABEL = { 1: "默认恰乱", 2: "恰五乱六", 3: "恰八乱八", 4: "恰八乱十" };
+  const BOTTOM_REVEAL_LABEL = { 1: "开局翻", 2: "结束翻" };
+  const SPECIAL_PLAY_LABEL = {
+    3: "三垅四坎", 4: "归", 5: "三招胡", 6: "圈", 7: "空中飞", 8: "黑摆",
+    9: "昆四番", 10: "红底", 11: "堂底归", 12: "二维码", 13: "血战",
+    15: "整胡翻倍", 16: "查叫",
+  };
+
+  // renderRoundRules 展示本局开始时的房间设置快照；历史局无快照时降级提示。
+  function renderRoundRules(round) {
+    const rules = round.rules;
+    if (!rules) {
+      return `<div class="settle-card"><h4>房间设置</h4>
+        <div class="settle-step">历史牌局未记录房间设置</div></div>`;
+    }
+    const specials = (rules.special_plays || []).map((play) =>
+      `<span class="chip">${esc(SPECIAL_PLAY_LABEL[play] || "玩法 " + play)}</span>`);
+    const baseMode = rules.region === 2 ? "" : `（${esc(BASE_MODE_LABEL[rules.base_mode] || "未知")}）`;
+    return `<div class="settle-card">
+      <h4>房间设置</h4>
+      <div class="kv">
+        <div><b>模式</b>${esc(rules.game_mode || "-")}</div>
+        <div><b>局数</b>${rules.rounds || "-"}</div>
+        <div><b>地区</b>${esc(REGION_LABEL[rules.region] || "未知")}</div>
+        <div><b>人数</b>${rules.max_players || "-"}</div>
+        <div><b>底分</b>${rules.base_score || "-"}${baseMode}</div>
+        <div><b>封顶</b>${rules.cap || "不限"}</div>
+        ${rules.region === 2 ? "" : `<div><b>恰乱</b>${esc(QIA_LUAN_LABEL[rules.qia_luan] || "未知")}</div>`}
+        <div><b>自摸翻倍</b>${rules.self_draw_double ? "是" : "否"}</div>
+        <div><b>放炮包赔</b>${rules.discard_pay_all ? "是" : "否"}</div>
+        <div><b>底牌翻开</b>${esc(BOTTOM_REVEAL_LABEL[rules.bottom_reveal] || "未开启")}</div>
+      </div>
+      <div class="chips">${specials.length ? specials.join("") : `<span class="muted">未开启特殊玩法</span>`}</div>
+    </div>`;
+  }
+
+  function labelOf(map, key, fallback) {
+    if (!key) return fallback || "-";
+    return map[key] || key;
+  }
+
+  function fmtSigned(value) {
+    const num = Number(value || 0);
+    return (num > 0 ? "+" : "") + num;
+  }
+
+  // 倍率连乘：value<=1 不改变，尚无贡献时直接取 value。
+  function multiplyFan(acc, value) {
+    if (value <= 1) return acc;
+    return acc === 0 ? value : acc * value;
+  }
+
+  // patternItems 聚合名堂倍数：同一名堂多次出现按倍数连乘，patterns 中未计倍的项补 0 倍。
+  function patternItems(settle) {
+    const items = Array.isArray(settle.fan_details) ? settle.fan_details : [];
+    const order = [];
+    const mults = new Map();
+    items.forEach((item) => {
+      const key = String(item.pattern);
+      if (!mults.has(key)) {
+        order.push(key);
+        mults.set(key, 0);
+      }
+      mults.set(key, multiplyFan(mults.get(key), Number(item.fan || 0)));
+    });
+    // 黑摆固定 0 倍按封顶计分；其余没有单项倍数的历史数据倍数未知。
+    const zeroKnown = settle.special === "black_opening";
+    (settle.patterns || []).forEach((pattern) => {
+      const key = String(pattern);
+      if (!mults.has(key)) {
+        order.push(key);
+        mults.set(key, items.length || zeroKnown ? 0 : null);
+      }
+    });
+    return order.map((key) => ({
+      key,
+      label: labelOf(PATTERN_LABEL, key),
+      fan: mults.get(key),
+      desc: PATTERN_DESC[key] || "特殊胡型，不计倍数",
+    }));
+  }
+
+  function fanText(fan) {
+    if (fan === null || fan === undefined) return "-";
+    return "×" + (fan > 0 ? fan : 1);
+  }
+
+  function patternChips(settle) {
+    return patternItems(settle).map((item) =>
+      `<span class="chip">${esc(item.label)} ${fanText(item.fan)}</span>`
+    ).join("");
+  }
+
+  // patternTable 是名堂明细表：0 倍特殊胡型也列出，说明文案仅用于展示。
+  function patternTable(settle) {
+    const items = patternItems(settle);
+    if (!items.length) return "";
+    const known = items.filter((item) => item.fan !== null);
+    const product = known.reduce((acc, item) => acc * (item.fan > 0 ? item.fan : 1), 1);
+    const total = Number(settle.fan || 0);
+    const totalMult = total > 0 ? total : 1;
+    let note = "与合计倍数一致";
+    if (known.length !== items.length) note = "部分名堂倍数未知";
+    else if (product !== totalMult) note = "与合计倍数不一致，请核查";
+    const rows = items.map((item) => `<tr>
+        <td>${esc(item.label)}</td>
+        <td class="num">${fanText(item.fan)}</td>
+        <td class="muted">${esc(item.desc)}</td></tr>`).join("");
+    return `<div class="settle-step">名堂明细</div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>名堂</th><th class="num">倍数</th><th>说明</th></tr></thead>
+        <tbody>${rows}<tr><td>合计</td><td class="num">${fanText(total)}</td><td class="muted">${esc(note)}</td></tr></tbody>
+      </table></div>`;
+  }
+
+  function huDetailTable(settle) {
+    const details = Array.isArray(settle.hu_details) ? settle.hu_details : [];
+    if (!details.length) {
+      if (settle.special === "black_opening") {
+        return `<div class="settle-step">黑摆为起手特殊胡，按固定分计，不计逐列胡息。</div>`;
+      }
+      return "";
+    }
+    const sum = details.reduce((acc, item) => acc + Number(item.hu || 0), 0);
+    const rows = details.map((item) => `<tr>
+        <td>${esc(item.kind || "-")}</td><td>${esc(fmtCards(item.cards))}</td>
+        <td class="num">${item.hu}</td></tr>`).join("");
+    const note = sum === Number(settle.hu_shu || 0) ? "与胡息一致" : "与胡息不一致，请核查";
+    return `<div class="settle-step">胡息构成</div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>牌型</th><th>牌</th><th class="num">胡息</th></tr></thead>
+        <tbody>${rows}<tr><td>合计</td><td class="muted">${esc(note)}</td><td class="num">${sum}</td></tr></tbody>
+      </table></div>`;
+  }
+
+  // renderReadyDetails 展示查叫的逐座位明细：最佳听口、胡息、倍数与单家赔付。
+  // 历史牌局没有 ready_details 时返回空串，由调用方退回旧展示。
+  function renderReadyDetails(settle, players) {
+    const details = Array.isArray(settle.ready_details) ? settle.ready_details : [];
+    if (!details.length) return "";
+    const nameOf = (seat) => {
+      const player = players.find((item) => Number(item.seat) === Number(seat));
+      const nick = player && (player.nickname || player.user_id);
+      return `${seat} 号位${nick ? "（" + esc(nick) + "）" : ""}`;
+    };
+    const ting = details.filter((item) => item.ting);
+    const payers = details.filter((item) => !item.ting && !item.out);
+    const rows = details.map((item) => {
+      let status = `<span class="badge">未下叫</span>`;
+      if (item.out) status = `<span class="badge off">已退出</span>`;
+      else if (item.ting) status = `<span class="badge on">下叫</span>`;
+      return `<tr>
+          <td>${nameOf(item.seat)}</td>
+          <td>${status}</td>
+          <td>${item.ting ? esc(fmtCards(item.win_card)) : "-"}</td>
+          <td class="num">${item.ting ? item.hu_shu : "-"}</td>
+          <td class="num">${item.ting ? fanText(Number(item.fan || 0)) : "-"}</td>
+          <td class="num">${item.ting ? item.points : "-"}</td>
+          <td class="num">${fmtSigned(item.delta)}</td>
+        </tr>`;
+    }).join("");
+    // 每个下叫座位展开名堂与胡息构成，便于核对倍数来源。
+    const expanded = ting.map((item) => `<div class="settle-step">${nameOf(item.seat)} 下叫牌 ${esc(fmtCards(item.win_card))} · 胡息 ${item.hu_shu} · 单家 ${item.points} 分</div>
+        <div class="chips">${patternChips(item) || `<span class="muted">无附加名堂</span>`}</div>
+        ${huDetailTable({ hu_details: item.hu_details, hu_shu: item.hu_shu, special: "" })}`).join("");
+    const payLines = payers.length
+      ? ting.map((item) => `<div class="settle-step">${payers.map((payer) => payer.seat + " 号位").join("、")} 各赔 ${item.seat} 号位 ${item.points} 分</div>`).join("")
+      : "";
+    return `<div class="settle-step">查叫明细</div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>座位</th><th>状态</th><th>下叫牌</th><th class="num">胡息</th><th class="num">倍数</th><th class="num">单家赔付</th><th class="num">本项得失</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>
+      ${expanded}${payLines}`;
+  }
+
+  function renderSettle(settle, players) {
+    const seatLabel = (seat) => {
+      if (seat === undefined || seat === null || Number(seat) < 0) return "-";
+      const player = players.find((item) => Number(item.seat) === Number(seat));
+      const nick = player && (player.nickname || player.user_id);
+      return `${seat} 号位${nick ? "（" + esc(nick) + "）" : ""}`;
+    };
+    const deltas = (settle.deltas || []).map((delta, seat) => {
+      const player = players.find((item) => Number(item.seat) === seat);
+      const name = player ? (player.nickname || player.user_id) : seat + " 号位";
+      return `<span class="chip ${Number(delta) > 0 ? "win" : ""}">${esc(name)} ${fmtSigned(delta)}</span>`;
+    }).join("");
+    const title = settle.reason === "draw"
+      ? "黄庄查叫"
+      : (settle.win_type === "discard" ? "点炮胡" : "自摸胡");
+    let body = "";
+    if (settle.reason === "draw") {
+      const ting = (settle.ting_seats || []);
+      body = `<div class="kv">
+          <div><b>下叫座位</b>${ting.length ? ting.map((seat) => seat + " 号位").join("、") : "无人下叫"}</div>
+          <div><b>赔付</b></div>
+        </div>
+        ${renderReadyDetails(settle, players)}
+        <div class="chips">${deltas || `<span class="muted">本局无得失分</span>`}</div>`;
+    } else {
+      const base = Number(settle.base || 0);
+      const fan = Number(settle.fan || 0);
+      const points = Number(settle.points || 0);
+      const cap = Number(settle.cap || 0);
+      const mult = fan > 0 ? fan : 1;
+      const raw = base * mult;
+      let step;
+      if (settle.special === "black_opening") {
+        step = `黑摆固定分：封顶 ${cap || "-"} ÷ 8 = ${points}`;
+      } else {
+        step = `${base} × ${mult} = ${raw}`;
+        if (cap > 0 && raw >= cap) step += `，超过封顶 ${cap}，按 ${points} 计`;
+        else step += `，单家 ${points}`;
+      }
+      if (settle.win_type === "discard" && settle.discard_pay_all) step += "；放炮包三家";
+      body = `<div class="kv">
+          <div><b>赢家</b>${seatLabel(settle.winner_seat)}</div>
+          <div><b>点炮</b>${settle.win_type === "discard" ? seatLabel(settle.discarder_seat) : "—（自摸）"}</div>
+          <div><b>胡息</b>${settle.hu_shu}${settle.tier ? "（" + esc(settle.tier) + "档）" : ""}</div>
+          <div><b>红牌</b>${settle.red_count} 张</div>
+          <div><b>合计倍数</b>${fanText(fan)}</div>
+          <div><b>单家得分</b>${points}</div>
+          <div><b>封顶</b>${cap || "不限"}</div>
+        </div>
+        ${huDetailTable(settle)}
+        ${patternTable(settle)}
+        ${renderReadyDetails(settle, players)}
+        <div class="settle-step">算分过程：${step}</div>
+        <div class="chips">${deltas || `<span class="muted">本局无得失分</span>`}</div>`;
+    }
+    return `<div class="settle-card"><h4>结算 #${settle.seq} · ${title}</h4>${body}</div>`;
+  }
+
+  function renderSettles(round) {
+    const settles = Array.isArray(round.settles) ? round.settles : [];
+    if (!settles.length) {
+      return `<div class="muted">该局无结算明细（历史数据或中断局）。</div>`;
+    }
+    const players = round.players || [];
+    return settles.map((settle) => renderSettle(settle, players)).join("");
+  }
+
   async function loadRounds(page) {
     try {
       const query = state.rounds;
@@ -1013,7 +1292,7 @@
           <td>${esc(round.room_id)}</td>
           <td>${esc(round.game_mode || "-")}</td>
           <td>${round.round_no}/${round.rounds_total}</td>
-          <td>${esc(round.reason || "-")}</td>
+          <td>${esc(labelOf(ROUND_REASON, round.reason))}</td>
           <td>${round.winner_seat > 0 ? round.winner_seat + " 号位" : "-"}</td>
           <td>${playerChips(round.players)}</td>
           <td class="num">${round.player_count || 0}</td>
@@ -1041,28 +1320,36 @@
           <div><b>房号</b>${esc(round.room_id)}</div>
           <div><b>模式</b>${esc(round.game_mode)}</div>
           <div><b>局数</b>${round.round_no}/${round.rounds_total}</div>
-          <div><b>结束原因</b>${esc(round.reason)}</div>
+          <div><b>结束原因</b>${esc(labelOf(ROUND_REASON, round.reason))}</div>
           <div><b>庄家座位</b>${round.dealer_seat}</div>
           <div><b>赢家座位</b>${round.winner_seat}</div>
           <div><b>点炮座位</b>${round.discarder_seat}</div>
           <div><b>胡数</b>${round.hu_shu}</div>
-          <div><b>特殊牌型</b>${esc(round.special || "-")}</div>
-          <div><b>包牌</b>${esc(round.bao_type || "-")}</div>
+          <div><b>特殊牌型</b>${esc(labelOf(PATTERN_LABEL, round.special))}</div>
           <div><b>开始</b>${fmtTime(round.started_at)}</div>
           <div><b>结束</b>${fmtTime(round.finished_at)}</div>
         </div>
+        ${renderRoundRules(round)}
+        <h3>结算信息</h3>
+        ${renderSettles(round)}
         <h3>玩家得分</h3>
-        <table><thead><tr><th>座位</th><th>用户</th><th>昵称</th><th class="num">本局</th><th class="num">场累计</th><th>胜者</th></tr></thead>
-          <tbody>${players.map((p) => `<tr>
+        <table><thead><tr><th>座位</th><th>用户</th><th>昵称</th><th>身份</th><th class="num">本局</th><th class="num">场累计</th></tr></thead>
+          <tbody>${players.map((p) => {
+            const roles = [];
+            if (Number(p.seat) === Number(round.dealer_seat)) roles.push("庄家");
+            if (Number(p.seat) === Number(round.winner_seat)) roles.push("赢家");
+            if (Number(p.seat) === Number(round.discarder_seat)) roles.push("点炮");
+            return `<tr>
             <td>${p.seat}</td><td>${esc(p.user_id)}</td><td>${esc(p.nickname)}</td>
+            <td>${roles.join(" / ") || "-"}</td>
             <td class="num">${Number(p.delta) > 0 ? "+" : ""}${p.delta}</td>
-            <td class="num">${p.match_total}</td>
-            <td>${p.is_winner ? "是" : ""}</td></tr>`).join("")}</tbody></table>
+            <td class="num">${p.match_total}</td></tr>`;
+          }).join("")}</tbody></table>
         <h3>行牌记录（${actions.length}${actions.length > shown.length ? "，仅展示前 " + shown.length + " 条" : ""}）</h3>
         <div class="table-wrap"><table><thead><tr><th>#</th><th>类型</th><th>座位</th><th>来源</th><th>牌</th><th>详情</th></tr></thead>
           <tbody>${shown.map((a) => `<tr>
-            <td>${a.seq}</td><td>${esc(a.type)}</td><td>${a.seat}</td><td>${a.source_seat}</td>
-            <td>${esc(fmtCards(a.cards))}</td><td>${esc(a.detail)}</td></tr>`).join("")}</tbody></table></div>`;
+            <td>${a.seq}</td><td>${esc(labelOf(ACTION_TYPE, a.type))}</td><td>${a.seat}</td><td>${a.source_seat}</td>
+            <td>${esc(fmtCards(a.cards))}</td><td>${esc(labelOf(ACTION_DETAIL, a.detail, a.detail || "-"))}</td></tr>`).join("")}</tbody></table></div>`;
     } catch (err) {
       if (err.message !== "unauthorized") toast(err.message);
     }

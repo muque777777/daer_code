@@ -16,6 +16,9 @@ func TestPersistStateRoundTrip(t *testing.T) {
 		engine.ExpireDeclare(time.Now().Add(time.Hour))
 	}
 
+	engine.Player(0).TanDaActive = true
+	engine.Player(0).TanDaMinFan = 3
+
 	exported := engine.ExportState()
 	data, err := json.Marshal(exported)
 	if err != nil {

@@ -477,7 +477,10 @@ func (s *Session) dispatchRoom(frame protocol.Frame) error {
 		if body.Join == nil {
 			return errMalformedFrame
 		}
-		err = s.router.Join(s.ctx, s, body.Join.GetRoomId(), body.Join.GetLat(), body.Join.GetLng())
+		err = s.router.Join(s.ctx, s, body.Join.GetRoomId(), body.Join.GetLat(), body.Join.GetLng(), room.JoinInfo{
+			Source:          body.Join.GetJoinSource(),
+			InviterNickname: body.Join.GetInviterNickname(),
+		})
 	case *daerapi.RoomCmd_Leave:
 		if body.Leave == nil {
 			return errMalformedFrame
@@ -499,6 +502,12 @@ func (s *Session) dispatchRoom(frame protocol.Frame) error {
 		}
 		err = s.router.VoteDissolve(s.ctx, s, body.VoteDissolve.GetRoomId(),
 			body.VoteDissolve.GetAgree(), cmd.GetClientMsgId())
+	case *daerapi.RoomCmd_VoteKick:
+		if body.VoteKick == nil {
+			return errMalformedFrame
+		}
+		err = s.router.VoteKick(s.ctx, s, body.VoteKick.GetRoomId(),
+			body.VoteKick.GetTargetUserId(), body.VoteKick.GetAgree(), cmd.GetClientMsgId())
 	case *daerapi.RoomCmd_LocationConfirm:
 		err = s.router.LocationConfirm(s.ctx, s, cmd.GetClientMsgId())
 	case *daerapi.RoomCmd_Resync:

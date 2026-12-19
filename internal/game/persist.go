@@ -34,6 +34,8 @@ type PlayerPersist struct {
 	Out              bool
 	Bao              bool
 	DeclareResponded bool
+	TanDaActive      bool
+	TanDaMinFan      int
 
 	LastDraw       Card
 	DealtQuads     []CardFlag
@@ -70,7 +72,8 @@ type ClaimPersist struct {
 	Pending         []SeatClaimOptions
 	Claims          []SeatClaim
 	Responded       []SeatBool
-	ExpiryNano      int64
+	Deadlines       []SeatDeadline
+	Renewals        int
 	TimeoutNano     int64
 }
 
@@ -78,8 +81,11 @@ type DeclarePersist struct {
 	Stage            DeclareStage
 	ExpiryNano       int64
 	TimeoutNano      int64
+	SpecialQueue     []int
 	SpecialPending   []int
 	BaoPending       []int
+	BaoDeadlines     []SeatDeadline
+	BaoRenewals      int
 	BonusDue         []int
 	DealerBaoPending bool
 }
@@ -115,6 +121,12 @@ type SeatClaim struct {
 	Claim Claim
 }
 
+// SeatDeadline 记录一个座位的独立截止时间，用于持久化每人的倒计时。
+type SeatDeadline struct {
+	Seat         int
+	DeadlineNano int64
+}
+
 // ExportState 导出当前引擎状态；导出过程不修改引擎。
 func (e *Engine) ExportState() PersistState {
 	state := PersistState{
@@ -144,15 +156,19 @@ func (e *Engine) ExportState() PersistState {
 		Claim: ClaimPersist{
 			LastDiscard:     cloneCards(e.claim.lastDiscard),
 			LastDiscardSeat: e.claim.lastDiscardSeat,
-			ExpiryNano:      timeToNano(e.claim.expiry),
+			Deadlines:       seatDeadlines(e.claim.deadlines),
+			Renewals:        e.claim.renewals,
 			TimeoutNano:     int64(e.claim.timeout),
 		},
 		Declare: DeclarePersist{
 			Stage:            e.declare.stage,
 			ExpiryNano:       timeToNano(e.declare.expiry),
 			TimeoutNano:      int64(e.declare.timeout),
+			SpecialQueue:     append([]int(nil), e.declare.specialQueue...),
 			SpecialPending:   seatList(e.declare.specialPending),
 			BaoPending:       seatList(e.declare.baoPending),
+			BaoDeadlines:     seatDeadlines(e.declare.baoDeadlines),
+			BaoRenewals:      e.declare.baoRenewals,
 			BonusDue:         seatList(e.declare.bonusDue),
 			DealerBaoPending: e.declare.dealerBaoPending,
 		},
@@ -185,6 +201,8 @@ func (e *Engine) ExportState() PersistState {
 			Out:              p.Out,
 			Bao:              p.Bao,
 			DeclareResponded: p.DeclareResponded,
+			TanDaActive:      p.TanDaActive,
+			TanDaMinFan:      p.TanDaMinFan,
 			LastDraw:         p.lastDraw,
 			DealtQuads:       cardFlags(p.dealtQuads),
 			LongCandidates:   cardFlags(p.longCandidates),
@@ -255,6 +273,8 @@ func RestoreEngine(state PersistState) (*Engine, error) {
 			Out:              persisted.Out,
 			Bao:              persisted.Bao,
 			DeclareResponded: persisted.DeclareResponded,
+			TanDaActive:      persisted.TanDaActive,
+			TanDaMinFan:      persisted.TanDaMinFan,
 			lastDraw:         persisted.LastDraw,
 			dealtQuads:       flagMap(persisted.DealtQuads),
 			longCandidates:   flagMap(persisted.LongCandidates),
@@ -291,7 +311,8 @@ func RestoreEngine(state PersistState) (*Engine, error) {
 		pending:         make(map[int]ClaimOptions, len(state.Claim.Pending)),
 		claims:          make(map[int]Claim, len(state.Claim.Claims)),
 		responded:       make(map[int]bool, len(state.Claim.Responded)),
-		expiry:          nanoToTime(state.Claim.ExpiryNano),
+		deadlines:       deadlineMap(state.Claim.Deadlines),
+		renewals:        state.Claim.Renewals,
 		timeout:         time.Duration(state.Claim.TimeoutNano),
 	}
 	for _, item := range state.Claim.Pending {
@@ -307,10 +328,49 @@ func RestoreEngine(state PersistState) (*Engine, error) {
 		stage:            state.Declare.Stage,
 		expiry:           nanoToTime(state.Declare.ExpiryNano),
 		timeout:          time.Duration(state.Declare.TimeoutNano),
+		specialQueue:     append([]int(nil), state.Declare.SpecialQueue...),
 		specialPending:   seatSet(state.Declare.SpecialPending),
 		baoPending:       seatSet(state.Declare.BaoPending),
+		baoDeadlines:     deadlineMap(state.Declare.BaoDeadlines),
+		baoRenewals:      state.Declare.BaoRenewals,
 		bonusDue:         seatSet(state.Declare.BonusDue),
 		dealerBaoPending: state.Declare.DealerBaoPending,
+	}
+	// 兼容旧快照：摆牌改为串行后，缺少队列时按庄家顺序补齐并只保留队头待表态。
+	if engine.declare.stage == DeclareStageSpecial && len(engine.declare.specialQueue) == 0 && len(engine.declare.specialPending) > 0 {
+		queue := make([]int, 0, len(engine.declare.specialPending))
+		seat := engine.dealer
+		for range engine.players {
+			if engine.declare.specialPending[seat] {
+				queue = append(queue, seat)
+			}
+			seat = engine.nextActive(seat)
+			if seat < 0 {
+				break
+			}
+		}
+		engine.declare.specialQueue = queue
+		if len(queue) > 0 {
+			engine.declare.specialPending = map[int]bool{queue[0]: true}
+		}
+	}
+	// 兼容旧快照：缺少每人独立倒计时时按当前时限重新武装。
+	if engine.turn.phase == PhaseClaiming && engine.claim.timeout > 0 && len(engine.claim.deadlines) == 0 {
+		deadline := time.Now().Add(engine.claim.timeout)
+		engine.claim.deadlines = make(map[int]time.Time, len(engine.claim.pending))
+		for seat := range engine.claim.pending {
+			if !engine.claim.responded[seat] {
+				engine.claim.deadlines[seat] = deadline
+			}
+		}
+	}
+	if engine.turn.phase == PhaseDeclaring && engine.declare.stage == DeclareStageBao &&
+		engine.declare.timeout > 0 && len(engine.declare.baoDeadlines) == 0 {
+		deadline := time.Now().Add(engine.declare.timeout)
+		engine.declare.baoDeadlines = make(map[int]time.Time, len(engine.declare.baoPending))
+		for seat := range engine.declare.baoPending {
+			engine.declare.baoDeadlines[seat] = deadline
+		}
 	}
 	engine.settle = settleState{
 		bottomCard:  state.Settle.BottomCard,
@@ -335,11 +395,29 @@ func (e *Engine) ResumeAfterRecovery(now time.Time) {
 		}
 	case PhaseClaiming:
 		if e.claim.timeout > 0 {
-			e.claim.expiry = now.Add(e.claim.timeout)
+			deadline := now.Add(e.claim.timeout)
+			e.claim.deadlines = make(map[int]time.Time, len(e.claim.pending))
+			for seat := range e.claim.pending {
+				if e.claim.responded[seat] {
+					continue
+				}
+				e.claim.deadlines[seat] = deadline
+			}
+			e.claim.renewals = 0
 		}
 	case PhaseDeclaring:
 		if e.declare.timeout > 0 {
-			e.declare.expiry = now.Add(e.declare.timeout)
+			switch e.declare.stage {
+			case DeclareStageSpecial:
+				e.declare.expiry = now.Add(e.declare.timeout)
+			case DeclareStageBao:
+				deadline := now.Add(e.declare.timeout)
+				e.declare.baoDeadlines = make(map[int]time.Time, len(e.declare.baoPending))
+				for seat := range e.declare.baoPending {
+					e.declare.baoDeadlines[seat] = deadline
+				}
+				e.declare.baoRenewals = 0
+			}
 		}
 	case PhaseDealerBao:
 		if e.declare.timeout > 0 {
@@ -368,6 +446,29 @@ func seatSet(seats []int) map[int]bool {
 		values[seat] = true
 	}
 	return values
+}
+
+func seatDeadlines(values map[int]time.Time) []SeatDeadline {
+	if len(values) == 0 {
+		return nil
+	}
+	list := make([]SeatDeadline, 0, len(values))
+	for seat, deadline := range values {
+		list = append(list, SeatDeadline{Seat: seat, DeadlineNano: timeToNano(deadline)})
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Seat < list[j].Seat })
+	return list
+}
+
+func deadlineMap(values []SeatDeadline) map[int]time.Time {
+	if len(values) == 0 {
+		return nil
+	}
+	deadlines := make(map[int]time.Time, len(values))
+	for _, item := range values {
+		deadlines[item.Seat] = nanoToTime(item.DeadlineNano)
+	}
+	return deadlines
 }
 
 func timeToNano(t time.Time) int64 {

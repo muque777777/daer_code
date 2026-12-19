@@ -67,12 +67,8 @@ func (e *Engine) DeclareSpecial(seat int) error {
 	delete(e.declare.specialPending, seat)
 	e.players[seat].DeclareResponded = true
 	e.recordAction("special", seat, nil, -1, "摆牌")
-	// 黑摆按封顶固定分结算，不挂天爆等爆牌名堂；三拢四坎仍按天爆计番。
-	bao := "天爆"
-	if special == SpecialWinBlackOpening {
-		bao = ""
-	}
-	e.finishHu(seat, -1, WinSelfDraw, 0, special, bao, nil)
+	// 黑摆按封顶固定分结算；三拢四坎只按垅/坎的胡息计分。
+	e.finishHu(seat, -1, WinSelfDraw, 0, special, nil)
 	return nil
 }
 
@@ -90,7 +86,7 @@ func (e *Engine) DeclineSpecial(seat int) error {
 	delete(e.declare.specialPending, seat)
 	e.players[seat].DeclareResponded = true
 	e.recordAction("pass", seat, nil, -1, "放弃摆牌")
-	e.advanceDeclare()
+	e.promoteSpecial()
 	return nil
 }
 
@@ -130,7 +126,9 @@ func (e *Engine) DeclareBao(seat int) error {
 	p.Bao = true
 	p.DeclareResponded = true
 	delete(e.declare.baoPending, seat)
+	delete(e.declare.baoDeadlines, seat)
 	e.recordAction("bao", seat, nil, -1, "爆牌")
+	e.renewBaoDeadlines(seat)
 	e.advanceDeclare()
 	return nil
 }
@@ -159,33 +157,56 @@ func (e *Engine) DeclineBao(seat int) error {
 	p := e.players[seat]
 	p.DeclareResponded = true
 	delete(e.declare.baoPending, seat)
+	delete(e.declare.baoDeadlines, seat)
 	e.recordAction("pass", seat, nil, -1, "放弃爆牌")
+	e.renewBaoDeadlines(seat)
 	e.advanceDeclare()
 	return nil
 }
 
-// ExpireDeclare 声明阶段超时：等待中的座位统一按“过”处理，并推进到下一子阶段。
+// ExpireDeclare 声明阶段超时：摆牌按队头逐个超时；爆牌只处理各自已到期的座位。
 func (e *Engine) ExpireDeclare(now time.Time) bool {
-	if e.turn.phase != PhaseDeclaring || e.declare.expiry.IsZero() || now.Before(e.declare.expiry) {
+	if e.turn.phase != PhaseDeclaring {
 		return false
 	}
 	switch e.declare.stage {
 	case DeclareStageSpecial:
-		for seat := range e.declare.specialPending {
-			e.recordAction("pass", seat, nil, -1, "摆牌超时按过")
-			delete(e.declare.specialPending, seat)
+		if e.declare.expiry.IsZero() || now.Before(e.declare.expiry) {
+			return false
 		}
+		head := -1
+		for seat := range e.declare.specialPending {
+			head = seat
+		}
+		if head < 0 {
+			return false
+		}
+		delete(e.declare.specialPending, head)
+		e.players[head].DeclareResponded = true
+		e.recordAction("pass", head, nil, -1, "摆牌超时按过")
+		e.promoteSpecial()
+		return true
 	case DeclareStageBao:
+		expired := false
 		for seat := range e.declare.baoPending {
+			deadline, ok := e.declare.baoDeadlines[seat]
+			if !ok || now.Before(deadline) {
+				continue
+			}
 			e.players[seat].DeclareResponded = true
 			e.recordAction("pass", seat, nil, -1, "爆牌超时按过")
 			delete(e.declare.baoPending, seat)
+			delete(e.declare.baoDeadlines, seat)
+			expired = true
 		}
+		if !expired {
+			return false
+		}
+		e.advanceDeclare()
+		return true
 	default:
 		return false
 	}
-	e.advanceDeclare()
-	return true
 }
 
 // ExpireDealerBao 庄家首舍后的补爆窗口超时：按过处理，直接轮到下家。
@@ -203,7 +224,8 @@ func (e *Engine) ExpireDealerBao(now time.Time) bool {
 	return true
 }
 
-// collectLongBonusSeats 返回已示众垅数 ≥ 2、需要补摸一张的座位。
+// collectLongBonusSeats 返回累计垅数 ≥ 2、需要补牌的座位。
+// 每个垅只有第一个不补，第二个及以后各补摸一张；实际补牌张数在 runLongBonus 中按累计垅数计算。
 func (e *Engine) collectLongBonusSeats() map[int]bool {
 	due := make(map[int]bool)
 	for _, p := range e.players {
@@ -216,8 +238,9 @@ func (e *Engine) collectLongBonusSeats() map[int]bool {
 
 // beginSpecialStage 进入摆牌子阶段；seats 为 nil 时检查全部座位，
 // 否则只复判指定座位（双垅补牌后的玩家）。返回是否存在待表态座位。
+// 可摆牌的座位按“庄家 → 下家 → 再下家”的顺序串行询问，庄家优先。
 func (e *Engine) beginSpecialStage(seats map[int]bool) bool {
-	pending := make(map[int]bool)
+	eligible := make(map[int]bool)
 	for _, p := range e.players {
 		if p.Out {
 			continue
@@ -226,18 +249,51 @@ func (e *Engine) beginSpecialStage(seats map[int]bool) bool {
 			continue
 		}
 		if e.canDeclareSpecial(p.Seat) {
-			pending[p.Seat] = true
+			eligible[p.Seat] = true
+		}
+	}
+	queue := make([]int, 0, len(eligible))
+	seat := e.dealer
+	for range e.players {
+		if eligible[seat] {
+			queue = append(queue, seat)
+		}
+		seat = e.nextActive(seat)
+		if seat < 0 {
+			break
 		}
 	}
 	e.declare.stage = DeclareStageSpecial
-	e.declare.specialPending = pending
-	return len(pending) > 0
+	e.declare.specialQueue = queue
+	if len(queue) == 0 {
+		e.declare.specialPending = nil
+		return false
+	}
+	e.declare.specialPending = map[int]bool{queue[0]: true}
+	return true
+}
+
+// promoteSpecial 把摆牌队列推进到下一位；队列清空后继续补牌/爆牌流程。
+func (e *Engine) promoteSpecial() {
+	if len(e.declare.specialQueue) > 0 {
+		e.declare.specialQueue = e.declare.specialQueue[1:]
+	}
+	if len(e.declare.specialQueue) > 0 {
+		e.declare.specialPending = map[int]bool{e.declare.specialQueue[0]: true}
+		e.armDeclareDeadline()
+		return
+	}
+	e.declare.specialPending = nil
+	e.advanceDeclare()
 }
 
 // beginBaoStage 进入爆牌子阶段，只对已下叫且尚未爆牌的座位发起询问。
+// 每个座位各自计时，互不连带。
 func (e *Engine) beginBaoStage() {
 	e.declare.stage = DeclareStageBao
+	e.declare.expiry = time.Time{}
 	e.declare.specialPending = nil
+	e.declare.specialQueue = nil
 	pending := make(map[int]bool)
 	for _, p := range e.players {
 		if p.Out || p.Bao {
@@ -248,36 +304,52 @@ func (e *Engine) beginBaoStage() {
 		}
 	}
 	e.declare.baoPending = pending
+	e.declare.baoDeadlines = make(map[int]time.Time, len(pending))
+	e.declare.baoRenewals = 0
+	if e.declare.timeout > 0 {
+		deadline := time.Now().Add(e.declare.timeout)
+		for seat := range pending {
+			e.declare.baoDeadlines[seat] = deadline
+		}
+	}
 }
 
-// runLongBonus 对 bonusDue 中的玩家各补摸一张。
-// 补牌恰好凑成第 4 张时自动示众为垅，并进入下一轮补牌与摆牌复判。
-func (e *Engine) runLongBonus() {
-	next := make(map[int]bool)
+// runLongBonus 为累计垅数 ≥ 2 的玩家补牌：每个垅只有第一个不补，
+// 第二个及以后各补摸一张。补牌恰好凑成第 4 张时自动示众为垅，并为这个新垅继续补牌。
+// 返回实际补过牌的座位，供补牌后复判摆牌。
+func (e *Engine) runLongBonus() map[int]bool {
+	drew := make(map[int]bool)
 	for seat := range e.declare.bonusDue {
 		p := e.players[seat]
-		if p.Out || len(e.turn.wall) == 0 {
+		if p.Out {
 			continue
 		}
-		card, _ := e.drawFromWall()
-		p.Hand = insertHand(p.Hand, card)
-		p.HasEntered = true
-		e.recordAction("draw", seat, []Card{card}, -1, "双垅补牌")
-		if countOf(allCards(p), card) != DeckPerCard {
-			continue
+		// 累计每多一个垅就多补一张；补牌成新垅后 remaining 再加一，直到补完。
+		remaining := declaredLongCount(p) - 1
+		for remaining > 0 && len(e.turn.wall) > 0 {
+			card, _ := e.drawFromWall()
+			p.Hand = insertHand(p.Hand, card)
+			p.HasEntered = true
+			remaining--
+			drew[seat] = true
+			e.recordAction("draw", seat, []Card{card}, -1, "双垅补牌")
+			if countOf(allCards(p), card) != DeckPerCard {
+				continue
+			}
+			if p.dealtQuads == nil {
+				p.dealtQuads = make(map[Card]bool)
+			}
+			p.dealtQuads[card.Face()] = true
+			e.revealLong(p, card)
+			e.recordAction("quad", seat, repeatCards(card, DeckPerCard), -1, "补牌成垅")
+			remaining++
 		}
-		if p.dealtQuads == nil {
-			p.dealtQuads = make(map[Card]bool)
-		}
-		p.dealtQuads[card.Face()] = true
-		e.revealLong(p, card)
-		e.recordAction("quad", seat, repeatCards(card, DeckPerCard), -1, "补牌成垅")
-		next[seat] = true
 	}
-	e.declare.bonusDue = next
+	e.declare.bonusDue = nil
+	return drew
 }
 
-// advanceDeclare 按 摆牌 → 双垅补牌 → 再摆牌 → 爆牌 的顺序推进，
+// advanceDeclare 按 摆牌 → 垅补牌 → 再摆牌 → 爆牌 的顺序推进，
 // 直到出现需要玩家表态的座位或进入庄家首摸。
 func (e *Engine) advanceDeclare() {
 	for {
@@ -294,18 +366,17 @@ func (e *Engine) advanceDeclare() {
 			e.beginBaoStage()
 			continue
 		case DeclareStageLongBonus:
-			e.runLongBonus()
-			if len(e.declare.bonusDue) > 0 {
-				// 补牌形成新垅：先示众（runLongBonus 已完成），再复判摆牌；
-				// 若无人可摆牌，则继续为这些玩家补牌。
-				e.beginSpecialStage(e.declare.bonusDue)
+			drew := e.runLongBonus()
+			if len(drew) > 0 {
+				// 补牌改变了手牌：先复判摆牌（黑摆/三拢四坎），无人可摆再进入爆牌。
+				e.beginSpecialStage(drew)
 				continue
 			}
 			e.beginBaoStage()
 			continue
 		case DeclareStageBao:
 			if len(e.declare.baoPending) > 0 {
-				e.armDeclareDeadline()
+				// 每个座位在 beginBaoStage 时已有独立截止时间，这里不再重置。
 				return
 			}
 			e.finishDeclaring()
@@ -318,11 +389,37 @@ func (e *Engine) advanceDeclare() {
 
 func (e *Engine) armDeclareDeadline() {
 	if e.turn.phase == PhaseDeclaring && e.declare.timeout > 0 &&
-		(e.declare.stage == DeclareStageSpecial || e.declare.stage == DeclareStageBao) {
+		e.declare.stage == DeclareStageSpecial {
 		e.declare.expiry = time.Now().Add(e.declare.timeout)
 		return
 	}
 	e.declare.expiry = time.Time{}
+}
+
+// renewBaoDeadlines 在爆牌窗口内有人表态后，给仍未表态的座位续期，
+// 与响应窗口一致，最多续期两次。
+func (e *Engine) renewBaoDeadlines(actor int) {
+	if e.declare.baoRenewals >= maxResponseRenewals || len(e.declare.baoDeadlines) == 0 {
+		return
+	}
+	now := time.Now()
+	renewed := false
+	for seat := range e.declare.baoPending {
+		if seat == actor {
+			continue
+		}
+		deadline, ok := e.declare.baoDeadlines[seat]
+		if !ok {
+			continue
+		}
+		if next := now.Add(responseRenewGrace); deadline.Before(next) {
+			e.declare.baoDeadlines[seat] = next
+			renewed = true
+		}
+	}
+	if renewed {
+		e.declare.baoRenewals++
+	}
 }
 
 // finishDeclaring 结束开局声明：庄家未爆牌时补摸第 21 张进入手牌；
@@ -333,8 +430,11 @@ func (e *Engine) finishDeclaring() {
 	}
 	e.declare.stage = DeclareStageDone
 	e.declare.expiry = time.Time{}
+	e.declare.specialQueue = nil
 	e.declare.specialPending = nil
 	e.declare.baoPending = nil
+	e.declare.baoDeadlines = nil
+	e.declare.baoRenewals = 0
 	e.declare.bonusDue = nil
 	for _, p := range e.players {
 		e.revealRemainingLongs(p)
@@ -369,6 +469,13 @@ func (e *Engine) dealDealerDraw() {
 	e.turn.inPlayLastWall = len(e.turn.wall) == 0
 	p := e.players[e.dealer]
 	p.Hand = insertHand(p.Hand, card)
+	// 第 21 张恰好凑成第 4 张时按垅处理，供庄家首回合声明垅。
+	if countOf(p.Hand, card) == DeckPerCard {
+		if p.longCandidates == nil {
+			p.longCandidates = make(map[Card]bool)
+		}
+		p.longCandidates[card.Face()] = true
+	}
 	p.lastDraw = card
 	p.HasEntered = true
 	p.baoNext = false
@@ -383,7 +490,7 @@ func (e *Engine) dealDealerDraw() {
 }
 
 // dealDealerDrawPublic 庄家已爆牌：第 21 张公开示众，所有玩家可见并可响应。
-// 庄家自摸时计自摸+天胡+爆胡；闲家胡该牌按庄家点炮结算。
+// 庄家自摸时计自摸+天胡+爆牌×N；闲家胡该牌按庄家点炮结算。
 func (e *Engine) dealDealerDrawPublic() {
 	if len(e.turn.wall) == 0 {
 		e.finishDraw()
@@ -413,7 +520,7 @@ func (e *Engine) dealDealerDrawPublic() {
 }
 
 // revealLong 把一组起手垅移入明牌并清掉待示众标记。
-// 起手垅不补牌，也不计入八块免出的招/垅次数。
+// 垅计入本局累计垅数：第一个垅不补牌，第二垅起每个补摸一张。
 func (e *Engine) revealLong(p *PlayerState, card Card) {
 	if !p.dealtQuads[card.Face()] || countOf(allCards(p), card) != DeckPerCard {
 		delete(p.dealtQuads, card.Face())
@@ -442,7 +549,7 @@ func (e *Engine) revealRemainingLongs(p *PlayerState) {
 	}
 }
 
-// declaredLongCount 统计玩家已示众的垅数。
+// declaredLongCount 统计玩家已示众的垅数，包含起手垅、声明阶段补牌成垅与行牌垅。
 func declaredLongCount(p *PlayerState) int {
 	count := 0
 	for _, meld := range p.Melds {

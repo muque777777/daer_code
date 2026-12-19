@@ -396,11 +396,39 @@ func TestWebSocketHandshakeAndRoomFlow(t *testing.T) {
 	c3 := dialWS(t, baseURL, "t3")
 	c3.hello(uint32(protocol.Version))
 
-	for _, client := range []*wsClient{c2, c3} {
-		client.sendRoom(&daerapi.RoomCmd{Body: &daerapi.RoomCmd_Join{Join: &daerapi.JoinRoomRequest{RoomId: roomID}}})
-		if client.waitRoomFrom(0, func(event *daerapi.RoomEvent) bool { return event.GetSnapshot() != nil }) == nil {
-			t.Fatal("joiner did not receive snapshot")
+	c2.sendRoom(&daerapi.RoomCmd{Body: &daerapi.RoomCmd_Join{Join: &daerapi.JoinRoomRequest{
+		RoomId:          roomID,
+		JoinSource:      daerapi.JoinSource_JOIN_SOURCE_INVITE_LINK,
+		InviterNickname: "user-1",
+	}}})
+	if c2.waitRoomFrom(0, func(event *daerapi.RoomEvent) bool { return event.GetSnapshot() != nil }) == nil {
+		t.Fatal("joiner did not receive snapshot")
+	}
+	c3.sendRoom(&daerapi.RoomCmd{Body: &daerapi.RoomCmd_Join{Join: &daerapi.JoinRoomRequest{RoomId: roomID}}})
+	if c3.waitRoomFrom(0, func(event *daerapi.RoomEvent) bool { return event.GetSnapshot() != nil }) == nil {
+		t.Fatal("joiner did not receive snapshot")
+	}
+
+	// 进房来源经 WS → 房间 → RoomState 广播给全房。
+	if c1.waitRoomFrom(0, func(event *daerapi.RoomEvent) bool {
+		for _, p := range event.GetRoom().GetPlayers() {
+			if p.GetUserId() == "user-2" {
+				return p.GetJoinSource() == daerapi.JoinSource_JOIN_SOURCE_INVITE_LINK && p.GetInviterNickname() == "user-1"
+			}
 		}
+		return false
+	}) == nil {
+		t.Fatal("invite join source was not broadcast")
+	}
+	if c1.waitRoomFrom(0, func(event *daerapi.RoomEvent) bool {
+		for _, p := range event.GetRoom().GetPlayers() {
+			if p.GetUserId() == "user-3" {
+				return p.GetJoinSource() == daerapi.JoinSource_JOIN_SOURCE_ROOM_ID
+			}
+		}
+		return false
+	}) == nil {
+		t.Fatal("room id join source was not broadcast")
 	}
 
 	for _, client := range []*wsClient{c1, c2, c3} {
@@ -461,4 +489,97 @@ func legalDiscard(t *testing.T, hand []*daerapi.Card) *daerapi.Card {
 	}
 	t.Fatal("no legal discard candidate")
 	return nil
+}
+
+// TestWebSocketKickVoteFlow 验证踢人投票从网关路由到房间、再广播结果的完整链路。
+func TestWebSocketKickVoteFlow(t *testing.T) {
+	tickets := &fakeTickets{tickets: map[string]cache.Ticket{
+		"t1": {UserID: "user-1", SessionID: "sess-1"},
+		"t2": {UserID: "user-2", SessionID: "sess-2"},
+		"t3": {UserID: "user-3", SessionID: "sess-3"},
+	}}
+	manager := room.NewManager(room.Options{
+		TickInterval:   10 * time.Millisecond,
+		DeclareTimeout: time.Second,
+		ClaimTimeout:   time.Second,
+		TurnTimeout:    time.Minute,
+	})
+	cfg := gateway.Config{
+		HeartbeatInterval: 0,
+		HelloTimeout:      2 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      2 * time.Second,
+		ResumeWindow:      time.Minute,
+		AllowAllOrigins:   true,
+	}
+	server := httptest.NewServer(gateway.NewServer(cfg, tickets, manager, nil).Handler())
+	defer server.Close()
+	baseURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws"
+
+	c1 := dialWS(t, baseURL, "t1")
+	c1.hello(uint32(protocol.Version))
+	c1.sendRoom(&daerapi.RoomCmd{Body: &daerapi.RoomCmd_Create{Create: &daerapi.CreateRoomRequest{
+		GameMode: "classic",
+		Rounds:   1,
+		Rules:    protoconv.RuleConfigToProto(game.DefaultRuleConfig()),
+	}}})
+	snapshot := c1.waitRoomFrom(0, func(event *daerapi.RoomEvent) bool { return event.GetSnapshot() != nil })
+	if snapshot == nil {
+		t.Fatal("creator did not receive snapshot")
+	}
+	roomID := snapshot.GetSnapshot().GetRoom().GetRoomId()
+
+	c2 := dialWS(t, baseURL, "t2")
+	c2.hello(uint32(protocol.Version))
+	c3 := dialWS(t, baseURL, "t3")
+	c3.hello(uint32(protocol.Version))
+	for _, client := range []*wsClient{c2, c3} {
+		client.sendRoom(&daerapi.RoomCmd{Body: &daerapi.RoomCmd_Join{Join: &daerapi.JoinRoomRequest{RoomId: roomID}}})
+		if client.waitRoomFrom(0, func(event *daerapi.RoomEvent) bool { return event.GetSnapshot() != nil }) == nil {
+			t.Fatal("joiner did not receive snapshot")
+		}
+	}
+
+	mark := c1.roomMark()
+	c1.sendRoom(&daerapi.RoomCmd{Body: &daerapi.RoomCmd_VoteKick{VoteKick: &daerapi.VoteKickRequest{
+		RoomId:       roomID,
+		TargetUserId: "user-3",
+		Agree:        true,
+	}}})
+	pending := c1.waitRoomFrom(mark, func(event *daerapi.RoomEvent) bool {
+		return event.GetRoom().GetKickVote() != nil
+	})
+	if pending == nil {
+		t.Fatal("kick vote state was not broadcast")
+	}
+	vote := pending.GetRoom().GetKickVote()
+	if vote.GetInitiatorSeat() != 0 || vote.GetTargetSeat() != 2 || vote.GetTargetUserId() != "user-3" {
+		t.Fatalf("unexpected kick vote: %+v", vote)
+	}
+
+	c2.sendRoom(&daerapi.RoomCmd{Body: &daerapi.RoomCmd_VoteKick{VoteKick: &daerapi.VoteKickRequest{
+		RoomId: roomID,
+		Agree:  true,
+	}}})
+	resultEvent := c1.waitRoomFrom(mark, func(event *daerapi.RoomEvent) bool {
+		return event.GetKickVoteResult() != nil
+	})
+	if resultEvent == nil {
+		t.Fatal("kick vote result was not broadcast")
+	}
+	result := resultEvent.GetKickVoteResult()
+	if !result.GetPassed() || result.GetTargetUserId() != "user-3" || result.GetRejectorSeat() != -1 {
+		t.Fatalf("unexpected kick result: %+v", result)
+	}
+
+	closed := c3.waitRoomFrom(0, func(event *daerapi.RoomEvent) bool { return event.GetClosed() != nil })
+	if closed == nil || closed.GetClosed().GetReason() != room.CloseReasonKicked {
+		t.Fatalf("target closed event = %+v, want reason %q", closed, room.CloseReasonKicked)
+	}
+	if c1.waitRoomFrom(mark, func(event *daerapi.RoomEvent) bool {
+		roomState := event.GetRoom()
+		return roomState != nil && roomState.GetKickVote() == nil && len(roomState.GetPlayers()) == 2
+	}) == nil {
+		t.Fatal("target was not removed from room state")
+	}
 }

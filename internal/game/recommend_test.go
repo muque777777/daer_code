@@ -46,7 +46,7 @@ func TestRecommendDeclareQuadFirst(t *testing.T) {
 	p := e.players[0]
 	p.Hand = repeatCards(Card{Suit: SuitLower, Rank: 1}, 4)
 	p.Hand = append(p.Hand, tripleHand(2, 3, 4, 5, 6)...)
-	p.Hand = append(p.Hand, repeatCards(Card{Suit: SuitLower, Rank: 7}, 2)...)
+	p.Hand = append(p.Hand, Card{Suit: SuitLower, Rank: 7}, Card{Suit: SuitLower, Rank: 8})
 	e.turn.justDrew = true
 
 	rec := e.RecommendationFor(0)

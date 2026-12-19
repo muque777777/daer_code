@@ -17,6 +17,7 @@ const (
 	OpReady           = "ready"
 	OpDissolve        = "dissolve"
 	OpVoteDissolve    = "vote_dissolve"
+	OpVoteKick        = "vote_kick"
 	OpLocationConfirm = "location_confirm"
 	OpResync          = "resync"
 	OpGame            = "game"
@@ -45,6 +46,9 @@ type Command struct {
 	// Lat/Lng 是加入房间时的可选坐标，用于服务端位置相近校验。
 	Lat float64
 	Lng float64
+	// JoinSource/InviterNickname 仅 OpJoin 使用：进房来源与邀请人昵称，随 RoomState 广播。
+	JoinSource      daerapi.JoinSource
+	InviterNickname string
 	// ClientIP 是网关握手时解析的客户端 IP，用于风控提示；跨节点透传。
 	ClientIP string
 	Op       string
@@ -60,6 +64,8 @@ type Command struct {
 	// TrusteeEnabled / TrusteeMode 仅 OpSetTrustee 使用。
 	TrusteeEnabled bool
 	TrusteeMode    string
+	// TargetUserID 是踢人投票的目标玩家，仅 OpVoteKick 使用。
+	TargetUserID string
 }
 
 // Frame 是房间属主节点发回成员所在网关节点的下行帧。
@@ -110,24 +116,29 @@ type envelope struct {
 	RoomID    string  `json:"room_id,omitempty"`
 	Lat       float64 `json:"lat,omitempty"`
 	Lng       float64 `json:"lng,omitempty"`
-	ClientIP  string  `json:"client_ip,omitempty"`
-	Op        string  `json:"op,omitempty"`
-	Ready     bool    `json:"ready,omitempty"`
-	Agree     bool    `json:"agree,omitempty"`
-	Epoch     uint32  `json:"epoch,omitempty"`
-	Seq       uint32  `json:"seq,omitempty"`
-	Game      []byte  `json:"game,omitempty"`
-	Create    []byte  `json:"create,omitempty"`
-	Match     []byte  `json:"match,omitempty"`
+	// JoinSource / InviterNickname 仅跨节点进房指令使用。
+	JoinSource      int32  `json:"join_source,omitempty"`
+	InviterNickname string `json:"inviter_nickname,omitempty"`
+	ClientIP        string `json:"client_ip,omitempty"`
+	Op              string `json:"op,omitempty"`
+	Ready           bool   `json:"ready,omitempty"`
+	Agree           bool   `json:"agree,omitempty"`
+	Epoch           uint32 `json:"epoch,omitempty"`
+	Seq             uint32 `json:"seq,omitempty"`
+	Game            []byte `json:"game,omitempty"`
+	Create          []byte `json:"create,omitempty"`
+	Match           []byte `json:"match,omitempty"`
 	// TrusteeEnabled / TrusteeMode 仅跨节点托管指令使用。
 	TrusteeEnabled bool   `json:"trustee_enabled,omitempty"`
 	TrusteeMode    string `json:"trustee_mode,omitempty"`
-	Kind           uint8  `json:"kind,omitempty"`
-	FrameEpoch     uint16 `json:"frame_epoch,omitempty"`
-	FrameSeq       uint32 `json:"frame_seq,omitempty"`
-	Payload        []byte `json:"payload,omitempty"`
-	Code           int32  `json:"code,omitempty"`
-	Error          string `json:"error,omitempty"`
+	// TargetUserID 仅跨节点踢人投票指令使用。
+	TargetUserID string `json:"target_user_id,omitempty"`
+	Kind         uint8  `json:"kind,omitempty"`
+	FrameEpoch   uint16 `json:"frame_epoch,omitempty"`
+	FrameSeq     uint32 `json:"frame_seq,omitempty"`
+	Payload      []byte `json:"payload,omitempty"`
+	Code         int32  `json:"code,omitempty"`
+	Error        string `json:"error,omitempty"`
 	// Timestamp 是发送时间（Unix 秒），接收方据此限制消息新鲜度，抵御重放。
 	Timestamp int64 `json:"timestamp,omitempty"`
 	// Signature 是 HMAC-SHA256(secret, 除 signature 外的完整消息)，

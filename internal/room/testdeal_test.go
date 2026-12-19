@@ -65,7 +65,7 @@ func TestTestRoomAppliesPresetDeal(t *testing.T) {
 	}
 	roomID := manager.RoomOf("user-1")
 	for _, conn := range conns[1:] {
-		if err := manager.Join(ctx, conn, roomID, 0, 0); err != nil {
+		if err := manager.Join(ctx, conn, roomID, 0, 0, JoinInfo{}); err != nil {
 			t.Fatalf("join room: %v", err)
 		}
 	}

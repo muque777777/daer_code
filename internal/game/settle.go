@@ -32,7 +32,7 @@ func (e *Engine) SelfDrawWin(seat int) error {
 	if !drawClaim && !e.turn.justDrew && !e.turn.opening && !threeZhao {
 		return ErrCannotWin
 	}
-	analysis, shaped := Analyze(allCards(p), p.Melds)
+	analysis, shaped := AnalyzeWin(allCards(p), p.Melds)
 	special := SpecialWinNormal
 	if !shaped || analysis.HuShu < MinHuToWin {
 		if e.cfg.Enabled(SpecialThreeZhaoWin) && p.ZhaoCount >= 3 {
@@ -42,16 +42,10 @@ func (e *Engine) SelfDrawWin(seat int) error {
 		}
 	}
 	huShu := analysis.HuShu
-	// 庄家第 21 张自摸固定按“天胡”结算，不再叠加空中飞。
-	if e.cfg.Enabled(SpecialAirFly) && !e.turn.dealerOpeningDraw &&
-		(drawClaim || (e.turn.phase == PhasePlaying && p.lastDraw.Valid())) {
-		special = SpecialWinAirFly
+	if special == SpecialWinNormal && e.tanDaBlocks(seat, Card{}, true) {
+		return ErrTanDaTooSmall
 	}
-	bao := p.baoNextBao()
-	if special == SpecialWinAirFly {
-		bao = "顶爆"
-	}
-	e.finishHu(seat, -1, WinSelfDraw, huShu, special, bao, analysisPtr(analysis, shaped))
+	e.finishHu(seat, -1, WinSelfDraw, huShu, special, analysisPtr(analysis, shaped))
 	return nil
 }
 
@@ -109,15 +103,28 @@ func analysisPtr(analysis HandAnalysis, shaped bool) *HandAnalysis {
 	return &analysis
 }
 
-func (e *Engine) finishHu(winner, discarder int, wt WinType, huShu int, special, bao string, pre *HandAnalysis) {
+// huScoreContext 汇总一次胡牌的结算上下文。
+// 正式结算与贪大的番数预判共用，保证“放弃时的番数”与“实际胡牌番数”口径一致。
+type huScoreContext struct {
+	Input     ScoreInput
+	Groups    []Meld
+	Shaped    bool
+	SpecialHu []HuItem
+}
+
+func (e *Engine) huScoreContext(winner int, extra Card, discarder int, wt WinType, huShu int, special string, pre *HandAnalysis) huScoreContext {
 	p := e.players[winner]
 	all := allCards(p)
+	if extra.Valid() {
+		// 弃牌胡在正式结算前尚未并入赢家手牌，预判时补入本次胡牌张。
+		all = append(append([]Card(nil), all...), extra)
+	}
 	var analysis HandAnalysis
 	shaped := pre != nil
 	if shaped {
 		analysis = *pre
 	} else {
-		analysis, shaped = Analyze(all, p.Melds)
+		analysis, shaped = AnalyzeWin(all, p.Melds)
 	}
 	if shaped {
 		huShu = analysis.HuShu
@@ -143,16 +150,18 @@ func (e *Engine) finishHu(winner, discarder int, wt WinType, huShu int, special,
 			}
 		}
 	}
-	if bao == "" && p.baoNext && wt == WinSelfDraw {
-		bao = "地爆"
-	}
-	// 黑摆是起手直接判定的固定分特殊胡：不计胡息，也不叠加天爆/地爆/爆牌名堂。
-	if special == SpecialWinBlackOpening {
+	// 黑摆不计胡息；三拢四坎/三招胡只统计牌型本身的胡息。
+	var specialHuDetails []HuItem
+	switch special {
+	case SpecialWinBlackOpening:
 		huShu = 0
-		bao = ""
+	case SpecialWinThreeLongKan:
+		huShu, specialHuDetails = threeLongFourKanHu(p.Hand, p.Melds)
+	case SpecialWinThreeZhao:
+		huShu, specialHuDetails = threeZhaoHu(p.Melds)
 	}
-	// 红底判定牌：胡牌后取当前牌堆第一张，牌堆已空时取发牌时牌堆最后一张。
-	bottom := e.redBottomCard()
+	// 本局底牌：发牌时牌墙最后一张，红底与堂底归共用。
+	bottom := e.settle.bottomCard
 	active := make([]bool, len(e.players))
 	baoCount := 0
 	for i, player := range e.players {
@@ -167,17 +176,36 @@ func (e *Engine) finishHu(winner, discarder int, wt WinType, huShu int, special,
 	tianHu := wt == WinSelfDraw && winner == e.dealer && e.turn.dealerOpeningDraw
 	// 地胡仅限庄家本局第一次手动弃牌被闲家胡；爆牌后第 21 张自动过出的牌不算。
 	diHu := wt == WinDiscard && discarder == e.dealer && e.turn.discardCount == 1 && !e.turn.opening21Discarded
-	score := ComputeScore(ScoreInput{
-		Config: e.cfg, HuShu: huShu, WinnerSeat: winner, DiscarderSeat: discarder,
-		WinType: wt, PlayerCount: len(e.players), DealerSeat: e.dealer,
-		Cards: cards, Groups: groups, QuadCount: quadCount, SpecialWin: special,
-		BaoType: bao, BottomCard: bottom, CircleCard: e.settle.circleCard, ActivePlayers: active,
-		BaoCount: baoCount, WinnerBao: p.Bao, NoSelfDrawFan: noSelfDrawFan,
-		TianHu: tianHu, DiHu: diHu,
-		WaterDrift:   e.turn.inPlayFirstWall,
-		SeaBottom:    e.turn.inPlayLastWall,
-		SeaBottomPao: wt == WinDiscard && len(e.turn.wall) == 0 && !e.turn.inPlayLastWall,
-	})
+	return huScoreContext{
+		Input: ScoreInput{
+			Config: e.cfg, HuShu: huShu, WinnerSeat: winner, DiscarderSeat: discarder,
+			WinType: wt, PlayerCount: len(e.players), DealerSeat: e.dealer,
+			Cards: cards, Groups: groups, QuadCount: quadCount, SpecialWin: special,
+			BottomCard: bottom, CircleCard: e.settle.circleCard, ActivePlayers: active,
+			BaoCount: baoCount, NoSelfDrawFan: noSelfDrawFan,
+			TianHu: tianHu, DiHu: diHu,
+			BeforeFirstPlayDraw: e.turn.playDrawSeq == 0,
+			WaterDrift:          e.turn.inPlayFirstWall,
+			SeaBottom:           e.turn.inPlayLastWall,
+			SeaBottomPao:        wt == WinDiscard && len(e.turn.wall) == 0 && !e.turn.inPlayLastWall,
+		},
+		Groups:    groups,
+		Shaped:    shaped,
+		SpecialHu: specialHuDetails,
+	}
+}
+
+func (e *Engine) finishHu(winner, discarder int, wt WinType, huShu int, special string, pre *HandAnalysis) {
+	p := e.players[winner]
+	hc := e.huScoreContext(winner, Card{}, discarder, wt, huShu, special, pre)
+	huShu = hc.Input.HuShu
+	score := ComputeScore(hc.Input)
+	// 常规胡牌按最终拆牌给出逐列胡息；三拢四坎/三招胡给出对应特殊牌型构成。
+	if hc.Shaped && special == SpecialWinNormal {
+		score.HuDetails = HuBreakdown(hc.Groups)
+	} else if hc.SpecialHu != nil {
+		score.HuDetails = hc.SpecialHu
+	}
 	for seat, delta := range score.Deltas {
 		e.settle.totalDeltas[seat] += delta
 	}
@@ -203,8 +231,11 @@ func (e *Engine) finishHu(winner, discarder int, wt WinType, huShu int, special,
 	if wt == WinDiscard {
 		winDetail = "discard"
 	}
-	e.recordAction("hu", winner, cards, discarder, winDetail)
-	if !e.cfg.Enabled(SpecialBloodBattle) {
+	e.recordAction("hu", winner, hc.Input.Cards, discarder, winDetail)
+	// 起手摆牌（黑摆/三拢四坎）是一次性特殊胡，立即结束本局；
+	// 即使开启血战也不再让其余玩家继续，避免结算结果被后续黄庄覆盖。
+	openingSpecial := special == SpecialWinBlackOpening || special == SpecialWinThreeLongKan
+	if !e.cfg.Enabled(SpecialBloodBattle) || openingSpecial {
 		e.turn.phase = PhaseFinished
 		e.turn.awaiting = false
 		return
@@ -227,10 +258,67 @@ func (e *Engine) finishHu(winner, discarder int, wt WinType, huShu int, special,
 	e.startTurn(e.nextActive(winner))
 }
 
+// candidateHuFan 计算某座位此刻胡牌的常规总番数。
+// selfDraw 为 true 时按自摸口径；否则按胡 card（弃牌响应）口径。
+// 返回 ok=false 表示不满足常规胡条件（未成型或胡息不足），不参与贪大比较。
+func (e *Engine) candidateHuFan(seat int, card Card, selfDraw bool) (int, bool) {
+	if seat < 0 || seat >= len(e.players) {
+		return 0, false
+	}
+	p := e.players[seat]
+	all := allCards(p)
+	discarder := -1
+	if selfDraw {
+		if ok, _ := CanWin(all, p.Melds); !ok {
+			return 0, false
+		}
+	} else {
+		if !card.Valid() {
+			return 0, false
+		}
+		all = append(append([]Card(nil), all...), card)
+		if ok, _ := CanWin(all, p.Melds); !ok {
+			return 0, false
+		}
+		discarder = e.claim.lastDiscardSeat
+	}
+	wt := WinSelfDraw
+	if !selfDraw {
+		wt = WinDiscard
+	}
+	hc := e.huScoreContext(seat, card, discarder, wt, 0, SpecialWinNormal, nil)
+	fan, _, _, _, _ := EvaluateFan(hc.Input)
+	return fan, true
+}
+
+// tanDaBlocks 判断该座位本次胡牌是否低于贪大门槛。
+// 三招胡等特殊胡不计算番数，由调用方单独放行，不走此判定。
+func (e *Engine) tanDaBlocks(seat int, card Card, selfDraw bool) bool {
+	p := e.players[seat]
+	if !p.TanDaActive {
+		return false
+	}
+	fan, ok := e.candidateHuFan(seat, card, selfDraw)
+	return ok && fan <= p.TanDaMinFan
+}
+
+// markTanDaPass 记录一次主动放弃胡牌；门槛取历次放弃时可胡牌的最高番。
+func (e *Engine) markTanDaPass(seat int, card Card, selfDraw bool) {
+	fan, ok := e.candidateHuFan(seat, card, selfDraw)
+	if !ok {
+		return
+	}
+	p := e.players[seat]
+	if !p.TanDaActive || fan > p.TanDaMinFan {
+		p.TanDaActive = true
+		p.TanDaMinFan = fan
+	}
+}
+
 // finishHuWithReady 血战最后一胡且牌墙耗尽：把查叫结果并入同一条胡牌结果，
 // 避免 finishDraw 覆盖 WinnerSeat / WinType / HuShu 等胡牌信息。
 func (e *Engine) finishHuWithReady() {
-	deltas, ting := e.checkReadyScores()
+	deltas, ting, details := e.checkReadyDetails()
 	for seat, delta := range deltas {
 		e.settle.totalDeltas[seat] += delta
 	}
@@ -241,6 +329,7 @@ func (e *Engine) finishHuWithReady() {
 			}
 		}
 		res.TingSeats = ting
+		res.ReadyDetails = details
 		res.TotalDeltas = append([]int(nil), e.settle.totalDeltas...)
 	}
 	e.recordAction("draw_result", -1, nil, -1, fmt.Sprintf("血战查叫，下叫座位 %v", ting))
@@ -250,9 +339,9 @@ func (e *Engine) finishHuWithReady() {
 	e.turn.deadline = time.Time{}
 }
 
-// finishDraw 黄庄查叫：未下叫者按已下叫者的最佳听口查双赔付。
+// finishDraw 黄庄：兴文开启查叫时，未下叫者按各下叫者的最佳听口赔付；泸州直接结束。
 func (e *Engine) finishDraw() {
-	deltas, ting := e.checkReadyScores()
+	deltas, ting, details := e.checkReadyDetails()
 	// 荒庄庄家不变；血战无人胡牌时同样不换庄。
 	nextDealer := e.dealer
 	if e.cfg.Enabled(SpecialBloodBattle) && e.settle.firstWinner >= 0 {
@@ -266,6 +355,7 @@ func (e *Engine) finishDraw() {
 		WinnerSeat: -1, DiscarderSeat: -1, Reason: "draw", Seq: e.settle.resultSeq,
 		Score: ScoreResult{Deltas: deltas}, NextDealerSeat: nextDealer,
 		TotalDeltas: append([]int(nil), e.settle.totalDeltas...), TingSeats: ting, BaoSeats: e.baoSeats(),
+		ReadyDetails: details,
 	}
 	e.recordAction("draw_result", -1, nil, -1, fmt.Sprintf("下叫座位 %v", ting))
 	e.clearClaimState()
@@ -275,12 +365,23 @@ func (e *Engine) finishDraw() {
 }
 
 func (e *Engine) checkReadyScores() ([]int, []int) {
+	deltas, ting, _ := e.checkReadyDetails()
+	return deltas, ting
+}
+
+// checkReadyDetails 在查叫算分的同时输出逐座位明细，供结算展示复用；
+// 每个座位只保留分值最高的一个听口，与赔付口径一致。
+func (e *Engine) checkReadyDetails() ([]int, []int, []ReadyDetail) {
 	deltas := make([]int, len(e.players))
+	if !e.cfg.IsXingwen() || !e.cfg.Enabled(SpecialCheckReady) {
+		return deltas, nil, nil
+	}
 	ready := make([]bool, len(e.players))
 	payments := make([]int, len(e.players))
-	bottom := e.redBottomCard()
+	details := make([]ReadyDetail, len(e.players))
 	var ting []int
 	for seat, p := range e.players {
+		details[seat] = ReadyDetail{Seat: seat, Out: p.Out}
 		if p.Out {
 			continue
 		}
@@ -294,13 +395,12 @@ func (e *Engine) checkReadyScores() ([]int, []int) {
 		for _, meld := range p.Melds {
 			meldCards += len(meld.Cards)
 		}
-		extraFan := 1 + checkBottomBonus(e.cfg, p, bottom)
 		for suit := SuitLower; suit <= SuitUpper; suit++ {
 			for rank := RankMin; rank <= RankMax; rank++ {
 				s, r := suitIndex(suit), int(rank)
 				cnt[s][r]++
-				if cnt[s][r] <= 3 {
-					analysis, shaped := analyzeCounts(&cnt, len(base)+1, p.Melds)
+				if cnt[s][r] <= DeckPerCard {
+					analysis, shaped := analyzeWinCounts(&cnt, len(base)+1, p.Melds)
 					if shaped && analysis.HuShu >= MinHuToWin {
 						ready[seat] = true
 						card := Card{Suit: suit, Rank: rank}
@@ -310,15 +410,22 @@ func (e *Engine) checkReadyScores() ([]int, []int) {
 						for _, meld := range p.Melds {
 							cards = append(cards, meld.Cards...)
 						}
-						points := SettlePoints(ScoreInput{
+						score := evaluateScore(ScoreInput{
 							Config: e.cfg, HuShu: analysis.HuShu, WinnerSeat: seat, WinType: WinDiscard,
 							PlayerCount: len(e.players), DealerSeat: e.dealer, Cards: cards,
-							Groups: analysis.Groups, BottomCard: bottom, CircleCard: e.settle.circleCard,
-							// 查双及底牌名堂作为附加番，沿用胡牌同一套算分逻辑。
-							ExtraFan: extraFan,
+							Groups: analysis.Groups, BottomCard: e.settle.bottomCard,
+							CircleCard: e.settle.circleCard,
 						})
-						if points > payments[seat] {
-							payments[seat] = points
+						if score.Points > payments[seat] {
+							payments[seat] = score.Points
+							details[seat].Ting = true
+							details[seat].WinCard = card
+							details[seat].HuShu = analysis.HuShu
+							details[seat].Fan = score.Fan
+							details[seat].Points = score.Points
+							details[seat].Patterns = append([]string(nil), score.Patterns...)
+							details[seat].FanDetails = append([]FanItem(nil), score.FanDetails...)
+							details[seat].HuDetails = HuBreakdown(analysis.Groups)
 						}
 					}
 				}
@@ -338,31 +445,10 @@ func (e *Engine) checkReadyScores() ([]int, []int) {
 			deltas[to] += payments[to]
 		}
 	}
-	return deltas, ting
-}
-
-// redBottomCard 返回红底判定牌：胡牌后取当前牌堆第一张；牌堆为空时取发牌时牌堆最后一张。
-func (e *Engine) redBottomCard() Card {
-	if len(e.turn.wall) > 0 {
-		return e.turn.wall[0]
+	for seat := range details {
+		details[seat].Delta = deltas[seat]
 	}
-	return e.settle.bottomCard
-}
-
-func checkBottomBonus(cfg RuleConfig, p *PlayerState, bottom Card) int {
-	bonus := 0
-	if !bottom.Valid() {
-		return 0
-	}
-	for _, meld := range p.Melds {
-		if meld.Kind != MeldPeng && meld.Kind != MeldKan || !sameFace(meld.Face(), bottom) {
-			continue
-		}
-		if cfg.Enabled(SpecialRedBottom) && bottom.IsRed() {
-			bonus++ // 查叫时由普通续翻提升为归，两番合计
-		}
-	}
-	return bonus
+	return deltas, ting, details
 }
 
 // IsTing 判断座位是否下叫；已退出的血战赢家返回 false。
@@ -391,11 +477,4 @@ func (e *Engine) baoSeats() []int {
 		}
 	}
 	return seats
-}
-
-func (p *PlayerState) baoNextBao() string {
-	if p.baoNext {
-		return "地爆"
-	}
-	return ""
 }

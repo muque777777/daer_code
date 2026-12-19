@@ -3,8 +3,8 @@ package game
 // WinSlots 是一副成型手牌需要的「列」数：7 列 × 3 张 = 21 张。
 const WinSlots = 7
 
-// isRun 判断 3 张牌能否构成相连列：「一二三」/「壹贰叁」或「二七十」/「贰柒拾」，
-// 且三张大小写必须统一；其余相连组合不成立。
+// isRun 判断 3 张牌能否构成相连列：同大小写的相连三张（如一二三、三四五、七八九），
+// 或「二七十」/「贰柒拾」。是否计胡由 runHu 另行判断。
 func isRun(cards []Card) bool {
 	if len(cards) != 3 {
 		return false
@@ -23,8 +23,8 @@ func isRun(cards []Card) bool {
 	if r0 == 2 && r1 == 7 && r2 == 10 {
 		return true
 	}
-	// 一二三
-	return r0 == 1 && r1 == 2 && r2 == 3
+	// 同大小写相连三张
+	return r0+1 == r1 && r1+1 == r2
 }
 
 // sortRanks 对三张牌的点数做定长排序，避免为判型分配临时切片。
@@ -68,25 +68,55 @@ func isValidChi(cards []Card) bool {
 }
 
 // runHu 计算一列的胡数：
-// 小一二三 3、大壹贰叁 6；小二七十 6、大贰柒拾 9；同点吃 0 胡。
+// 小一二三 3、大壹贰叁 6；小二七十 6、大贰柒拾 9；其他相连列与同点吃 0 胡。
 func runHu(cards []Card) int {
 	if !isRun(cards) {
 		return 0
 	}
 	r0, r1, r2 := sortRanks(cards[0].Rank, cards[1].Rank, cards[2].Rank)
-	special := r0 == 2 && r1 == 7 && r2 == 10
 	upper := cards[0].Suit == SuitUpper
 
 	switch {
-	case special && upper:
-		return 9
-	case special:
+	case r0 == 2 && r1 == 7 && r2 == 10:
+		if upper {
+			return 9
+		}
 		return 6
-	case upper:
-		return 6
-	default:
+	case r0 == 1 && r1 == 2 && r2 == 3:
+		if upper {
+			return 6
+		}
 		return 3
+	default:
+		// 四五六、七八九等相连列成立但不计胡。
+		return 0
 	}
+}
+
+// HuItem 是最终拆牌中一列的胡息明细。
+type HuItem struct {
+	Kind  MeldKind
+	Cards []Card
+	Hu    int
+}
+
+// HuBreakdown 按最终拆牌逐列计算胡息，用于展示胡息构成；
+// 结果合计等于 HandAnalysis.HuShu。
+func HuBreakdown(groups []Meld) []HuItem {
+	items := make([]HuItem, 0, len(groups))
+	for _, group := range groups {
+		hu := 0
+		switch group.Kind {
+		case MeldChi:
+			if len(group.Cards) >= 3 {
+				hu = runHu(group.Cards[:3])
+			}
+		case MeldPeng, MeldKan, MeldZhao, MeldLong:
+			hu = meldHu(group.Kind, group.Face())
+		}
+		items = append(items, HuItem{Kind: group.Kind, Cards: append([]Card(nil), group.Cards...), Hu: hu})
+	}
+	return items
 }
 
 // HandAnalysis 是胡牌拆分的最大胡数及对应分组。
@@ -101,6 +131,15 @@ type handCounts [2][11]uint8
 func suitIndex(s Suit) int { return int(s) - int(SuitLower) }
 
 func buildHandCounts(cards []Card) (handCounts, bool) {
+	return buildHandCountsLimit(cards, 3)
+}
+
+// buildHandCountsQuad 允许单个牌面出现 4 张，用于判断胡牌张凑成第 4 张的牌型。
+func buildHandCountsQuad(cards []Card) (handCounts, bool) {
+	return buildHandCountsLimit(cards, DeckPerCard)
+}
+
+func buildHandCountsLimit(cards []Card, max uint8) (handCounts, bool) {
 	var cnt handCounts
 	for _, card := range cards {
 		if !card.Valid() {
@@ -108,8 +147,7 @@ func buildHandCounts(cards []Card) (handCounts, bool) {
 		}
 		s, r := suitIndex(card.Suit), int(card.Rank)
 		cnt[s][r]++
-		if cnt[s][r] > 3 {
-			// 四张相同是未声明的垅，不能按坎加列处理。
+		if cnt[s][r] > max {
 			return cnt, false
 		}
 	}
@@ -262,9 +300,46 @@ func analyzeCounts(cnt *handCounts, concealedLen int, melds []Meld) (HandAnalysi
 	return HandAnalysis{HuShu: meldScore + handScore, Groups: groups}, true
 }
 
+// AnalyzeWin 判断胡牌牌型，兼容胡牌张与手牌凑成第 4 张形成新招的牌型：
+// 手牌某牌面 4 张时视为一个招（4 张占 1 列），其余手牌须含且仅含一对将牌。
+func AnalyzeWin(concealed []Card, melds []Meld) (HandAnalysis, bool) {
+	if analysis, ok := Analyze(concealed, melds); ok {
+		return analysis, true
+	}
+	cnt, ok := buildHandCountsQuad(concealed)
+	if !ok {
+		return HandAnalysis{}, false
+	}
+	return analyzeWinCounts(&cnt, len(concealed), melds)
+}
+
+// analyzeWinCounts 在牌面计数上支持“胡牌张凑成第 4 张”的拆分，供查叫逐张候选增量复用。
+func analyzeWinCounts(cnt *handCounts, concealedLen int, melds []Meld) (HandAnalysis, bool) {
+	if analysis, ok := analyzeCounts(cnt, concealedLen, melds); ok {
+		return analysis, true
+	}
+	for s := 0; s < len(cnt); s++ {
+		for r := int(RankMin); r <= int(RankMax); r++ {
+			if cnt[s][r] != DeckPerCard {
+				continue
+			}
+			face := Card{Suit: Suit(s + int(SuitLower)), Rank: Rank(r)}
+			local := *cnt
+			local[s][r] = 0
+			trial := make([]Meld, 0, len(melds)+1)
+			trial = append(trial, melds...)
+			trial = append(trial, Meld{Kind: MeldZhao, Cards: repeatCards(face, DeckPerCard), FromSeat: -1})
+			if analysis, ok := analyzeCounts(&local, concealedLen-DeckPerCard, trial); ok {
+				return analysis, true
+			}
+		}
+	}
+	return HandAnalysis{}, false
+}
+
 // AnalyzeHand 判断「手牌 + 已展示组合」能否凑成 7 列并返回最大胡数。
 func AnalyzeHand(concealed []Card, melds []Meld) (ok bool, huShu int) {
-	analysis, ok := Analyze(concealed, melds)
+	analysis, ok := AnalyzeWin(concealed, melds)
 	return ok, analysis.HuShu
 }
 

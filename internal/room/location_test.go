@@ -93,7 +93,7 @@ func TestLocationConflictDoesNotBlockStart(t *testing.T) {
 	roomID := snapshot.GetSnapshot().GetRoom().GetRoomId()
 	for i, conn := range conns[1:] {
 		lat := 30 + float64(i+1)*0.001
-		if err := manager.Join(ctx, conn, roomID, lat, 120); err != nil {
+		if err := manager.Join(ctx, conn, roomID, lat, 120, JoinInfo{}); err != nil {
 			t.Fatalf("join room: %v", err)
 		}
 	}
@@ -130,7 +130,7 @@ func TestRoomStateIncludesAllLocations(t *testing.T) {
 	}
 	roomID := manager.RoomOf("user-1")
 	// 相距约 150 公里，不构成位置相近。
-	if err := manager.Join(ctx, guest, roomID, 31, 121); err != nil {
+	if err := manager.Join(ctx, guest, roomID, 31, 121, JoinInfo{}); err != nil {
 		t.Fatalf("join room: %v", err)
 	}
 	frames := owner.events()

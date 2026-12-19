@@ -79,7 +79,7 @@ func TestManagerRecoversRoomSnapshot(t *testing.T) {
 		return ev.GetSnapshot() != nil
 	}).GetSnapshot().GetRoom().GetRoomId()
 	for _, conn := range conns[1:] {
-		if err := manager.Join(ctx, conn, roomID, 0, 0); err != nil {
+		if err := manager.Join(ctx, conn, roomID, 0, 0, JoinInfo{}); err != nil {
 			t.Fatalf("join: %v", err)
 		}
 	}
@@ -108,7 +108,7 @@ func TestManagerRecoversRoomSnapshot(t *testing.T) {
 		t.Fatalf("recover: %v", err)
 	}
 	reconnect := newFakeConn("user-1", "sess-1-new")
-	if err := recovered.Join(ctx, reconnect, roomID, 0, 0); err != nil {
+	if err := recovered.Join(ctx, reconnect, roomID, 0, 0, JoinInfo{}); err != nil {
 		t.Fatalf("rejoin recovered room: %v", err)
 	}
 	snapshotEvent := reconnect.find(func(ev *daerapi.RoomEvent) bool {
@@ -152,7 +152,7 @@ func TestRecoveredRoomHandlesClientMsgDedup(t *testing.T) {
 		t.Fatalf("recover: %v", err)
 	}
 	conn := newFakeConn("user-1", "sess-1-new")
-	if err := recovered.Join(ctx, conn, roomID, 0, 0); err != nil {
+	if err := recovered.Join(ctx, conn, roomID, 0, 0, JoinInfo{}); err != nil {
 		t.Fatalf("rejoin recovered room: %v", err)
 	}
 	if err := recovered.Ready(ctx, conn, true, "msg-1"); err != nil {
@@ -294,7 +294,7 @@ func TestRecoverHonorsClaimRoom(t *testing.T) {
 	if store.count() != 1 {
 		t.Fatalf("snapshot removed although claim was refused, remaining %d", store.count())
 	}
-	if err := skipped.Join(ctx, newFakeConn("user-1", "sess-1-b"), roomID, 0, 0); err != ErrRoomNotFound {
+	if err := skipped.Join(ctx, newFakeConn("user-1", "sess-1-b"), roomID, 0, 0, JoinInfo{}); err != ErrRoomNotFound {
 		t.Fatalf("room recovered without claim, join error: %v", err)
 	}
 
@@ -306,7 +306,7 @@ func TestRecoverHonorsClaimRoom(t *testing.T) {
 		t.Fatalf("recover: %v", err)
 	}
 	reconnect := newFakeConn("user-1", "sess-1-c")
-	if err := claimed.Join(ctx, reconnect, roomID, 0, 0); err != nil {
+	if err := claimed.Join(ctx, reconnect, roomID, 0, 0, JoinInfo{}); err != nil {
 		t.Fatalf("rejoin claimed room: %v", err)
 	}
 	if got := reconnect.lastEpoch(); got != originalEpoch+1 {
@@ -422,7 +422,7 @@ func TestDissolveRemovesSnapshot(t *testing.T) {
 		t.Fatalf("recover: %v", err)
 	}
 	reconnect := newFakeConn("owner", "s-owner-2")
-	if err := recovered.Join(ctx, reconnect, roomID, 0, 0); err != ErrRoomNotFound {
+	if err := recovered.Join(ctx, reconnect, roomID, 0, 0, JoinInfo{}); err != ErrRoomNotFound {
 		t.Fatalf("dissolved room was recovered, join error: %v", err)
 	}
 }

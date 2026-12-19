@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -332,7 +333,7 @@ func (m *Manager) Match(ctx context.Context, conn Conn, req *daerapi.MatchRoomRe
 	// 匹配场退出后保留的座位优先：本场结束前重新匹配直接回到原房原座。
 	if m.opts.MatchPool != nil {
 		if reserve, ok, err := m.opts.MatchPool.GetReserve(ctx, conn.UserID()); err == nil && ok {
-			joinErr := m.Join(ctx, conn, reserve.RoomID, 0, 0)
+			joinErr := m.Join(ctx, conn, reserve.RoomID, 0, 0, JoinInfo{})
 			_ = m.opts.MatchPool.ClearReserve(ctx, conn.UserID(), reserve.RoomID)
 			if joinErr == nil {
 				return nil
@@ -395,7 +396,7 @@ func (m *Manager) Match(ctx context.Context, conn Conn, req *daerapi.MatchRoomRe
 		return candidates[i].created.Before(candidates[j].created)
 	})
 	for _, c := range candidates {
-		err := m.Join(ctx, conn, c.id, req.GetLat(), req.GetLng())
+		err := m.Join(ctx, conn, c.id, req.GetLat(), req.GetLng(), JoinInfo{})
 		if err == nil {
 			return nil
 		}
@@ -438,9 +439,31 @@ func (m *Manager) reserveRoomID() (string, error) {
 	return "", fmt.Errorf("allocate room id: no available id")
 }
 
+// JoinInfo 是进房请求中与座位无关的展示信息。
+type JoinInfo struct {
+	Source          daerapi.JoinSource
+	InviterNickname string
+}
+
+// maxInviterNicknameRunes 限制邀请人昵称长度，避免超长内容撑大广播帧。
+const maxInviterNicknameRunes = 32
+
+// normalizeJoinInfo 归一化进房来源：未上报或未知值按房号处理；
+// 非邀请链接一律清空邀请人昵称。
+func normalizeJoinInfo(info JoinInfo) JoinInfo {
+	if info.Source != daerapi.JoinSource_JOIN_SOURCE_INVITE_LINK {
+		return JoinInfo{Source: daerapi.JoinSource_JOIN_SOURCE_ROOM_ID}
+	}
+	nickname := strings.TrimSpace(info.InviterNickname)
+	if runes := []rune(nickname); len(runes) > maxInviterNicknameRunes {
+		nickname = string(runes[:maxInviterNicknameRunes])
+	}
+	return JoinInfo{Source: daerapi.JoinSource_JOIN_SOURCE_INVITE_LINK, InviterNickname: nickname}
+}
+
 // Join 通过房间号加入房间；同一玩家重复加入同一房间按重连处理。
-// lat/lng 为可选坐标，用于服务端位置相近校验。
-func (m *Manager) Join(_ context.Context, conn Conn, roomID string, lat, lng float64) error {
+// lat/lng 为可选坐标，用于服务端位置相近校验；info 携带进房来源与邀请人昵称。
+func (m *Manager) Join(_ context.Context, conn Conn, roomID string, lat, lng float64, info JoinInfo) error {
 	userID := conn.UserID()
 
 	m.mu.Lock()
@@ -452,7 +475,7 @@ func (m *Manager) Join(_ context.Context, conn Conn, roomID string, lat, lng flo
 				return ErrAlreadyInRoom
 			}
 			var joinErr error
-			if err := r.do(func() { joinErr = r.joinLocked(conn, lat, lng) }); err != nil {
+			if err := r.do(func() { joinErr = r.joinLocked(conn, lat, lng, info) }); err != nil {
 				return err
 			}
 			return joinErr
@@ -468,7 +491,7 @@ func (m *Manager) Join(_ context.Context, conn Conn, roomID string, lat, lng flo
 	m.mu.Unlock()
 
 	var joinErr error
-	if err := r.do(func() { joinErr = r.joinLocked(conn, lat, lng) }); err != nil {
+	if err := r.do(func() { joinErr = r.joinLocked(conn, lat, lng, info) }); err != nil {
 		// actor 仅忙碌时房间仍存活，保留映射便于客户端重试。
 		if !errors.Is(err, ErrRoomBusy) {
 			m.clearUserRoom(userID, roomID)
@@ -561,6 +584,21 @@ func (m *Manager) VoteDissolve(_ context.Context, conn Conn, roomID string, agre
 	}
 	var err error
 	if e := r.doOnce(clientMsgID, func() { err = r.voteDissolve(conn.UserID(), agree) }); e != nil {
+		return e
+	}
+	return err
+}
+
+// VoteKick 发起、同意或拒绝等待阶段的踢人投票；通过后被踢者禁止再次加入本房间。
+func (m *Manager) VoteKick(_ context.Context, conn Conn, roomID, targetUserID string, agree bool, clientMsgID string) error {
+	r := m.roomFor(conn.UserID(), roomID)
+	if r == nil {
+		return ErrNotInRoom
+	}
+	var err error
+	if e := r.doOnce(clientMsgID, func() {
+		err = r.voteKick(conn.UserID(), targetUserID, agree)
+	}); e != nil {
 		return e
 	}
 	return err

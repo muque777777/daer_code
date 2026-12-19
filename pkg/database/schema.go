@@ -28,6 +28,14 @@ type indexSpec struct {
 	ddl   string
 }
 
+// columnSpec 描述一个需要按 information_schema 判断是否存在的列，
+// 用于给已建库补列；新建库由 mysqlTables 直接建出。
+type columnSpec struct {
+	table  string
+	column string
+	ddl    string
+}
+
 // mysqlTables 是最终形态的表结构，全部幂等。
 // 时间统一 DATETIME(6) 且存 UTC；ID 类文本列使用 ascii_bin 以保证大小写敏感并节省索引空间。
 var mysqlTables = []string{
@@ -220,6 +228,8 @@ var mysqlTables = []string{
 		started_at DATETIME(6) NOT NULL,
 		finished_at DATETIME(6) NOT NULL,
 		actions_count SMALLINT NOT NULL DEFAULT 0,
+		settle_json MEDIUMTEXT NULL,
+		rules_json TEXT NULL,
 		PRIMARY KEY (round_id, finished_at)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
 	PARTITION BY RANGE COLUMNS(finished_at) (
@@ -397,6 +407,12 @@ var mysqlIndexes = []indexSpec{
 	{"daer_history_partitions", "idx_daer_history_partitions_parent_end", `CREATE INDEX idx_daer_history_partitions_parent_end ON daer_history_partitions (parent_table, period_end)`},
 }
 
+// mysqlColumns 是基线之外追加的列；已建库启动时按 information_schema 补齐，新建库已包含。
+var mysqlColumns = []columnSpec{
+	{"daer_rounds", "settle_json", `ALTER TABLE daer_rounds ADD COLUMN settle_json MEDIUMTEXT NULL AFTER actions_count`},
+	{"daer_rounds", "rules_json", `ALTER TABLE daer_rounds ADD COLUMN rules_json TEXT NULL AFTER settle_json`},
+}
+
 // mysqlSeedStatements 写入默认商品；重复执行保持幂等。
 var mysqlSeedStatements = []string{
 	`INSERT INTO daer_shop_products (
@@ -477,6 +493,13 @@ func EnsureSchema(ctx context.Context, db *sql.DB) error {
 		}
 	}
 
+	// 追加列对所有库（含已建库）都做一次存在性检查，保证新增字段随版本自动补齐。
+	for _, column := range mysqlColumns {
+		if err = ensureColumn(ctx, conn, column); err != nil {
+			return err
+		}
+	}
+
 	// 分区必须与 schema 同锁域内建好，避免首启写路径落空。
 	if err = withNamedLock(ctx, conn, historyPartitionLockName, func() error {
 		return ensurePartitionWindow(ctx, conn, DefaultHistoryRetention(), time.Now())
@@ -499,6 +522,23 @@ func ensureIndex(ctx context.Context, exec sqlExecer, index indexSpec) error {
 	}
 	if _, err := exec.ExecContext(ctx, index.ddl); err != nil {
 		return fmt.Errorf("create index %s: %w", index.name, err)
+	}
+	return nil
+}
+
+// ensureColumn 根据 information_schema.columns 判断列是否存在，缺失时执行 ALTER。
+func ensureColumn(ctx context.Context, exec sqlExecer, column columnSpec) error {
+	var exists int
+	if err := exec.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.columns
+		WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?`,
+		column.table, column.column).Scan(&exists); err != nil {
+		return fmt.Errorf("inspect column %s.%s: %w", column.table, column.column, err)
+	}
+	if exists > 0 {
+		return nil
+	}
+	if _, err := exec.ExecContext(ctx, column.ddl); err != nil {
+		return fmt.Errorf("add column %s.%s: %w", column.table, column.column, err)
 	}
 	return nil
 }

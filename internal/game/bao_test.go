@@ -191,10 +191,9 @@ func TestBaoFanTypes(t *testing.T) {
 		want    int
 		pattern string
 	}{
-		{"爆胡", ScoreInput{Config: cfg, HuShu: 11, WinType: WinDiscard, BaoCount: 1, WinnerBao: true}, 2, "bao_hu"},
-		{"杀爆", ScoreInput{Config: cfg, HuShu: 11, WinType: WinDiscard, BaoCount: 1}, 2, "sha_bao"},
-		{"顶爆胡与爆胡叠加", ScoreInput{Config: cfg, HuShu: 11, WinType: WinDiscard, BaoCount: 2, WinnerBao: true}, 6, "ding_bao_hu"},
-		{"顶爆胡与杀爆叠加", ScoreInput{Config: cfg, HuShu: 11, WinType: WinDiscard, BaoCount: 2}, 6, "ding_bao_hu"},
+		{"1 家爆牌", ScoreInput{Config: cfg, HuShu: 11, WinType: WinDiscard, BaoCount: 1}, 2, "bao_pai_1"},
+		{"2 家爆牌", ScoreInput{Config: cfg, HuShu: 11, WinType: WinDiscard, BaoCount: 2}, 4, "bao_pai_2"},
+		{"3 家爆牌", ScoreInput{Config: cfg, HuShu: 11, WinType: WinDiscard, BaoCount: 3}, 8, "bao_pai_3"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -225,7 +224,7 @@ func TestBaoSeatsRecordedInResult(t *testing.T) {
 	if len(res.BaoSeats) != 1 || res.BaoSeats[0] != 0 {
 		t.Fatalf("结算爆牌座位 = %v, 期望 [0]", res.BaoSeats)
 	}
-	if !containsString(res.Score.Patterns, "bao_hu") {
-		t.Fatalf("爆牌者自摸应计入爆胡: %v", res.Score.Patterns)
+	if !containsString(res.Score.Patterns, "bao_pai_1") {
+		t.Fatalf("1 家爆牌应计入爆牌×1: %v", res.Score.Patterns)
 	}
 }

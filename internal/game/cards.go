@@ -279,9 +279,10 @@ func chiOptionsWithCompare(hand []Card, d Card) ([][2]Card, [][][3]Card) {
 }
 
 // compareColumns 枚举吃牌后手牌中“包含与舍牌同面牌”的完整列（3 张）。
-// 同点吃（大大小/小小大）免比；坎不算列。
+// 相连列与同点吃都参与比牌；坎不算列。
 func compareColumns(hand []Card, used [2]Card, d Card) [][3]Card {
-	if !isRun([]Card{used[0], used[1], d}) {
+	chi := []Card{used[0], used[1], d}
+	if !isRun(chi) && !isSameRankChi(chi) {
 		return nil
 	}
 	// 先扣掉吃牌用掉的两张，再按合法列形状反推，避免枚举 C(m,3) 组合。

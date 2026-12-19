@@ -42,6 +42,8 @@ func (r *Room) roomStateProto() *daerapi.RoomState {
 			TrusteeMode:       m.trusteeMode,
 			OfflineDeadlineMs: offlineDeadlineMs,
 			Left:              m.left,
+			JoinSource:        m.joinSource,
+			InviterNickname:   m.inviterNickname,
 		})
 	}
 
@@ -84,6 +86,27 @@ func (r *Room) roomStateProto() *daerapi.RoomState {
 		}
 	}
 
+	var kickVote *daerapi.KickVote
+	if r.kickVote != nil {
+		pending := make([]int32, 0, len(members))
+		for _, m := range members {
+			// 目标没有投票权，不计入待表决。
+			if m.userID == r.kickVote.targetUserID {
+				continue
+			}
+			if !r.kickVote.agree[m.seat] {
+				pending = append(pending, int32(m.seat))
+			}
+		}
+		kickVote = &daerapi.KickVote{
+			InitiatorSeat: int32(r.kickVote.initiatorSeat),
+			TargetSeat:    int32(r.kickVote.targetSeat),
+			TargetUserId:  r.kickVote.targetUserID,
+			AgreeSeats:    intsToInt32(r.kickAgreedSeatsLocked()),
+			PendingSeats:  pending,
+		}
+	}
+
 	var waitDeadlineMs int64
 	if r.isMatch && r.status == StatusWaiting && !r.waitDeadline.IsZero() {
 		waitDeadlineMs = r.waitDeadline.UnixMilli()
@@ -111,6 +134,7 @@ func (r *Room) roomStateProto() *daerapi.RoomState {
 		Matchmaking:            r.isMatch,
 		Training:               r.training,
 		WaitDeadlineMs:         waitDeadlineMs,
+		KickVote:               kickVote,
 	}
 	if !r.voteCooldownUntil.IsZero() {
 		state.VoteCooldownUntilMs = r.voteCooldownUntil.UnixMilli()
@@ -151,6 +175,9 @@ func (r *Room) gameStateProto(snap game.Snapshot) *daerapi.GameState {
 	}
 	if snap.CircleCard.Valid() {
 		gs.CircleCard = protoconv.CardToProto(snap.CircleCard)
+	}
+	if snap.BottomCard.Valid() {
+		gs.BottomCard = protoconv.CardToProto(snap.BottomCard)
 	}
 	for _, c := range snap.LastDiscard {
 		gs.LastDiscard = append(gs.LastDiscard, protoconv.CardToProto(c))
@@ -218,8 +245,8 @@ func (r *Room) gameResultProto(res *game.RoundResult) *daerapi.GameResult {
 		QiaHu: res.Score.QiaHu, LuanHu: res.Score.LuanHu, ResultSeq: int32(res.Seq),
 		NextDealerSeat: int32(res.NextDealerSeat), Patterns: append([]string(nil), res.Score.Patterns...),
 		RedCount: int32(res.Score.RedCount), Tier: res.Score.Tier,
-		Special: res.Score.Special, BaoType: res.Score.BaoType,
-		Round: int32(r.round), FinalRound: r.finalRound,
+		Special: res.Score.Special,
+		Round:   int32(r.round), FinalRound: r.finalRound,
 		MatchTotalDeltas: intsToInt32(matchTotals), RoundId: r.roundID,
 		ProtocolVersion: daerapi.ProtocolVersion,
 	}

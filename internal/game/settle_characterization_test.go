@@ -13,6 +13,8 @@ func TestComputeScoreCharacterization(t *testing.T) {
 	capCfg := DefaultRuleConfig()
 	capCfg.QiaLuan = QiaLuan810
 	capCfg.SelfDrawDouble = false
+	capCfg.Cap = 32
+	capCfg.SpecialPlays = []SpecialPlay{SpecialGui}
 
 	red := []Card{c(SuitLower, 2)}
 
@@ -33,8 +35,8 @@ func TestComputeScoreCharacterization(t *testing.T) {
 				Config: DefaultRuleConfig(), HuShu: 15, WinnerSeat: 0, DiscarderSeat: -1,
 				WinType: WinSelfDraw, PlayerCount: 3, DealerSeat: 0, Cards: red,
 			},
-			wantFan: 1, wantPoints: 8, wantDeltas: []int{16, -8, -8},
-			wantTier: "小", wantPats: []string{"self_draw"},
+			wantFan: 2, wantPoints: 4, wantDeltas: []int{8, -4, -4},
+			wantTier: "10多胡", wantPats: []string{"self_draw"},
 		},
 		{
 			name: "点炮恰胡",
@@ -42,8 +44,8 @@ func TestComputeScoreCharacterization(t *testing.T) {
 				Config: DefaultRuleConfig(), HuShu: 20, WinnerSeat: 0, DiscarderSeat: 1,
 				WinType: WinDiscard, PlayerCount: 3, DealerSeat: 0, Cards: red,
 			},
-			wantFan: 2, wantPoints: 20, wantDeltas: []int{20, -20, 0},
-			wantQia: true, wantTier: "中", wantPats: []string{"qia_hu"},
+			wantFan: 0, wantPoints: 3, wantDeltas: []int{3, -3, 0},
+			wantQia: true, wantTier: "梗20胡", wantPats: nil,
 		},
 		{
 			name: "包赔",
@@ -51,17 +53,18 @@ func TestComputeScoreCharacterization(t *testing.T) {
 				Config: payAllCfg, HuShu: 20, WinnerSeat: 0, DiscarderSeat: 1,
 				WinType: WinDiscard, PlayerCount: 3, DealerSeat: 0, Cards: red,
 			},
-			wantFan: 2, wantPoints: 20, wantDeltas: []int{40, -40, 0},
-			wantQia: true, wantTier: "中", wantPats: []string{"qia_hu"},
+			wantFan: 0, wantPoints: 3, wantDeltas: []int{6, -6, 0},
+			wantQia: true, wantTier: "梗20胡", wantPats: nil,
 		},
 		{
 			name: "封顶",
 			in: ScoreInput{
 				Config: capCfg, HuShu: 20, WinnerSeat: 0, DiscarderSeat: 1,
 				WinType: WinDiscard, PlayerCount: 3, DealerSeat: 0, Cards: red,
+				QuadCount: 6,
 			},
-			wantFan: 8, wantPoints: 96, wantDeltas: []int{96, -96, 0},
-			wantQia: true, wantTier: "中", wantPats: []string{"qia_hu"},
+			wantFan: 64, wantPoints: 32, wantDeltas: []int{32, -32, 0},
+			wantQia: true, wantTier: "梗20胡", wantPats: []string{"gui"},
 		},
 		{
 			name: "乱胡",
@@ -69,17 +72,20 @@ func TestComputeScoreCharacterization(t *testing.T) {
 				Config: DefaultRuleConfig(), HuShu: 0, WinnerSeat: 0, DiscarderSeat: 2,
 				WinType: WinDiscard, PlayerCount: 3, DealerSeat: 0, Cards: red,
 			},
-			wantFan: 2, wantPoints: 16, wantDeltas: []int{16, 0, -16},
-			wantLuan: true, wantTier: "", wantPats: []string{"luan_hu"},
+			wantFan: 0, wantPoints: 3, wantDeltas: []int{3, 0, -3},
+			wantLuan: true, wantTier: "", wantPats: nil,
 		},
 		{
 			name: "加底",
 			in: ScoreInput{
-				Config: DefaultRuleConfig(), HuShu: 20, WinnerSeat: 0, DiscarderSeat: 1,
+				Config: RuleConfig{
+					BaseMode: BaseModeAdd, BaseScore: 3, Cap: 48,
+					QiaLuan: QiaLuanDefault, SelfDrawDouble: true,
+				}, HuShu: 20, WinnerSeat: 0, DiscarderSeat: 1,
 				WinType: WinDiscard, PlayerCount: 3, DealerSeat: 2, Cards: red,
 			},
-			wantFan: 2, wantPoints: 20, wantDeltas: []int{25, -20, -5},
-			wantQia: true, wantTier: "中", wantPats: []string{"qia_hu"},
+			wantFan: 0, wantPoints: 4, wantDeltas: []int{4, -4, 0},
+			wantQia: true, wantTier: "梗20胡", wantPats: nil,
 		},
 	}
 
@@ -142,10 +148,11 @@ func TestCheckReadyScoresCharacterization(t *testing.T) {
 		wantTing   []int
 	}{
 		{
-			name: "一家下叫查双",
-			// 下叫牌型为 6 个黑坎 + 碰小八，每列均有胡息，昆胡 +4 番，故单家赔付封顶 96。
+			name: "一家下叫",
+			// 下叫牌型为 6 个黑坎 + 碰小八，每列均有胡息，昆胡 ×2；
+			// 兴文 42 胡属四甲台，底分 8，2 倍为 16。
 			hands:      [3][]Card{tingHand(), notTingHand(), notTingHand()},
-			wantDeltas: []int{192, -96, -96},
+			wantDeltas: []int{32, -16, -16},
 			wantTing:   []int{0},
 		},
 		{
@@ -158,7 +165,12 @@ func TestCheckReadyScoresCharacterization(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			e := NewEngine([]string{"u0", "u1", "u2"}, DefaultRuleConfig(), 0, 1)
+			cfg := DefaultRuleConfig()
+			cfg.Region = RegionXingwen
+			cfg.BaseScore = 2
+			cfg.Cap = 80
+			cfg.SpecialPlays = []SpecialPlay{SpecialCheckReady}
+			e := NewEngine([]string{"u0", "u1", "u2"}, cfg, 0, 1)
 			e.turn.phase = PhasePlaying
 			e.settle.bottomCard = c(SuitLower, 9)
 			e.settle.circleCard = c(SuitLower, 9)
@@ -166,7 +178,7 @@ func TestCheckReadyScoresCharacterization(t *testing.T) {
 				e.players[seat].Hand = hand
 			}
 
-			deltas, ting := e.checkReadyScores()
+			deltas, ting, details := e.checkReadyDetails()
 			if !reflect.DeepEqual(deltas, tc.wantDeltas) {
 				t.Fatalf("Deltas = %v, 期望 %v", deltas, tc.wantDeltas)
 			}
@@ -179,6 +191,53 @@ func TestCheckReadyScoresCharacterization(t *testing.T) {
 			}
 			if sum != 0 {
 				t.Fatalf("三家净得分之和 = %d, 期望 0", sum)
+			}
+			if len(details) != 3 {
+				t.Fatalf("明细数量 = %d, 期望 3", len(details))
+			}
+			for seat, detail := range details {
+				if detail.Seat != seat || detail.Delta != deltas[seat] {
+					t.Fatalf("座位 %d 明细 = %+v, 期望 Seat=%d Delta=%d", seat, detail, seat, deltas[seat])
+				}
+				if !detail.Ting {
+					continue
+				}
+				if !detail.WinCard.Valid() || detail.HuShu < MinHuToWin || detail.Points <= 0 {
+					t.Fatalf("座位 %d 听口信息不完整: %+v", seat, detail)
+				}
+				fanProduct := 0
+				for _, item := range detail.FanDetails {
+					if fanProduct == 0 {
+						fanProduct = item.Fan
+					} else {
+						fanProduct *= item.Fan
+					}
+				}
+				if len(detail.FanDetails) > 0 && fanProduct != detail.Fan {
+					t.Fatalf("座位 %d 名堂倍数连乘 = %d, 期望 %d", seat, fanProduct, detail.Fan)
+				}
+				huSum := 0
+				for _, item := range detail.HuDetails {
+					huSum += item.Hu
+				}
+				if huSum != detail.HuShu {
+					t.Fatalf("座位 %d 胡息构成之和 = %d, 期望 %d", seat, huSum, detail.HuShu)
+				}
+			}
+			// 未下叫且未退出的座位，按下叫者各自的单家赔付求和扣分。
+			for seat, detail := range details {
+				if detail.Ting {
+					continue
+				}
+				want := 0
+				for _, tingDetail := range details {
+					if tingDetail.Ting {
+						want -= tingDetail.Points
+					}
+				}
+				if detail.Delta != want {
+					t.Fatalf("座位 %d 查叫得失 = %d, 期望 %d", seat, detail.Delta, want)
+				}
 			}
 		})
 	}

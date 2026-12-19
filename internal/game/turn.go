@@ -28,6 +28,12 @@ func (e *Engine) Discard(seat int, card Card) error {
 	if countOf(p.Hand, card) >= 3 {
 		return ErrCannotBreakKan
 	}
+	// 自摸能胡却选择打牌，视为放弃本次胡牌机会（贪大）。
+	if (e.turn.justDrew || e.turn.opening) && !p.Out {
+		if ok, _ := CanWin(all, p.Melds); ok {
+			e.markTanDaPass(seat, Card{}, true)
+		}
+	}
 	if index := lastIndexOf(p.ExposedDraws, card); index >= 0 {
 		p.ExposedDraws = append(p.ExposedDraws[:index], p.ExposedDraws[index+1:]...)
 	} else {
@@ -55,7 +61,9 @@ func (e *Engine) Discard(seat int, card Card) error {
 
 // DeclareQuad 声明手中四张相同的招或垅。
 // 开局声明阶段示众垅：任意座位均可亮出，不补牌，也不占用行牌回合。
-// 行牌阶段的招补摸一张；垅不补牌并保留出牌权。第二次及以后招/垅触发八块免出。
+// 招不补牌：本局第一次招必须打出一张；第二次及以后、爆牌玩家的招免出，直接下家翻牌。
+// 垅：第一个垅不补牌；第二个及以后每个补摸一张，补后按正常响应流程可自摸/继续成垅，
+// 随后不出牌、下家翻牌；庄家第 21 张成垅时进入正常首回合，保留出牌权。
 func (e *Engine) DeclareQuad(seat int, card Card) error {
 	if e.turn.phase == PhaseFinished {
 		return ErrGameFinished
@@ -100,24 +108,59 @@ func (e *Engine) DeclareQuad(seat int, card Card) error {
 	if kind == MeldZhao {
 		p.ZhaoCount++
 	}
-	// 爆牌玩家招牌后免出牌；八块免出逻辑保持不变。
-	p.skipDiscard = p.Bao || p.QuadActionCount > 1
 	e.turn.awaiting = false
 	e.turn.opening = false
+	// 三招胡优先于出牌权判定。
 	if e.cfg.Enabled(SpecialThreeZhaoWin) && p.ZhaoCount >= 3 {
-		e.finishHu(seat, -1, WinSelfDraw, 0, SpecialWinThreeZhao, "顶爆", nil)
+		e.finishHu(seat, -1, WinSelfDraw, 0, SpecialWinThreeZhao, nil)
 		return nil
 	}
 	if kind == MeldLong {
-		// 垅不补牌，玩家保留出牌权继续打牌。
-		delete(p.dealtQuads, card)
-		p.skipDiscard = false
-		e.turn.awaiting = true
-		e.armTurnDeadline()
+		e.finishLong(seat)
 		return nil
 	}
-	e.drawInto(seat, true)
+	e.finishZhao(seat)
 	return nil
+}
+
+// finishZhao 处理招之后的出牌权：本局第一次招必须打出一张；
+// 第二次及以后、爆牌玩家、已有垅之后的招均免出，直接下家翻牌。
+func (e *Engine) finishZhao(seat int) {
+	p := e.players[seat]
+	p.skipDiscard = false
+	p.baoNext = false
+	p.lastDraw = Card{}
+	e.turn.justDrew = false
+	e.turn.opening = false
+	if p.ZhaoCount == 1 && declaredLongCount(p) == 0 && !p.Bao {
+		e.turn.current = seat
+		e.turn.awaiting = true
+		e.armTurnDeadline()
+		return
+	}
+	e.startTurn(e.nextActive(seat))
+}
+
+// finishLong 处理垅之后的补牌与出牌权：第一个垅不补牌；累计第二个及以后
+// 每个垅补摸一张，补牌结算后不出牌、下家翻牌。
+// 庄家第 21 张成垅时视作正常首回合，保留出牌权可正常出牌。
+func (e *Engine) finishLong(seat int) {
+	p := e.players[seat]
+	openingLong := seat == e.dealer && e.turn.dealerOpeningDraw && e.turn.justDrew
+	p.skipDiscard = false
+	if openingLong {
+		e.turn.current = seat
+		e.turn.awaiting = true
+		e.armTurnDeadline()
+		return
+	}
+	if declaredLongCount(p) >= 2 {
+		// 补牌后不强制出牌：响应结算完毕即跳过出牌，由下家摸牌。
+		p.skipDiscard = true
+		e.drawInto(seat, true)
+		return
+	}
+	e.startTurn(e.nextActive(seat))
 }
 
 func (e *Engine) advanceAfterDiscard() {
@@ -167,7 +210,8 @@ func (e *Engine) completeDraw() {
 		e.autoPassDraw(seat)
 		return
 	}
-	skip := p.skipDiscard
+	// 垅补牌若恰好凑成新的第 4 张，保留出牌权让玩家先声明垅，不直接跳过。
+	skip := p.skipDiscard && len(quadCards(allCards(p))) == 0
 	shown := append([]Card(nil), e.claim.lastDiscard...)
 	e.clearClaimState()
 	// 无其他响应时仍保留刚翻出的翻牌，供所有客户端展示。

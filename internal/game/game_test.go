@@ -86,8 +86,11 @@ func TestIsRun(t *testing.T) {
 	if !isRun([]Card{c(SuitUpper, 1), c(SuitUpper, 2), c(SuitUpper, 3)}) {
 		t.Error("壹贰叁应成列")
 	}
-	if isRun([]Card{c(SuitUpper, 7), c(SuitUpper, 8), c(SuitUpper, 9)}) {
-		t.Error("七八九不成立，只有一二三/壹贰叁与二七十/贰柒拾成列")
+	if !isRun([]Card{c(SuitUpper, 7), c(SuitUpper, 8), c(SuitUpper, 9)}) {
+		t.Error("大七八九应成列")
+	}
+	if !isRun([]Card{c(SuitLower, 4), c(SuitLower, 5), c(SuitLower, 6)}) {
+		t.Error("小四五六应成列")
 	}
 	if isRun([]Card{c(SuitLower, 1), c(SuitUpper, 2), c(SuitLower, 3)}) {
 		t.Error("大小写不统一不应成相连列")
@@ -179,18 +182,29 @@ func TestAnalyzeHandWithMelds(t *testing.T) {
 }
 
 func TestComputeFan(t *testing.T) {
-	cfg := DefaultRuleConfig() // 恰 2 / 乱 2，自摸翻倍
-	if fan, qia, _ := ComputeFan(cfg, 20, false); fan != 2 || !qia {
-		t.Fatalf("整胡番数 = %d qia=%v, 期望 2 true", fan, qia)
+	cfg := DefaultRuleConfig() // 默认自摸翻倍；恰/乱只作标记，不直接计倍
+	if fan, qia, _ := ComputeFan(cfg, 20, false); fan != 0 || !qia {
+		t.Fatalf("整胡倍数 = %d qia=%v, 期望 0 true", fan, qia)
 	}
-	if fan, _, luan := ComputeFan(cfg, 0, false); fan != 2 || !luan {
-		t.Fatalf("乱胡番数 = %d", fan)
+	if fan, _, luan := ComputeFan(cfg, 0, false); fan != 0 || !luan {
+		t.Fatalf("乱胡倍数 = %d", fan)
 	}
-	if fan, _, _ := ComputeFan(cfg, 20, true); fan != 3 {
-		t.Fatalf("自摸整胡番数 = %d, 期望 3", fan)
+	if fan, _, _ := ComputeFan(cfg, 20, true); fan != 2 {
+		t.Fatalf("自摸整胡倍数 = %d, 期望 2", fan)
 	}
 	if fan, _, _ := ComputeFan(cfg, 15, false); fan != 0 {
-		t.Fatalf("普通胡番数 = %d, 期望 0", fan)
+		t.Fatalf("普通胡倍数 = %d, 期望 0", fan)
+	}
+	xingwen := cfg
+	xingwen.Region = RegionXingwen
+	xingwen.BaseScore = 2
+	xingwen.Cap = 80
+	xingwen.SpecialPlays = []SpecialPlay{SpecialWholeHuDouble}
+	if fan, _, _ := ComputeFan(xingwen, 20, false); fan != 2 {
+		t.Fatalf("兴文整胡翻倍应为 ×2，实际 %d", fan)
+	}
+	if fan, _, _ := ComputeFan(xingwen, 25, false); fan != 0 {
+		t.Fatalf("非整胡不应触发整胡翻倍，实际 %d", fan)
 	}
 }
 
@@ -213,29 +227,76 @@ func TestHuTier(t *testing.T) {
 		{51, "五甲台"}, {99, "五甲台"},
 	}
 	for _, tc := range cases {
-		if got := HuTier(tc.hu); got != tc.want {
-			t.Errorf("HuTier(%d) = %q, 期望 %q", tc.hu, got, tc.want)
+		if got := TierLabel(RegionXingwen, tc.hu); got != tc.want {
+			t.Errorf("TierLabel(Xingwen, %d) = %q, 期望 %q", tc.hu, got, tc.want)
 		}
 	}
 }
 
 func TestEffectiveBase(t *testing.T) {
+	luzhou := DefaultRuleConfig()
+	luzhou.BaseMode = BaseModeAdd
+	luzhou.BaseScore = 3
+	luzhou.Cap = 48
+	plain := DefaultRuleConfig()
+	xingwen := DefaultRuleConfig()
+	xingwen.Region = RegionXingwen
+	xingwen.BaseScore = 5
+	xingwen.Cap = 140
+	xingwenHigh := DefaultRuleConfig()
+	xingwenHigh.Region = RegionXingwen
+	xingwenHigh.BaseScore = 10
+	xingwenHigh.Cap = 400
 	cases := []struct {
-		base, hu, want int
+		name string
+		cfg  RuleConfig
+		hu   int
+		want int
 	}{
-		{3, 10, 3},  // 小：起始底分
-		{3, 15, 3},  // 小
-		{3, 16, 4},  // 中 +1
-		{3, 20, 4},  // 中
-		{3, 21, 5},  // 大 +2
-		{3, 46, 10}, // 五甲台 +7
-		{4, 20, 5},  // 起始 4，中档 5
-		{2, 0, 2},   // 乱胡不升档
+		{"泸州梗10", luzhou, 10, 3},
+		{"泸州10多胡", luzhou, 15, 3},
+		{"泸州梗20", luzhou, 20, 4},
+		{"泸州20多胡", luzhou, 29, 4},
+		{"泸州梗30", luzhou, 30, 5},
+		{"泸州梗40", luzhou, 40, 6},
+		{"泸州无胡默认同20多", luzhou, 0, 4},
+		{"泸州不加底10多胡", plain, 10, 2},
+		{"泸州不加底20多胡", plain, 20, 3},
+		{"泸州不加底30多胡", plain, 30, 4},
+		{"泸州不加底40多胡", plain, 40, 5},
+		{"泸州不加底无胡同20多", plain, 0, 3},
+		{"兴文小", xingwen, 10, 5},
+		{"兴文中", xingwen, 16, 6},
+		{"兴文大", xingwen, 21, 7},
+		{"兴文五甲台", xingwen, 46, 12},
+		{"兴文10/15/20小", xingwenHigh, 10, 10},
+		{"兴文10/15/20中", xingwenHigh, 16, 15},
+		{"兴文无胡按中档", xingwenHigh, 0, 15},
 	}
 	for _, tc := range cases {
-		if got := EffectiveBase(tc.base, tc.hu); got != tc.want {
-			t.Errorf("EffectiveBase(%d, %d) = %d, 期望 %d", tc.base, tc.hu, got, tc.want)
+		if got := EffectiveBase(tc.cfg, tc.hu); got != tc.want {
+			t.Errorf("%s: EffectiveBase(%+v, %d) = %d, 期望 %d", tc.name, tc.cfg, tc.hu, got, tc.want)
 		}
+	}
+	// 恰乱只影响梗胡与无胡底分。
+	luzhou.QiaLuan = QiaLuan56
+	if got := EffectiveBase(luzhou, 20); got != 5 {
+		t.Errorf("恰五乱六梗20 = %d, 期望 5", got)
+	}
+	if got := EffectiveBase(luzhou, 25); got != 4 {
+		t.Errorf("恰五乱六非梗胡应走常规档 = %d, 期望 4", got)
+	}
+	if got := EffectiveBase(luzhou, 0); got != 6 {
+		t.Errorf("恰五乱六无胡 = %d, 期望 6", got)
+	}
+	// 旧配置的底分起始值统一归一到模式阶梯：加底 3、不加底 2。
+	legacyAdd := RuleConfig{BaseMode: BaseModeAdd, BaseScore: 5, Cap: 48, QiaLuan: QiaLuanDefault}
+	if err := legacyAdd.Validate(); err != nil || legacyAdd.BaseScore != 3 {
+		t.Errorf("加底旧配置应归一为 3: score=%d err=%v", legacyAdd.BaseScore, err)
+	}
+	legacyPlain := RuleConfig{BaseMode: BaseModePlain, BaseScore: 4, Cap: 32, QiaLuan: QiaLuanDefault}
+	if err := legacyPlain.Validate(); err != nil || legacyPlain.BaseScore != 2 {
+		t.Errorf("不加底旧配置应归一为 2: score=%d err=%v", legacyPlain.BaseScore, err)
 	}
 }
 
@@ -244,8 +305,8 @@ func TestNoSelfDrawFanOnDealerOpeningDraw(t *testing.T) {
 	normal := ComputeScore(in)
 	in.NoSelfDrawFan = true
 	opening := ComputeScore(in)
-	if normal.Fan != opening.Fan+1 {
-		t.Fatalf("庄家未爆牌起手第 21 张自摸不计自摸番: normal=%d opening=%d", normal.Fan, opening.Fan)
+	if normal.Fan != 2 || opening.Fan != 0 {
+		t.Fatalf("庄家未爆牌起手第 21 张自摸不计自摸倍数: normal=%d opening=%d", normal.Fan, opening.Fan)
 	}
 	for _, p := range opening.Patterns {
 		if p == "self_draw" {
@@ -255,7 +316,7 @@ func TestNoSelfDrawFanOnDealerOpeningDraw(t *testing.T) {
 }
 
 func TestComputeScoreSelfDraw(t *testing.T) {
-	cfg := RuleConfig{BaseMode: BaseModeAdd, BaseScore: 4, Cap: 96, QiaLuan: QiaLuanDefault, SelfDrawDouble: true}
+	cfg := RuleConfig{BaseMode: BaseModeAdd, BaseScore: 3, Cap: 96, QiaLuan: QiaLuanDefault, SelfDrawDouble: true}
 	res := ComputeScore(ScoreInput{
 		Config:      cfg,
 		HuShu:       20,
@@ -264,11 +325,11 @@ func TestComputeScoreSelfDraw(t *testing.T) {
 		PlayerCount: 3,
 		DealerSeat:  0,
 	})
-	// 20 胡属中档，底分 4+1=5；fan=3 -> points=40，自摸各付 40；加底再从庄家扣 5。
-	if res.Points != 40 {
-		t.Fatalf("单家应付 = %d, 期望 40", res.Points)
+	// 加底 20 段底分 4；自摸 ×2 -> points=8；加底不改变支付逻辑。
+	if res.Points != 8 {
+		t.Fatalf("单家应付 = %d, 期望 8", res.Points)
 	}
-	want := []int{-45, 85, -40}
+	want := []int{-8, 16, -8}
 	for i, w := range want {
 		if res.Deltas[i] != w {
 			t.Fatalf("座位 %d 得分 = %d, 期望 %d", i, res.Deltas[i], w)
@@ -277,14 +338,18 @@ func TestComputeScoreSelfDraw(t *testing.T) {
 }
 
 func TestComputeScoreCap(t *testing.T) {
-	cfg := RuleConfig{BaseMode: BaseModeAdd, BaseScore: 5, Cap: 48, QiaLuan: QiaLuan810, SelfDrawDouble: true}
+	cfg := RuleConfig{
+		BaseMode: BaseModeAdd, BaseScore: 3, Cap: 48, QiaLuan: QiaLuan810,
+		SelfDrawDouble: true, SpecialPlays: []SpecialPlay{SpecialGui},
+	}
 	res := ComputeScore(ScoreInput{
 		Config:      cfg,
-		HuShu:       20, // 恰 8 + 自摸 1 = 9 番 -> 5*512 远超封顶
+		HuShu:       20,
 		WinnerSeat:  1,
 		WinType:     WinSelfDraw,
 		PlayerCount: 3,
 		DealerSeat:  0,
+		QuadCount:   4, // 4 个招/垅 -> 归 ×16
 	})
 	if res.Points != 48 {
 		t.Fatalf("封顶后应付 = %d, 期望 48", res.Points)
@@ -292,7 +357,7 @@ func TestComputeScoreCap(t *testing.T) {
 }
 
 func TestComputeScoreDiscardPayAll(t *testing.T) {
-	cfg := RuleConfig{BaseMode: BaseModePlain, BaseScore: 3, Cap: 256, QiaLuan: QiaLuanDefault, DiscardPayAll: true}
+	cfg := RuleConfig{BaseMode: BaseModePlain, BaseScore: 2, Cap: 256, QiaLuan: QiaLuanDefault, DiscardPayAll: true}
 	res := ComputeScore(ScoreInput{
 		Config:        cfg,
 		HuShu:         10,
@@ -302,11 +367,11 @@ func TestComputeScoreDiscardPayAll(t *testing.T) {
 		PlayerCount:   3,
 		DealerSeat:    0,
 	})
-	// fan=2 -> points=12；点炮包赔付 2 份 = 24。
-	if res.Points != 12 {
-		t.Fatalf("单份 = %d, 期望 12", res.Points)
+	// 无自摸、无恰乱番，不加底 10 段底分 2、0 番 -> 单份 2；点炮包赔 2 份 = 4。
+	if res.Points != 2 {
+		t.Fatalf("单份 = %d, 期望 2", res.Points)
 	}
-	if res.Deltas[2] != -24 || res.Deltas[0] != 24 {
+	if res.Deltas[2] != -4 || res.Deltas[0] != 4 {
 		t.Fatalf("包赔结算错误: %v", res.Deltas)
 	}
 }
@@ -325,22 +390,25 @@ func TestEvaluateSpecialFans(t *testing.T) {
 	}{
 		{"天胡", SpecialGui, ScoreInput{Cards: mixedCards, TianHu: true}, 2, "tian_hu"},
 		{"地胡", SpecialGui, ScoreInput{Cards: mixedCards, DiHu: true}, 2, "di_hu"},
-		{"水上漂", SpecialWaterDrift, ScoreInput{Cards: mixedCards, WaterDrift: true}, 2, "water_drift"},
-		{"海底捞", SpecialSeaBottom, ScoreInput{Cards: mixedCards, SeaBottom: true}, 2, "sea_bottom"},
-		{"海底炮", SpecialSeaBottomPao, ScoreInput{Cards: mixedCards, SeaBottomPao: true}, 2, "sea_bottom_pao"},
-		{"归", SpecialGui, ScoreInput{Cards: mixedCards, Groups: []Meld{blackQuad}}, 6, "gui"},
+		{"水上漂", SpecialAirFly, ScoreInput{Cards: mixedCards, WaterDrift: true}, 2, "water_drift"},
+		{"海底捞", SpecialAirFly, ScoreInput{Cards: mixedCards, SeaBottom: true}, 2, "sea_bottom"},
+		{"海底炮", SpecialAirFly, ScoreInput{Cards: mixedCards, SeaBottomPao: true}, 2, "sea_bottom_pao"},
+		{"归与昆胡", SpecialGui, ScoreInput{Cards: mixedCards, Groups: []Meld{blackQuad}}, 4, "gui"},
 		{"圈", SpecialCircle, ScoreInput{Cards: mixedCards, Groups: []Meld{redPeng, plainRun}, CircleCard: c(SuitLower, 2)}, 2, "circle"},
-		{"空中飞", SpecialAirFly, ScoreInput{Cards: mixedCards, SpecialWin: SpecialWinAirFly}, 2, "air_fly"},
-		{"地爆", SpecialGui, ScoreInput{Cards: mixedCards, BaoType: "地爆"}, 2, "地爆"},
-		{"顶爆", SpecialGui, ScoreInput{Cards: mixedCards, BaoType: "顶爆"}, 2, "顶爆"},
-		{"昆归", SpecialKunGui, ScoreInput{Cards: []Card{c(SuitLower, 1)}, Groups: []Meld{blackQuad}}, 18, "kun_gui"},
-		{"红底续翻", SpecialRedBottom, ScoreInput{Cards: mixedCards, Groups: []Meld{redPeng, plainRun}, BottomCard: c(SuitLower, 2)}, 3, "red_bottom_follow"},
+		{"空中飞", SpecialAirFly, ScoreInput{Cards: mixedCards, BeforeFirstPlayDraw: true}, 2, "air_fly"},
+		{"昆四番", SpecialKunFourFan, ScoreInput{Cards: []Card{c(SuitLower, 2)}, Groups: []Meld{blackQuad}}, 4, "kun_hu"},
+		{"红底", SpecialRedBottom, ScoreInput{Cards: mixedCards, Groups: []Meld{redPeng, plainRun}, BottomCard: c(SuitLower, 2)}, 2, "red_bottom"},
 		{"堂底归", SpecialHallBottomGui, ScoreInput{Cards: mixedCards, Groups: []Meld{{Kind: MeldLong, Cards: repeat(c(SuitLower, 2), 4)}, plainRun}, BottomCard: c(SuitLower, 2)}, 2, "hall_bottom_gui"},
 		{"二维码", SpecialQRCode, ScoreInput{Cards: []Card{{Suit: SuitLower, Rank: 1, QR: true}, c(SuitUpper, 10), c(SuitUpper, 3)}}, 2, "qr_code"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := RuleConfig{BaseMode: BaseModePlain, BaseScore: 2, Cap: 256, QiaLuan: QiaLuanDefault, SpecialPlays: []SpecialPlay{tc.play}}
+			if tc.tag == "water_drift" || tc.tag == "sea_bottom" || tc.tag == "sea_bottom_pao" {
+				cfg.Region = RegionXingwen
+				cfg.BaseScore = 2
+				cfg.Cap = 80
+			}
 			in := tc.in
 			in.Config = cfg
 			in.HuShu = 15
@@ -350,6 +418,17 @@ func TestEvaluateSpecialFans(t *testing.T) {
 				t.Fatalf("fan=%d patterns=%v, 期望 fan=%d 且含 %s", fan, patterns, tc.fan, tc.tag)
 			}
 		})
+	}
+	// 行牌阶段摸过牌后，即使自摸也不再算空中飞。
+	afterDraw := ScoreInput{
+		Config:      RuleConfig{BaseMode: BaseModePlain, BaseScore: 2, Cap: 256, QiaLuan: QiaLuanDefault, SpecialPlays: []SpecialPlay{SpecialAirFly}},
+		Cards:       mixedCards,
+		WinType:     WinSelfDraw,
+		HuShu:       15,
+		PlayerCount: 3,
+	}
+	if fan, _, _, patterns, _ := EvaluateFan(afterDraw); fan != 0 || containsString(patterns, "air_fly") {
+		t.Fatalf("行牌摸牌后自摸不应计空中飞: fan=%d patterns=%v", fan, patterns)
 	}
 }
 
@@ -430,17 +509,16 @@ func TestBlackOpeningFixedPoints(t *testing.T) {
 		cap  int
 		want int
 	}{
-		{48, 6}, {96, 12}, {128, 16}, {256, 32}, {280, 35}, {512, 40},
+		{32, 4}, {48, 6}, {64, 8}, {80, 10}, {96, 12}, {128, 16}, {140, 17}, {256, 32}, {400, 50},
 	} {
 		cfg := RuleConfig{
-			BaseMode: BaseModeAdd, BaseScore: 7, Cap: tc.cap, QiaLuan: QiaLuan810,
+			BaseMode: BaseModePlain, BaseScore: 2, Cap: tc.cap, QiaLuan: QiaLuan810,
 			SpecialPlays: []SpecialPlay{SpecialBlackOpening, SpecialGui, SpecialAirFly},
 		}
 		res := SettleHu(ScoreInput{
 			Config: cfg, HuShu: 50, WinnerSeat: 1, DiscarderSeat: -1, WinType: WinSelfDraw,
 			PlayerCount: 3, DealerSeat: 0, Cards: []Card{c(SuitLower, 1)},
-			SpecialWin: SpecialWinBlackOpening, BaoType: "天爆", TianHu: true, DiHu: true,
-			BaoCount: 2, WinnerBao: true, ExtraFan: 5,
+			SpecialWin: SpecialWinBlackOpening, TianHu: true, DiHu: true, BaoCount: 2,
 		})
 		if res.Points != tc.want || res.Fan != 0 {
 			t.Fatalf("封顶 %d: points=%d fan=%d, 期望 %d/0", tc.cap, res.Points, res.Fan, tc.want)
@@ -448,8 +526,8 @@ func TestBlackOpeningFixedPoints(t *testing.T) {
 		if len(res.Patterns) != 1 || res.Patterns[0] != "black_opening" {
 			t.Fatalf("封顶 %d 名堂错误: %v", tc.cap, res.Patterns)
 		}
-		if res.BaoType != "" || res.Special != SpecialWinBlackOpening {
-			t.Fatalf("封顶 %d 黑摆不应带爆牌名堂: %+v", tc.cap, res)
+		if res.Special != SpecialWinBlackOpening {
+			t.Fatalf("封顶 %d 黑摆结算错误: %+v", tc.cap, res)
 		}
 		if got := res.Deltas; got[0] != -tc.want || got[2] != -tc.want || got[1] != 2*tc.want {
 			t.Fatalf("封顶 %d 不应叠加加底: %v", tc.cap, got)
@@ -457,19 +535,19 @@ func TestBlackOpeningFixedPoints(t *testing.T) {
 	}
 }
 
-// TestBlackHuStillCountsFan 黑胡走正常计分：0 红 +10 番，胡息与其它番型照常计算。
+// TestBlackHuStillCountsFan 黑胡走正常计分：0 红 ×10 倍，胡息与其它番型照常计算。
 func TestBlackHuStillCountsFan(t *testing.T) {
 	cfg := RuleConfig{BaseMode: BaseModePlain, BaseScore: 2, Cap: 256, QiaLuan: QiaLuanDefault}
 	in := ScoreInput{Config: cfg, HuShu: 20, WinType: WinDiscard, Cards: []Card{c(SuitLower, 1), c(SuitUpper, 3)}}
 	fan, _, _, patterns, red := EvaluateFan(in)
-	if red != 0 || fan != 12 || !containsString(patterns, "black_hu") || !containsString(patterns, "qia_hu") {
-		t.Fatalf("黑胡应正常计番: fan=%d red=%d patterns=%v", fan, red, patterns)
+	if red != 0 || fan != 10 || !containsString(patterns, "black_hu") || containsString(patterns, "qia_hu") {
+		t.Fatalf("黑胡应正常计倍: fan=%d red=%d patterns=%v", fan, red, patterns)
 	}
 	in.DiscarderSeat = 2
 	in.PlayerCount = 3
 	in.DealerSeat = 0
-	if res := SettleHu(in); res.Points != 256 || res.Special != SpecialWinNormal || res.BaoType != "" {
-		t.Fatalf("黑胡按正常封顶结算: %+v", res)
+	if res := SettleHu(in); res.Points != 30 || res.Special != SpecialWinNormal {
+		t.Fatalf("黑胡应按 3×10 结算: %+v", res)
 	}
 }
 
@@ -485,7 +563,7 @@ func TestCircleAndKunHu(t *testing.T) {
 		{Kind: MeldChi, Cards: []Card{c(SuitUpper, 2), c(SuitUpper, 7), c(SuitUpper, 10)}},
 	}
 	fan, _, _, patterns, red := EvaluateFan(ScoreInput{Config: cfg, HuShu: 15, Cards: cards, Groups: groups, CircleCard: c(SuitLower, 2)})
-	// 红胡 2 + 圈 2 + 昆胡 4 = 8；圈与红牌独立，不再单独计红圈。
+	// 红胡 2 × 圈 2 × 昆胡 2 = 8。
 	if red != 10 || fan != 8 || containsString(patterns, "red_circle") || !containsString(patterns, "kun_hu") || !containsString(patterns, "circle") {
 		t.Fatalf("red=%d fan=%d patterns=%v", red, fan, patterns)
 	}
@@ -517,14 +595,75 @@ func TestFullRuleConfig(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	for play := SpecialThreeLongFourKan; play <= SpecialBloodBattle; play++ {
+	for _, play := range []SpecialPlay{
+		SpecialThreeLongFourKan, SpecialGui, SpecialThreeZhaoWin, SpecialCircle, SpecialAirFly,
+		SpecialBlackOpening, SpecialKunFourFan, SpecialRedBottom, SpecialHallBottomGui,
+		SpecialQRCode,
+	} {
 		if !cfg.Enabled(play) {
-			t.Fatalf("全玩法配置缺少 %d", play)
+			t.Fatalf("泸州全玩法配置缺少 %d", play)
 		}
 	}
-	cfg.Cap = 280
-	cfg.BaseScore = 7
+	if cfg.Enabled(SpecialBloodBattle) || cfg.BottomReveal != BottomRevealStart {
+		t.Fatalf("全玩法默认应为开局翻且不开血战: reveal=%d plays=%v", cfg.BottomReveal, cfg.SpecialPlays)
+	}
+
+	xingwen := DefaultRuleConfig()
+	xingwen.Region = RegionXingwen
+	xingwen.BaseScore = 2
+	xingwen.Cap = 80
+	xingwen.SpecialPlays = []SpecialPlay{SpecialGui, SpecialCircle, SpecialAirFly, SpecialWholeHuDouble, SpecialCheckReady}
+	if err := xingwen.Validate(); err != nil {
+		t.Fatalf("兴文标准配置应合法: %v", err)
+	}
+	xingwen.Cap = 140
+	if err := xingwen.Validate(); err == nil {
+		t.Fatal("兴文 2/3/4 方案配 140 封顶应被拒绝")
+	}
+	xingwen.Cap = 80
+	xingwen.SpecialPlays = append(xingwen.SpecialPlays, SpecialBlackOpening)
+	if err := xingwen.Validate(); err == nil {
+		t.Fatal("兴文不应支持黑摆")
+	}
+}
+
+func TestValidateBottomReveal(t *testing.T) {
+	makeCfg := func(plays ...SpecialPlay) RuleConfig {
+		cfg := DefaultRuleConfig()
+		cfg.SpecialPlays = plays
+		return cfg
+	}
+	redOnly := makeCfg(SpecialRedBottom)
+	if err := redOnly.Validate(); err == nil {
+		t.Fatal("红底未指定翻牌时机应被拒绝")
+	}
+	hallOnly := makeCfg(SpecialHallBottomGui)
+	if err := hallOnly.Validate(); err == nil {
+		t.Fatal("堂底归未指定翻牌时机应被拒绝")
+	}
+	cfg := makeCfg(SpecialRedBottom, SpecialHallBottomGui)
+	cfg.BottomReveal = BottomRevealEnd
 	if err := cfg.Validate(); err != nil {
-		t.Fatalf("兴文 7 底 280 封顶应合法: %v", err)
+		t.Fatalf("红底+堂底归+结束翻应合法: %v", err)
+	}
+	bad := makeCfg(SpecialRedBottom)
+	bad.BottomReveal = BottomReveal(9)
+	if err := bad.Validate(); err == nil {
+		t.Fatal("非法翻牌时机应被拒绝")
+	}
+	// 未开启相关玩法时，翻牌时机归零。
+	off := makeCfg(SpecialGui)
+	off.BottomReveal = BottomRevealStart
+	if err := off.Validate(); err != nil {
+		t.Fatalf("无红底/堂底归时应忽略翻牌时机: %v", err)
+	}
+	if off.BottomReveal != BottomRevealUnspecified {
+		t.Fatalf("无红底/堂底归时翻牌时机应归零，实际 %d", off.BottomReveal)
+	}
+	// 旧 14 不再受支持。
+	legacy := makeCfg(SpecialPlay(14))
+	legacy.BottomReveal = BottomRevealEnd
+	if err := legacy.Validate(); err == nil {
+		t.Fatal("旧结束翻玩法 14 应被拒绝")
 	}
 }

@@ -74,6 +74,7 @@ var (
 	ErrCardNotFound    = errors.New("手牌中没有该牌")
 	ErrInvalidCard     = errors.New("非法牌面")
 	ErrCannotWin       = errors.New("不满足胡牌条件")
+	ErrTanDaTooSmall   = errors.New("已贪大，只能胡番数更高的牌")
 	ErrCannotClaim     = errors.New("当前无法进行该操作")
 	ErrGameFinished    = errors.New("本局已结束")
 	ErrMustClaim       = errors.New("对子必碰、有坎必招，不能放弃")
@@ -117,6 +118,10 @@ type PlayerState struct {
 	Bao bool
 	// DeclareResponded 表示该座位已在发牌声明阶段表态（爆牌或放弃）。
 	DeclareResponded bool
+	// TanDaActive 表示本局已触发贪大：主动放弃过可胡牌，之后只能胡总倍数严格更高的牌。
+	TanDaActive bool
+	// TanDaMinFan 是贪大触发后必须超过的总倍数，取历次放弃时可胡牌的最高总倍数。
+	TanDaMinFan int
 
 	lastDraw       Card
 	dealtQuads     map[Card]bool // 发牌时即已凑齐四张的牌面，仅这些可声明为垅
@@ -174,6 +179,23 @@ type RoundResult struct {
 	TotalDeltas    []int
 	TingSeats      []int
 	BaoSeats       []int
+	// ReadyDetails 是黄庄/血战查叫的逐座位明细，仅查叫类结算填写。
+	ReadyDetails []ReadyDetail
+}
+
+// ReadyDetail 是查叫中一个座位的最佳听口明细。
+type ReadyDetail struct {
+	Seat       int
+	Out        bool
+	Ting       bool
+	WinCard    Card
+	HuShu      int
+	Fan        int
+	Points     int
+	Delta      int
+	Patterns   []string
+	FanDetails []FanItem
+	HuDetails  []HuItem
 }
 
 // turnState 聚合摸牌、出牌与回合推进相关状态。
@@ -215,19 +237,26 @@ type claimState struct {
 	pending         map[int]ClaimOptions
 	claims          map[int]Claim
 	responded       map[int]bool
-	expiry          time.Time
-	timeout         time.Duration
+	// deadlines 为每个待响应座位各自的截止时间，避免一人超时连带其他人兜底。
+	deadlines map[int]time.Time
+	// renewals 记录本响应窗口已使用的活动续期次数。
+	renewals int
+	timeout  time.Duration
 }
 
 // declareState 聚合发牌后的开局声明阶段状态。
-// specialPending 为当前等待“摆牌/过”的座位，baoPending 为等待“爆牌/过”的座位，
-// bonusDue 为本次需要补摸一张的座位（初始为双垅玩家，补牌成垅后进入下一轮）。
+// specialQueue 为按“庄家 → 下家”顺序排列的待摆牌座位，specialPending 只保留队头；
+// baoPending 为等待“爆牌/过”的座位，baoDeadlines 为各自的截止时间；
+// bonusDue 为本次需要补牌的座位（初始为累计垅数 ≥ 2 的玩家，补牌成垅后继续补）。
 type declareState struct {
 	stage            DeclareStage
 	expiry           time.Time
 	timeout          time.Duration
+	specialQueue     []int
 	specialPending   map[int]bool
 	baoPending       map[int]bool
+	baoDeadlines     map[int]time.Time
+	baoRenewals      int
 	bonusDue         map[int]bool
 	dealerBaoPending bool
 }
@@ -321,8 +350,8 @@ func (e *Engine) InitialDeck() []Card {
 }
 
 // Start 洗牌发牌：三家各 20 张、底牌 20 张，随后进入开局声明阶段。
-// 有人可爆牌或持有起手垅时，必须先完成爆牌与垅示众；否则直接由庄家补牌起手。
-// 声明结束时庄家未爆牌补摸 1 张底牌；有 2 个及以上垅的玩家各补摸 1 张。
+// 有人可爆牌或持有起手垅时，必须先完成爆牌、垅示众与补牌；闲家全部完成后庄家才补第 21 张。
+// 垅的补牌规则：累计第一个垅不补，第二垅起每个补摸一张。
 func (e *Engine) Start() error {
 	if len(e.players) != 3 {
 		return fmt.Errorf("当前引擎仅支持 3 人，当前 %d 人", len(e.players))
@@ -407,12 +436,28 @@ func (e *Engine) Result() *RoundResult { return e.settle.result }
 
 func (e *Engine) ResultSeq() int { return e.settle.resultSeq }
 
-// DeclareExpiry 返回开局声明阶段的截止时间；未设超时或不在声明阶段时为零值。
+// DeclareExpiry 返回开局声明阶段最早的截止时间；未设超时或不在声明阶段时为零值。
 func (e *Engine) DeclareExpiry() time.Time {
-	if e.turn.phase != PhaseDeclaring && e.turn.phase != PhaseDealerBao {
+	switch e.turn.phase {
+	case PhaseDealerBao, PhaseDeclaring:
+		if e.turn.phase == PhaseDeclaring && e.declare.stage == DeclareStageBao {
+			// 爆牌窗口每个座位独立计时，取最早到期时间供前端倒计时。
+			var earliest time.Time
+			for seat := range e.declare.baoPending {
+				deadline, ok := e.declare.baoDeadlines[seat]
+				if !ok {
+					continue
+				}
+				if earliest.IsZero() || deadline.Before(earliest) {
+					earliest = deadline
+				}
+			}
+			return earliest
+		}
+		return e.declare.expiry
+	default:
 		return time.Time{}
 	}
-	return e.declare.expiry
 }
 
 // DeclareStage 返回开局声明阶段的当前子阶段，便于房间层与前端区分摆牌/爆牌。

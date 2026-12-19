@@ -2,6 +2,7 @@ package room
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"time"
 
@@ -10,6 +11,135 @@ import (
 	"github.com/muque777777/daer_code/internal/protoconv"
 	"github.com/muque777777/daer_code/pkg/database"
 )
+
+// roundSettle 是本局一条结算明细：血战每胡一条，黄庄查叫一条。
+type roundSettle struct {
+	Seq           int
+	Reason        string
+	WinType       string
+	WinnerSeat    int
+	DiscarderSeat int
+	DealerSeat    int
+	HuShu         int
+	Tier          string
+	QiaHu         bool
+	LuanHu        bool
+	RedCount      int
+	Special       string
+	BaoType       string
+	Fan           int
+	Base          int
+	Cap           int
+	Points        int
+	DiscardPayAll bool
+	FanDetails    []game.FanItem
+	HuDetails     []game.HuItem
+	ReadyDetails  []game.ReadyDetail
+	Patterns      []string
+	Deltas        []int
+	TingSeats     []int
+	BaoSeats      []int
+}
+
+// recordRoundSettle 记录一条结算明细；分数尽在 game 侧算出，这里只做拷贝。
+func (r *Room) recordRoundSettle(res *game.RoundResult) {
+	if res == nil {
+		return
+	}
+	entry := roundSettle{
+		Seq:           res.Seq,
+		Reason:        res.Reason,
+		WinnerSeat:    res.WinnerSeat,
+		DiscarderSeat: res.DiscarderSeat,
+		DealerSeat:    r.engine.DealerSeat(),
+		HuShu:         res.HuShu,
+		Tier:          res.Score.Tier,
+		QiaHu:         res.Score.QiaHu,
+		LuanHu:        res.Score.LuanHu,
+		RedCount:      res.Score.RedCount,
+		Special:       res.Score.Special,
+		Fan:           res.Score.Fan,
+		Points:        res.Score.Points,
+		DiscardPayAll: r.rules.DiscardPayAll,
+		FanDetails:    append([]game.FanItem(nil), res.Score.FanDetails...),
+		HuDetails:     append([]game.HuItem(nil), res.Score.HuDetails...),
+		ReadyDetails:  append([]game.ReadyDetail(nil), res.ReadyDetails...),
+		Patterns:      append([]string(nil), res.Score.Patterns...),
+		Deltas:        append([]int(nil), res.Score.Deltas...),
+		TingSeats:     append([]int(nil), res.TingSeats...),
+		BaoSeats:      append([]int(nil), res.BaoSeats...),
+	}
+	switch res.WinType {
+	case game.WinSelfDraw:
+		entry.WinType = "self_draw"
+	case game.WinDiscard:
+		entry.WinType = "discard"
+	}
+	// 黄庄查叫没有番数与封顶，Base/Cap 置零，前端按得失分展示。
+	if res.Reason == "hu" {
+		entry.Base = game.EffectiveBase(r.rules, res.HuShu)
+		entry.Cap = r.rules.Cap
+	}
+	r.roundSettles = append(r.roundSettles, entry)
+}
+
+// buildSettleJSON 把结算明细序列化为落库文本；无明细时返回空串。
+func buildSettleJSON(items []roundSettle) string {
+	if len(items) == 0 {
+		return ""
+	}
+	settles := make([]database.RoundSettle, 0, len(items))
+	for _, item := range items {
+		details := make([]database.RoundFanItem, 0, len(item.FanDetails))
+		for _, detail := range item.FanDetails {
+			details = append(details, database.RoundFanItem{Pattern: detail.Pattern, Fan: detail.Fan})
+		}
+		huItems := make([]database.RoundHuItem, 0, len(item.HuDetails))
+		for _, detail := range item.HuDetails {
+			huItems = append(huItems, database.RoundHuItem{
+				Kind: detail.Kind.String(), Cards: protoconv.CardsJSON(detail.Cards), Hu: detail.Hu,
+			})
+		}
+		readyItems := make([]database.RoundReadyItem, 0, len(item.ReadyDetails))
+		for _, ready := range item.ReadyDetails {
+			readyFan := make([]database.RoundFanItem, 0, len(ready.FanDetails))
+			for _, fan := range ready.FanDetails {
+				readyFan = append(readyFan, database.RoundFanItem{Pattern: fan.Pattern, Fan: fan.Fan})
+			}
+			readyHu := make([]database.RoundHuItem, 0, len(ready.HuDetails))
+			for _, hu := range ready.HuDetails {
+				readyHu = append(readyHu, database.RoundHuItem{
+					Kind: hu.Kind.String(), Cards: protoconv.CardsJSON(hu.Cards), Hu: hu.Hu,
+				})
+			}
+			winCard := ""
+			if ready.WinCard.Valid() {
+				winCard = protoconv.CardsJSON([]game.Card{ready.WinCard})
+			}
+			readyItems = append(readyItems, database.RoundReadyItem{
+				Seat: ready.Seat, Out: ready.Out, Ting: ready.Ting, WinCard: winCard,
+				HuShu: ready.HuShu, Fan: ready.Fan, Points: ready.Points, Delta: ready.Delta,
+				Patterns: ready.Patterns, FanDetails: readyFan, HuDetails: readyHu,
+			})
+		}
+		settles = append(settles, database.RoundSettle{
+			Seq: item.Seq, Reason: item.Reason, WinType: item.WinType,
+			WinnerSeat: item.WinnerSeat, DiscarderSeat: item.DiscarderSeat, DealerSeat: item.DealerSeat,
+			HuShu: item.HuShu, Tier: item.Tier, QiaHu: item.QiaHu, LuanHu: item.LuanHu,
+			RedCount: item.RedCount, Special: item.Special, BaoType: item.BaoType,
+			Fan: item.Fan, Base: item.Base, Cap: item.Cap, Points: item.Points,
+			DiscardPayAll: item.DiscardPayAll,
+			FanDetails:    details, HuDetails: huItems, ReadyDetails: readyItems,
+			Patterns: item.Patterns, Deltas: item.Deltas,
+			TingSeats: item.TingSeats, BaoSeats: item.BaoSeats,
+		})
+	}
+	blob, err := json.Marshal(settles)
+	if err != nil {
+		return ""
+	}
+	return string(blob)
+}
 
 // roundReasonAborted 表示一局因房间解散或全员离开而中断，没有产生结算结果。
 const roundReasonAborted = "aborted"
@@ -55,6 +185,7 @@ func (r *Room) buildRoundHistory(reason string, res *game.RoundResult, aborted b
 		RoundNo:   r.round, RoundsTotal: r.rounds, DealerSeat: engine.DealerSeat(),
 		Reason: reason, WinnerSeat: -1, DiscarderSeat: -1,
 		FinalRound: r.finalRound, StartedAt: r.roundStartedAt, FinishedAt: finishedAt,
+		Rules: buildRoundRules(r),
 	}
 	if record.StartedAt.IsZero() {
 		record.StartedAt = finishedAt
@@ -64,7 +195,6 @@ func (r *Room) buildRoundHistory(reason string, res *game.RoundResult, aborted b
 		record.DiscarderSeat = res.DiscarderSeat
 		record.HuShu = res.HuShu
 		record.Special = res.Score.Special
-		record.BaoType = res.Score.BaoType
 	}
 
 	logs := engine.ActionLogs()
@@ -101,7 +231,34 @@ func (r *Room) buildRoundHistory(reason string, res *game.RoundResult, aborted b
 			CardsJSON: protoconv.CardsJSON(entry.Cards), Detail: entry.Detail,
 		})
 	}
+	record.SettleJSON = buildSettleJSON(r.roundSettles)
 	return record, players, actions
+}
+
+// buildRoundRules 把本局开始时的房间设置固化为落库快照，供管理端还原规则。
+func buildRoundRules(r *Room) *database.RoundRules {
+	specials := make([]int, 0, len(r.rules.SpecialPlays))
+	for _, play := range r.rules.SpecialPlays {
+		specials = append(specials, int(play))
+	}
+	maxPlayers := r.rules.MaxPlayers
+	if maxPlayers == 0 {
+		maxPlayers = r.maxPlayers
+	}
+	return &database.RoundRules{
+		GameMode:       r.gameMode,
+		Rounds:         r.rounds,
+		Region:         int(r.rules.Region),
+		MaxPlayers:     maxPlayers,
+		BaseMode:       int(r.rules.BaseMode),
+		BaseScore:      r.rules.BaseScore,
+		Cap:            r.rules.Cap,
+		QiaLuan:        int(r.rules.QiaLuan),
+		SelfDrawDouble: r.rules.SelfDrawDouble,
+		DiscardPayAll:  r.rules.DiscardPayAll,
+		BottomReveal:   int(r.rules.BottomReveal),
+		SpecialPlays:   specials,
+	}
 }
 
 // persistHistory 异步落库并做有限次指数退避重试，避免数据库抖动阻塞房间 actor。

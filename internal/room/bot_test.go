@@ -40,7 +40,7 @@ func newTestMatchRoom(t *testing.T, opts Options) (*Room, []*fakeConn) {
 		t.Fatalf("new match room: %v", err)
 	}
 	for _, conn := range conns[1:] {
-		if err := room.joinLocked(conn, 0, 0); err != nil {
+		if err := room.joinLocked(conn, 0, 0, JoinInfo{}); err != nil {
 			t.Fatalf("join %s: %v", conn.userID, err)
 		}
 	}
@@ -85,7 +85,7 @@ func TestMatchRoomLeaveKeepsSeatAndRejoinRestores(t *testing.T) {
 		t.Fatal("reserve not written on leave")
 	}
 
-	if err := room.joinLocked(conns[1], 0, 0); err != nil {
+	if err := room.joinLocked(conns[1], 0, 0, JoinInfo{}); err != nil {
 		t.Fatalf("rejoin: %v", err)
 	}
 	if m.left || m.trusteeAuto || m.conn == nil {

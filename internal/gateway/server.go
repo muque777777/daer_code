@@ -43,11 +43,12 @@ type Router interface {
 	Match(ctx context.Context, conn room.Conn, req *daerapi.MatchRoomRequest) error
 	ChangeTable(ctx context.Context, conn room.Conn) error
 	SetTrustee(ctx context.Context, conn room.Conn, req *daerapi.SetTrusteeRequest, clientMsgID string) error
-	Join(ctx context.Context, conn room.Conn, roomID string, lat, lng float64) error
+	Join(ctx context.Context, conn room.Conn, roomID string, lat, lng float64, info room.JoinInfo) error
 	Leave(ctx context.Context, conn room.Conn, roomID, clientMsgID string) error
 	Ready(ctx context.Context, conn room.Conn, ready bool, clientMsgID string) error
 	Dissolve(ctx context.Context, conn room.Conn, roomID, clientMsgID string) error
 	VoteDissolve(ctx context.Context, conn room.Conn, roomID string, agree bool, clientMsgID string) error
+	VoteKick(ctx context.Context, conn room.Conn, roomID, targetUserID string, agree bool, clientMsgID string) error
 	LocationConfirm(ctx context.Context, conn room.Conn, clientMsgID string) error
 	Resync(ctx context.Context, conn room.Conn, roomID string, epoch, lastSeq uint32) error
 	// Ack 记录客户端已确认的下行 seq；不产生下行。

@@ -3,6 +3,7 @@ package room
 import (
 	"context"
 	"log/slog"
+	"math/rand"
 	"runtime/debug"
 	"sort"
 	"sync"
@@ -33,8 +34,14 @@ const (
 	dedupMaxEntries = 1024
 	// defaultOfflineGrace 是单个玩家掉线后的处理宽限：未开局移出房间，行牌中转为托管。
 	defaultOfflineGrace = 10 * time.Second
+	// responseTrusteeGrace 是响应/声明窗口内掉线转为托管的宽限，比常规掉线更短，
+	// 避免其他玩家陪等完整的响应时限。
+	responseTrusteeGrace = 5 * time.Second
 	// defaultRecoveryGrace 是房间恢复后的宽限期，避免节点重启时批量踢人。
 	defaultRecoveryGrace = 60 * time.Second
+	// trusteeActMin/Max 是托管玩家每次操作的思考延迟，模拟真人节奏，避免连续瞬发。
+	trusteeActMin = 1200 * time.Millisecond
+	trusteeActMax = 2200 * time.Millisecond
 	// dissolveVoteCooldown 是两轮解散投票之间的最小间隔。
 	dissolveVoteCooldown = 10 * time.Second
 )
@@ -120,10 +127,10 @@ func (o *Options) applyDefaults() {
 		o.TickInterval = 200 * time.Millisecond
 	}
 	if o.DeclareTimeout <= 0 {
-		o.DeclareTimeout = 15 * time.Second
+		o.DeclareTimeout = 20 * time.Second
 	}
 	if o.ClaimTimeout <= 0 {
-		o.ClaimTimeout = 30 * time.Second
+		o.ClaimTimeout = 45 * time.Second
 	}
 	if o.TurnTimeout <= 0 {
 		o.TurnTimeout = 30 * time.Second
@@ -165,9 +172,13 @@ type member struct {
 	connID    string
 	nickname  string
 	avatarURL string
-	seat      int
-	ready     bool
-	conn      Conn
+	// joinSource 记录首次进房来源，重连不改写；只用于展示。
+	joinSource daerapi.JoinSource
+	// inviterNickname 仅邀请链接进房时非空，只用于展示。
+	inviterNickname string
+	seat            int
+	ready           bool
+	conn            Conn
 	// left 表示匹配房玩家已主动退出但座位保留：本场由服务端普通托管代打，
 	// 本场结束前重新匹配可回到原座位；本场结算后座位释放。
 	left   bool
@@ -184,6 +195,8 @@ type member struct {
 	trusteeMode string
 	// trusteeAuto 表示因掉线被服务端自动托管（普通托管）；重连后清除。
 	trusteeAuto bool
+	// trusteeActAt 是托管玩家下次允许行动的时间；零值表示尚未安排。
+	trusteeActAt time.Time
 	// isBot 表示该座位由机器人池账号占用；机器人无连接但视为在线。
 	isBot bool
 	// botActAt 是机器人本次行动的到期时间；零值表示尚未开始思考。
@@ -216,6 +229,14 @@ type dissolveVote struct {
 	agree         map[int]bool
 }
 
+// kickVote 是等待阶段的踢人投票状态；目标玩家没有投票权。
+type kickVote struct {
+	initiatorSeat int
+	targetSeat    int
+	targetUserID  string
+	agree         map[int]bool
+}
+
 // Room 是一个串行执行的房间 actor：所有状态变更都通过命令队列进入 run 协程。
 type Room struct {
 	id       string
@@ -244,6 +265,8 @@ type Room struct {
 	finalRound   bool
 	lastResult   int
 	roundID      string
+	// roundSettles 累积本局结算明细，落库时写入 daer_rounds.settle_json。
+	roundSettles []roundSettle
 
 	// training 表示训练房：1 真人 + 2 机器人，机器人明示身份并跨场次常驻。
 	training bool
@@ -279,6 +302,10 @@ type Room struct {
 	dissolveVote *dissolveVote
 	// voteCooldownUntil 是下一轮解散投票最早可发起时间。
 	voteCooldownUntil time.Time
+	// kickVote 非空表示等待阶段有踢人投票进行中。
+	kickVote *kickVote
+	// kicked 记录被投票踢出本房间的玩家；房间解散前禁止再次加入。
+	kicked map[string]bool
 	// recoveringUntil 是快照恢复后的宽限截止时间。
 	recoveringUntil time.Time
 
@@ -330,7 +357,7 @@ func newRoom(id string, epoch uint16, owner Conn, req *daerapi.CreateRoomRequest
 	}
 	rounds := int(req.GetRounds())
 	if rounds <= 0 {
-		rounds = 1
+		rounds = 4
 	}
 
 	now := opts.Now()
@@ -355,6 +382,7 @@ func newRoom(id string, epoch uint16, owner Conn, req *daerapi.CreateRoomRequest
 		replayLimit:    opts.ReplayBufferSize,
 		acks:           make(map[int]uint32),
 		dedup:          make(map[string]time.Time),
+		kicked:         make(map[string]bool),
 		history:        opts.History,
 		roundStartedAt: now,
 		cmds:           make(chan func(), 128),
@@ -595,10 +623,10 @@ func (r *Room) sendSnapshot(m *member) {
 
 // --- 生活周期 ---------------------------------------------------------------
 
-func (r *Room) joinLocked(conn Conn, lat, lng float64) error {
+func (r *Room) joinLocked(conn Conn, lat, lng float64, info JoinInfo) error {
 	userID := conn.UserID()
 	if m, ok := r.members[userID]; ok {
-		// 同一玩家重连：替换连接并补发全量快照。
+		// 同一玩家重连：替换连接并补发全量快照，保留首次进房来源。
 		m.conn = conn
 		m.sessionID = conn.SessionID()
 		m.connID = connID(conn)
@@ -630,6 +658,9 @@ func (r *Room) joinLocked(conn Conn, lat, lng float64) error {
 	if r.status == StatusDissolved {
 		return ErrRoomDissolved
 	}
+	if r.kicked[userID] {
+		return ErrKickedFromRoom
+	}
 	if r.status != StatusWaiting && r.status != StatusBetweenRounds {
 		return ErrRoomStarted
 	}
@@ -643,8 +674,23 @@ func (r *Room) joinLocked(conn Conn, lat, lng float64) error {
 	if seat < 0 {
 		return ErrRoomFull
 	}
-	m := &member{userID: userID, sessionID: conn.SessionID(), connID: connID(conn), nickname: connNickname(conn), avatarURL: connAvatar(conn), clientIP: connClientIP(conn), seat: seat, conn: conn, confirmed: true}
+	info = normalizeJoinInfo(info)
+	m := &member{
+		userID:          userID,
+		sessionID:       conn.SessionID(),
+		connID:          connID(conn),
+		nickname:        connNickname(conn),
+		avatarURL:       connAvatar(conn),
+		joinSource:      info.Source,
+		inviterNickname: info.InviterNickname,
+		clientIP:        connClientIP(conn),
+		seat:            seat,
+		conn:            conn,
+		confirmed:       true,
+	}
 	r.members[userID] = m
+	// 成员变化后旧投票作废，避免人数与目标变化导致误判。
+	r.kickVote = nil
 	r.log.Info("player joined",
 		"user_id", userID, "seat", seat, "session_id", conn.SessionID())
 	// 匹配房没有房主：不记录 owner，避免前端展示房主与单方解散。
@@ -839,6 +885,7 @@ func (r *Room) startGame() error {
 	r.lastResult = 0
 	r.status = StatusPlaying
 	r.dissolveVote = nil
+	r.kickVote = nil
 	r.botFillDeadline = time.Time{}
 	r.waitDeadline = time.Time{}
 	for _, m := range r.members {
@@ -884,6 +931,7 @@ func (r *Room) startGame() error {
 	r.roundID = newRoundID()
 	r.roundStartedAt = r.opts.Now()
 	r.roundPersisted = false
+	r.roundSettles = nil
 	if r.round == 1 {
 		// 新一场开始：场 ID 与开始时间在这里生成，上一场结算保留到此刻才清空。
 		r.sessionID = newRoundID()
@@ -1068,6 +1116,143 @@ func (r *Room) voteDissolve(userID string, agree bool) error {
 	return nil
 }
 
+// voteKick 处理等待阶段的踢人投票：agree=true 发起或同意，agree=false 拒绝。
+// 仅创建的房间可用；目标不能是房主或自己，且没有投票权；除目标外全员同意才踢出。
+func (r *Room) voteKick(userID, targetUserID string, agree bool) error {
+	m := r.members[userID]
+	if m == nil {
+		return ErrNotInRoom
+	}
+	// 匹配房与训练房不支持踢人。
+	if r.isMatch || r.training {
+		return ErrKickVoteUnavailable
+	}
+	// 行牌或局间一律禁止踢人。
+	if r.status != StatusWaiting {
+		return ErrKickVoteUnavailable
+	}
+	if !agree {
+		if r.kickVote == nil {
+			return ErrKickVoteUnavailable
+		}
+		if r.kickVote.targetUserID == userID {
+			return ErrKickVoteUnavailable
+		}
+		initiator := r.kickVote.initiatorSeat
+		targetSeat := r.kickVote.targetSeat
+		targetID := r.kickVote.targetUserID
+		agreed := r.kickAgreedSeatsLocked()
+		r.kickVote = nil
+		r.broadcastKickVoteResult(false, initiator, targetSeat, targetID, m.seat, agreed)
+		r.broadcastRoomState()
+		return nil
+	}
+
+	if targetUserID == "" && r.kickVote != nil {
+		targetUserID = r.kickVote.targetUserID
+	}
+	if targetUserID == "" || targetUserID == userID {
+		return ErrKickVoteUnavailable
+	}
+	if targetUserID == r.ownerID {
+		return ErrCannotKickOwner
+	}
+	target := r.members[targetUserID]
+	if target == nil {
+		return ErrKickVoteUnavailable
+	}
+	// 至少 3 人才能投票：除目标外需要至少 2 张同意票。
+	if len(r.members) < minPlayersToStart {
+		return ErrKickVoteUnavailable
+	}
+	if r.kickVote != nil && r.kickVote.targetUserID != targetUserID {
+		return ErrKickVotePending
+	}
+	if r.kickVote == nil {
+		r.kickVote = &kickVote{
+			initiatorSeat: m.seat,
+			targetSeat:    target.seat,
+			targetUserID:  targetUserID,
+			agree:         make(map[int]bool),
+		}
+	}
+	r.kickVote.agree[m.seat] = true
+	r.lastActionAt = r.opts.Now()
+	if !r.allKickVotersAgreedLocked() {
+		r.broadcastRoomState()
+		return nil
+	}
+
+	initiator := r.kickVote.initiatorSeat
+	targetSeat := r.kickVote.targetSeat
+	agreed := r.kickAgreedSeatsLocked()
+	r.kickVote = nil
+	// 先广播结果与目标终态，再移除座位，确保被踢者能收到 room closed。
+	r.broadcastKickVoteResult(true, initiator, targetSeat, targetUserID, -1, agreed)
+	r.sendTo(target, protocol.KindRoom, &daerapi.RoomEvent{
+		Body: &daerapi.RoomEvent_Closed{Closed: &daerapi.RoomClosed{
+			RoomId: r.id,
+			Reason: CloseReasonKicked,
+		}},
+	})
+	r.kicked[targetUserID] = true
+	r.removeMemberLocked(targetUserID)
+	r.broadcastRoomState()
+	r.syncMatchLocked()
+	return nil
+}
+
+// kickAgreedSeatsLocked 返回本轮踢人投票中已同意的座位。
+func (r *Room) kickAgreedSeatsLocked() []int {
+	if r.kickVote == nil {
+		return nil
+	}
+	seats := make([]int, 0, len(r.kickVote.agree))
+	for seat, ok := range r.kickVote.agree {
+		if ok {
+			seats = append(seats, seat)
+		}
+	}
+	sort.Ints(seats)
+	return seats
+}
+
+// allKickVotersAgreedLocked 判断除目标外的所有成员是否都已同意。
+func (r *Room) allKickVotersAgreedLocked() bool {
+	if r.kickVote == nil {
+		return false
+	}
+	voters := 0
+	for _, m := range r.members {
+		if m.userID == r.kickVote.targetUserID {
+			continue
+		}
+		voters++
+		if !r.kickVote.agree[m.seat] {
+			return false
+		}
+	}
+	return voters > 0
+}
+
+// broadcastKickVoteResult 广播一轮踢人投票的结果。
+func (r *Room) broadcastKickVoteResult(passed bool, initiator, target int, targetUserID string, rejector int, agreed []int) {
+	seats := make([]int32, 0, len(agreed))
+	for _, seat := range agreed {
+		seats = append(seats, int32(seat))
+	}
+	r.broadcast(protocol.KindRoom, &daerapi.RoomEvent{
+		Body: &daerapi.RoomEvent_KickVoteResult{KickVoteResult: &daerapi.KickVoteResult{
+			Passed:        passed,
+			InitiatorSeat: int32(initiator),
+			TargetSeat:    int32(target),
+			TargetUserId:  targetUserID,
+			RejectorSeat:  int32(rejector),
+			AgreeSeats:    seats,
+		}},
+	})
+}
+
 // endForBanLocked 在被封禁玩家仍占用行牌/局间座位时终止整场。
 // 等待阶段不解散房间，交由离线宽限移除座位，避免影响其他玩家继续等待。
 func (r *Room) endForBanLocked(userID string) bool {
@@ -1093,6 +1278,7 @@ func (r *Room) dissolveLocked(reason string) {
 	r.log.Info("room dissolved", "reason", reason)
 	r.status = StatusDissolved
 	r.dissolveVote = nil
+	r.kickVote = nil
 	r.voteCooldownUntil = time.Time{}
 	r.broadcastRoomState()
 	r.broadcast(protocol.KindRoom, &daerapi.RoomEvent{
@@ -1264,6 +1450,10 @@ func (r *Room) removeMemberLocked(userID string) {
 	r.locationPairs = pairs
 	if r.dissolveVote != nil {
 		delete(r.dissolveVote.agree, m.seat)
+	}
+	// 成员离开后踢人投票作废，避免剩余玩家替离开者表态。
+	if r.kickVote != nil {
+		r.kickVote = nil
 	}
 	r.dirty = true
 	if m.isBot {
@@ -1552,7 +1742,7 @@ func (r *Room) handleMemberOffline(now time.Time) {
 			changed = true
 			continue
 		}
-		if now.Sub(m.offlineSince) < r.opts.OfflineGrace {
+		if now.Sub(m.offlineSince) < r.offlineGrace() {
 			continue
 		}
 		if r.inSession() {
@@ -1591,6 +1781,19 @@ func (r *Room) handleMemberOffline(now time.Time) {
 	r.syncMatchLocked()
 }
 
+// offlineGrace 返回当前阶段的掉线转托管宽限：响应/声明窗口更短，避免全员陪等。
+func (r *Room) offlineGrace() time.Duration {
+	if r.engine != nil && r.inSession() {
+		switch r.engine.Phase() {
+		case game.PhaseDeclaring, game.PhaseDealerBao, game.PhaseClaiming:
+			if r.opts.OfflineGrace > responseTrusteeGrace {
+				return responseTrusteeGrace
+			}
+		}
+	}
+	return r.opts.OfflineGrace
+}
+
 // applyTrusteeActions 让掉线托管玩家立即完成当前应执行的操作。
 func (r *Room) applyTrusteeActions(now time.Time) {
 	if r.status != StatusPlaying || r.engine == nil {
@@ -1600,10 +1803,33 @@ func (r *Room) applyTrusteeActions(now time.Time) {
 		if m.isBot || !m.trusteeActive() {
 			continue
 		}
-		acted := false
-		if m.trusteeKind() == trusteeModeSmart {
+		// 未轮到该座位时重置计时；轮到后先等一个思考延迟，避免一拍到底。
+		if !r.engine.NeedsAction(m.seat) {
+			m.trusteeActAt = time.Time{}
+			continue
+		}
+		if m.trusteeActAt.IsZero() {
+			m.trusteeActAt = now.Add(r.trusteeActDelay())
+			continue
+		}
+		if now.Before(m.trusteeActAt) {
+			continue
+		}
+		m.trusteeActAt = time.Time{}
+		var acted bool
+		switch {
+		case r.engine.Phase() == game.PhasePlaying:
+			if m.trusteeKind() == trusteeModeSmart {
+				acted = r.smartTrusteeAct(m.seat)
+			} else {
+				acted = r.engine.TrusteeAct(m.seat)
+			}
+		case m.trusteeAuto:
+			// 掉线兜底：响应/声明窗口只执行必碰/必招或必做声明，不自动胡、不主动吃。
+			acted = r.engine.Abandon(m.seat)
+		case m.trusteeKind() == trusteeModeSmart:
 			acted = r.smartTrusteeAct(m.seat)
-		} else {
+		default:
 			acted = r.engine.TrusteeAct(m.seat)
 		}
 		if !acted {
@@ -1615,6 +1841,15 @@ func (r *Room) applyTrusteeActions(now time.Time) {
 			return
 		}
 	}
+}
+
+// trusteeActDelay 返回托管玩家本次操作的思考延迟。
+func (r *Room) trusteeActDelay() time.Duration {
+	span := trusteeActMax - trusteeActMin
+	if span <= 0 {
+		return trusteeActMin
+	}
+	return trusteeActMin + time.Duration(rand.Int63n(int64(span)))
 }
 
 // smartTrusteeAct 按服务端推荐执行托管动作；推荐动作失败时回退普通托管。
@@ -1769,6 +2004,7 @@ func (r *Room) afterGameAction() {
 	finished := r.engine.Phase() == game.PhaseFinished
 	if res != nil && res.Seq > r.lastResult {
 		r.lastResult = res.Seq
+		r.recordRoundSettle(res)
 		if finished && !r.roundSettled {
 			r.roundSettled = true
 			accumulateDeltas(r.totalDeltas, res.TotalDeltas)
@@ -1873,6 +2109,7 @@ func (r *Room) resetSession() {
 	r.roundID = ""
 	r.roundStartedAt = time.Time{}
 	r.roundPersisted = false
+	r.roundSettles = nil
 	r.dissolveVote = nil
 	r.voteCooldownUntil = time.Time{}
 	r.status = StatusWaiting

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -36,6 +37,83 @@ type RoundRecord struct {
 	FinalRound    bool      `json:"final_round"`
 	StartedAt     time.Time `json:"started_at"`
 	FinishedAt    time.Time `json:"finished_at"`
+	// SettleJSON 是本局结算明细的 JSON 文本，仅由房间层写入，管理端解析后展示。
+	SettleJSON string `json:"-"`
+	// Rules 是本局开始时的房间设置快照，历史牌局可能为空。
+	Rules *RoundRules `json:"rules,omitempty"`
+}
+
+// RoundRules 是牌局开始时的房间设置快照，供管理端还原当时的规则。
+type RoundRules struct {
+	GameMode       string `json:"game_mode"`
+	Rounds         int    `json:"rounds"`
+	Region         int    `json:"region"`
+	MaxPlayers     int    `json:"max_players"`
+	BaseMode       int    `json:"base_mode"`
+	BaseScore      int    `json:"base_score"`
+	Cap            int    `json:"cap"`
+	QiaLuan        int    `json:"qia_luan"`
+	SelfDrawDouble bool   `json:"self_draw_double"`
+	DiscardPayAll  bool   `json:"discard_pay_all"`
+	BottomReveal   int    `json:"bottom_reveal"`
+	SpecialPlays   []int  `json:"special_plays"`
+}
+
+// RoundSettle 是一条结算明细：血战每胡一条，黄庄查叫一条。
+type RoundSettle struct {
+	Seq           int              `json:"seq"`
+	Reason        string           `json:"reason"`
+	WinType       string           `json:"win_type"`
+	WinnerSeat    int              `json:"winner_seat"`
+	DiscarderSeat int              `json:"discarder_seat"`
+	DealerSeat    int              `json:"dealer_seat"`
+	HuShu         int              `json:"hu_shu"`
+	Tier          string           `json:"tier"`
+	QiaHu         bool             `json:"qia_hu"`
+	LuanHu        bool             `json:"luan_hu"`
+	RedCount      int              `json:"red_count"`
+	Special       string           `json:"special"`
+	BaoType       string           `json:"bao_type"`
+	Fan           int              `json:"fan"`
+	Base          int              `json:"base"`
+	Cap           int              `json:"cap"`
+	Points        int              `json:"points"`
+	DiscardPayAll bool             `json:"discard_pay_all"`
+	FanDetails    []RoundFanItem   `json:"fan_details"`
+	HuDetails     []RoundHuItem    `json:"hu_details"`
+	ReadyDetails  []RoundReadyItem `json:"ready_details,omitempty"`
+	Patterns      []string         `json:"patterns"`
+	Deltas        []int            `json:"deltas"`
+	TingSeats     []int            `json:"ting_seats,omitempty"`
+	BaoSeats      []int            `json:"bao_seats,omitempty"`
+}
+
+// RoundFanItem 是名堂与对应番数，用于展示算分过程。
+type RoundFanItem struct {
+	Pattern string `json:"pattern"`
+	Fan     int    `json:"fan"`
+}
+
+// RoundHuItem 是最终拆牌中一列的胡息明细，Cards 为卡片 JSON 文本。
+type RoundHuItem struct {
+	Kind  string `json:"kind"`
+	Cards string `json:"cards"`
+	Hu    int    `json:"hu"`
+}
+
+// RoundReadyItem 是查叫中一个座位的最佳听口明细。
+type RoundReadyItem struct {
+	Seat       int            `json:"seat"`
+	Out        bool           `json:"out"`
+	Ting       bool           `json:"ting"`
+	WinCard    string         `json:"win_card"`
+	HuShu      int            `json:"hu_shu"`
+	Fan        int            `json:"fan"`
+	Points     int            `json:"points"`
+	Delta      int            `json:"delta"`
+	Patterns   []string       `json:"patterns"`
+	FanDetails []RoundFanItem `json:"fan_details"`
+	HuDetails  []RoundHuItem  `json:"hu_details"`
 }
 
 // RoundPlayer 是一局牌中单个玩家的得分；MatchTotal 为截至本局的场累计净得分。
@@ -170,6 +248,15 @@ func (s *Store) SaveRound(ctx context.Context, rec RoundRecord, players []RoundP
 	if err = s.ensurePartitionsForTime(ctx, rec.FinishedAt); err != nil {
 		return fmt.Errorf("ensure history partitions: %w", err)
 	}
+	// 房间设置快照随局落库；历史牌局或旧调用方未提供时写入 NULL。
+	rulesJSON := ""
+	if rec.Rules != nil {
+		encoded, marshalErr := json.Marshal(rec.Rules)
+		if marshalErr != nil {
+			return fmt.Errorf("encode round rules: %w", marshalErr)
+		}
+		rulesJSON = string(encoded)
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -179,12 +266,12 @@ func (s *Store) SaveRound(ctx context.Context, rec RoundRecord, players []RoundP
 	result, err := tx.ExecContext(ctx, `INSERT INTO daer_rounds (
 		round_id, room_id, session_id, competition_id, game_mode, round_no, rounds_total, dealer_seat, reason,
 		winner_seat, discarder_seat, hu_shu, special, bao_type, final_round, started_at, finished_at,
-		actions_count
-	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		actions_count, settle_json, rules_json
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 	ON DUPLICATE KEY UPDATE round_id = round_id`,
 		rec.RoundID, rec.RoomID, rec.SessionID, rec.CompetitionID, rec.GameMode, rec.RoundNo, rec.RoundsTotal, rec.DealerSeat, rec.Reason,
 		rec.WinnerSeat, rec.DiscarderSeat, rec.HuShu, rec.Special, rec.BaoType, rec.FinalRound,
-		rec.StartedAt, rec.FinishedAt, actionCount)
+		rec.StartedAt, rec.FinishedAt, actionCount, nullIfEmpty(rec.SettleJSON), nullIfEmpty(rulesJSON))
 	if err != nil {
 		return err
 	}
@@ -206,6 +293,14 @@ func (s *Store) SaveRound(ctx context.Context, rec RoundRecord, players []RoundP
 		}
 	}
 	return tx.Commit()
+}
+
+// nullIfEmpty 把空串转成 NULL，避免可选大文本列写入空字符串。
+func nullIfEmpty(value string) interface{} {
+	if value == "" {
+		return nil
+	}
+	return value
 }
 
 // SaveSession 保存一场牌的汇总与玩家战绩；重复保存同一 session_id 时保持幂等。

@@ -82,6 +82,18 @@ func TestAnalyzeSameRankChi(t *testing.T) {
 	if !found {
 		t.Fatalf("拆分结果应包含同点吃组合：%+v", analysis.Groups)
 	}
+
+	items := HuBreakdown(analysis.Groups)
+	sum := 0
+	for _, item := range items {
+		sum += item.Hu
+	}
+	if sum != analysis.HuShu {
+		t.Fatalf("胡息明细合计 = %d，期望等于总胡息 %d：%+v", sum, analysis.HuShu, items)
+	}
+	if len(items) != len(analysis.Groups) {
+		t.Fatalf("明细列数 = %d，期望 %d", len(items), len(analysis.Groups))
+	}
 }
 
 func TestAnalyzeKeepsTriplesAsKan(t *testing.T) {
@@ -318,5 +330,49 @@ func TestAnalyzeHandQuadDoubleWait(t *testing.T) {
 	}
 	if analysis.HuShu != 48 {
 		t.Fatalf("胡2胡数 = %d，期望 48", analysis.HuShu)
+	}
+}
+
+// TestAnalyzeWinQuadDoubleWait 覆盖胡牌张凑成第 4 张的双听口：
+// 333+22 胡 3 时 3333 作招、22 作将；胡 2 时 333 与 222 两坎。
+func TestAnalyzeWinQuadDoubleWait(t *testing.T) {
+	var melds []Meld
+	for _, rank := range []Rank{1, 4, 5, 6, 7} {
+		melds = append(melds, Meld{Kind: MeldKan, Cards: analysisRepeat(analysisCard(SuitLower, rank), 3)})
+	}
+	winOnThree := []Card{
+		analysisCard(SuitLower, 3), analysisCard(SuitLower, 3),
+		analysisCard(SuitLower, 3), analysisCard(SuitLower, 3),
+		analysisCard(SuitLower, 2), analysisCard(SuitLower, 2),
+	}
+	if _, ok := Analyze(winOnThree, melds); ok {
+		t.Fatal("普通拆分不应接受手牌四张同面")
+	}
+	analysis, ok := AnalyzeWin(winOnThree, melds)
+	if !ok {
+		t.Fatal("胡3：3333应作为招、22作为将牌成型")
+	}
+	quads, pairs := 0, 0
+	for _, group := range analysis.Groups {
+		if group.Kind == MeldZhao && len(group.Cards) == 4 && group.Face().Face() == analysisCard(SuitLower, 3).Face() {
+			quads++
+		}
+		if group.Kind == MeldPair {
+			pairs++
+		}
+	}
+	if quads != 1 || pairs != 1 {
+		t.Fatalf("胡3拆牌应有 1 个招与 1 对将牌，实际 %+v", analysis.Groups)
+	}
+	if ok, _ := CanWin(winOnThree, melds); !ok {
+		t.Fatal("胡3应满足胡牌条件")
+	}
+
+	winOnTwo := []Card{
+		analysisCard(SuitLower, 3), analysisCard(SuitLower, 3), analysisCard(SuitLower, 3),
+		analysisCard(SuitLower, 2), analysisCard(SuitLower, 2), analysisCard(SuitLower, 2),
+	}
+	if ok, _ := CanWin(winOnTwo, melds); !ok {
+		t.Fatal("胡2：333与222应作为两坎成型")
 	}
 }

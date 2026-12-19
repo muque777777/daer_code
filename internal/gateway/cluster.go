@@ -385,7 +385,7 @@ func (r *ClusterRouter) Match(ctx context.Context, conn room.Conn, req *daerapi.
 	}
 	// 匹配场退出后保留的座位优先：本场结束前重新匹配直接回原房原座并取消托管。
 	if reserve, ok, err := r.pool.GetReserve(ctx, userID); err == nil && ok {
-		joinErr := r.Join(ctx, conn, reserve.RoomID, 0, 0)
+		joinErr := r.Join(ctx, conn, reserve.RoomID, 0, 0, room.JoinInfo{})
 		_ = r.pool.ClearReserve(ctx, userID, reserve.RoomID)
 		if joinErr == nil {
 			return nil
@@ -413,7 +413,7 @@ func (r *ClusterRouter) Match(ctx context.Context, conn room.Conn, req *daerapi.
 					continue
 				}
 			}
-			if err := r.Join(ctx, conn, meta.RoomID, req.GetLat(), req.GetLng()); err == nil {
+			if err := r.Join(ctx, conn, meta.RoomID, req.GetLat(), req.GetLng(), room.JoinInfo{}); err == nil {
 				return nil
 			} else if errors.Is(err, room.ErrAlreadyInRoom) {
 				return err
@@ -558,7 +558,7 @@ func (r *ClusterRouter) SetTrustee(ctx context.Context, conn room.Conn, req *dae
 	return r.dispatch(ctx, conn.UserID(), cmd)
 }
 
-func (r *ClusterRouter) Join(ctx context.Context, conn room.Conn, roomID string, lat, lng float64) error {
+func (r *ClusterRouter) Join(ctx context.Context, conn room.Conn, roomID string, lat, lng float64, info room.JoinInfo) error {
 	// 已缓存其他房间时先确认成员关系，避免掉线移出后仍被旧映射阻塞。
 	if cur := r.roomOf(conn.UserID()); cur != "" && cur != roomID {
 		state, err := r.confirmRoom(ctx, conn.UserID(), cur)
@@ -571,7 +571,7 @@ func (r *ClusterRouter) Join(ctx context.Context, conn room.Conn, roomID string,
 		r.forget(conn.UserID())
 	}
 	if r.localOwns(roomID) {
-		if err := r.local.Join(ctx, conn, roomID, lat, lng); err != nil {
+		if err := r.local.Join(ctx, conn, roomID, lat, lng, info); err != nil {
 			if isRoomNotFound(err) {
 				r.forget(conn.UserID())
 			}
@@ -590,6 +590,8 @@ func (r *ClusterRouter) Join(ctx context.Context, conn room.Conn, roomID string,
 	cmd := r.command(cluster.OpJoin, conn, roomID)
 	cmd.Lat = lat
 	cmd.Lng = lng
+	cmd.JoinSource = info.Source
+	cmd.InviterNickname = info.InviterNickname
 	if err := r.node.SendCommand(ctx, owner, cmd); err != nil {
 		if isRoomNotFound(err) {
 			r.forget(conn.UserID())
@@ -640,6 +642,14 @@ func (r *ClusterRouter) Dissolve(ctx context.Context, conn room.Conn, roomID, cl
 
 func (r *ClusterRouter) VoteDissolve(ctx context.Context, conn room.Conn, roomID string, agree bool, clientMsgID string) error {
 	cmd := r.command(cluster.OpVoteDissolve, conn, roomID)
+	cmd.Agree = agree
+	cmd.ClientMsgID = clientMsgID
+	return r.dispatch(ctx, conn.UserID(), cmd)
+}
+
+func (r *ClusterRouter) VoteKick(ctx context.Context, conn room.Conn, roomID, targetUserID string, agree bool, clientMsgID string) error {
+	cmd := r.command(cluster.OpVoteKick, conn, roomID)
+	cmd.TargetUserID = targetUserID
 	cmd.Agree = agree
 	cmd.ClientMsgID = clientMsgID
 	return r.dispatch(ctx, conn.UserID(), cmd)
@@ -783,7 +793,10 @@ func (r *ClusterRouter) Execute(ctx context.Context, cmd cluster.Command) (strin
 			Mode:    cmd.TrusteeMode,
 		}, cmd.ClientMsgID)
 	case cluster.OpJoin:
-		err = r.local.Join(ctx, conn, cmd.RoomID, cmd.Lat, cmd.Lng)
+		err = r.local.Join(ctx, conn, cmd.RoomID, cmd.Lat, cmd.Lng, room.JoinInfo{
+			Source:          cmd.JoinSource,
+			InviterNickname: cmd.InviterNickname,
+		})
 	case cluster.OpLeave:
 		err = r.local.Leave(ctx, conn, cmd.RoomID, cmd.ClientMsgID)
 	case cluster.OpReady:
@@ -792,6 +805,8 @@ func (r *ClusterRouter) Execute(ctx context.Context, cmd cluster.Command) (strin
 		err = r.local.Dissolve(ctx, conn, cmd.RoomID, cmd.ClientMsgID)
 	case cluster.OpVoteDissolve:
 		err = r.local.VoteDissolve(ctx, conn, cmd.RoomID, cmd.Agree, cmd.ClientMsgID)
+	case cluster.OpVoteKick:
+		err = r.local.VoteKick(ctx, conn, cmd.RoomID, cmd.TargetUserID, cmd.Agree, cmd.ClientMsgID)
 	case cluster.OpLocationConfirm:
 		err = r.local.LocationConfirm(ctx, conn, cmd.ClientMsgID)
 	case cluster.OpResync:
@@ -872,6 +887,8 @@ func (r *ClusterRouter) localCommand(ctx context.Context, cmd cluster.Command) e
 		return r.local.Dissolve(ctx, conn, cmd.RoomID, cmd.ClientMsgID)
 	case cluster.OpVoteDissolve:
 		return r.local.VoteDissolve(ctx, conn, cmd.RoomID, cmd.Agree, cmd.ClientMsgID)
+	case cluster.OpVoteKick:
+		return r.local.VoteKick(ctx, conn, cmd.RoomID, cmd.TargetUserID, cmd.Agree, cmd.ClientMsgID)
 	case cluster.OpGame:
 		game := &daerapi.GameCmd{}
 		if err := proto.Unmarshal(cmd.Game, game); err != nil {

@@ -166,7 +166,7 @@ func TestCrossNodeRoutesCommandsAndFrames(t *testing.T) {
 	// 远端玩家进房：指令转发到属主节点，快照经集群通道回投本节点。
 	guest := newClusterConn("user-2", "sess-2")
 	b.dir.register(guest.sessionID, guest)
-	if err := b.router.Join(ctx, guest, roomID, 0, 0); err != nil {
+	if err := b.router.Join(ctx, guest, roomID, 0, 0, room.JoinInfo{}); err != nil {
 		t.Fatalf("cross-node join: %v", err)
 	}
 	if guest.waitFrom(0, func(ev *daerapi.RoomEvent) bool { return ev.GetSnapshot() != nil }, 3*time.Second) == nil {
@@ -175,7 +175,7 @@ func TestCrossNodeRoutesCommandsAndFrames(t *testing.T) {
 
 	third := newClusterConn("user-3", "sess-3")
 	b.dir.register(third.sessionID, third)
-	if err := b.router.Join(ctx, third, roomID, 0, 0); err != nil {
+	if err := b.router.Join(ctx, third, roomID, 0, 0, room.JoinInfo{}); err != nil {
 		t.Fatalf("cross-node join: %v", err)
 	}
 	if third.waitFrom(0, func(ev *daerapi.RoomEvent) bool { return ev.GetSnapshot() != nil }, 3*time.Second) == nil {
@@ -261,7 +261,7 @@ func TestCrossNodeRoutingRejectsDeadOwner(t *testing.T) {
 	a.node.Stop()
 	guest := newClusterConn("user-2", "sess-2")
 	b.dir.register(guest.sessionID, guest)
-	if err := b.router.Join(ctx, guest, roomID, 0, 0); !errors.Is(err, room.ErrRoomNotFound) {
+	if err := b.router.Join(ctx, guest, roomID, 0, 0, room.JoinInfo{}); !errors.Is(err, room.ErrRoomNotFound) {
 		t.Fatalf("join room on dead owner: got %v, want ErrRoomNotFound", err)
 	}
 }
@@ -284,6 +284,73 @@ func TestCreateRoomSkipsDeadRoomNode(t *testing.T) {
 	}
 	if roomID := b.manager.RoomOf("user-1"); roomID == "" {
 		t.Fatal("room was not created on the alive room node")
+	}
+}
+
+// TestCrossNodeKickVote 验证踢人投票的发起与同意都能跨节点路由到房间属主。
+func TestCrossNodeKickVote(t *testing.T) {
+	backend := cluster.NewMemoryBackend()
+	a := newClusterTestNode(backend, "node-a")
+	b := newClusterTestNode(backend, "node-b")
+	ctx := startClusterTestNodes(t, backend, a, b)
+
+	owner := newClusterConn("user-1", "sess-1")
+	a.dir.register(owner.sessionID, owner)
+	if err := a.router.Create(ctx, owner, &daerapi.CreateRoomRequest{
+		Rules: protoconv.RuleConfigToProto(game.DefaultRuleConfig()),
+	}); err != nil {
+		t.Fatalf("create room: %v", err)
+	}
+	snapshot := owner.waitFrom(0, func(ev *daerapi.RoomEvent) bool { return ev.GetSnapshot() != nil }, 3*time.Second)
+	if snapshot == nil {
+		t.Fatal("creator did not receive snapshot")
+	}
+	roomID := snapshot.GetSnapshot().GetRoom().GetRoomId()
+
+	guest := newClusterConn("user-2", "sess-2")
+	b.dir.register(guest.sessionID, guest)
+	if err := b.router.Join(ctx, guest, roomID, 0, 0, room.JoinInfo{}); err != nil {
+		t.Fatalf("cross-node join: %v", err)
+	}
+	if guest.waitFrom(0, func(ev *daerapi.RoomEvent) bool { return ev.GetSnapshot() != nil }, 3*time.Second) == nil {
+		t.Fatal("guest did not receive snapshot")
+	}
+	third := newClusterConn("user-3", "sess-3")
+	b.dir.register(third.sessionID, third)
+	if err := b.router.Join(ctx, third, roomID, 0, 0, room.JoinInfo{}); err != nil {
+		t.Fatalf("cross-node join: %v", err)
+	}
+	if third.waitFrom(0, func(ev *daerapi.RoomEvent) bool { return ev.GetSnapshot() != nil }, 3*time.Second) == nil {
+		t.Fatal("third player did not receive snapshot")
+	}
+
+	// 远端玩家发起投票，指令应转发到属主节点并广播投票状态。
+	mark := owner.count()
+	if err := b.router.VoteKick(ctx, guest, roomID, "user-3", true, ""); err != nil {
+		t.Fatalf("cross-node vote kick: %v", err)
+	}
+	if owner.waitFrom(mark, func(ev *daerapi.RoomEvent) bool {
+		return ev.GetRoom().GetKickVote() != nil
+	}, 3*time.Second) == nil {
+		t.Fatal("kick vote state was not broadcast through cluster transport")
+	}
+
+	// 属主本节点同意，投票通过后目标应收到 kicked 关闭事件。
+	if err := a.router.VoteKick(ctx, owner, "", "", true, ""); err != nil {
+		t.Fatalf("owner agree: %v", err)
+	}
+	result := owner.waitFrom(mark, func(ev *daerapi.RoomEvent) bool {
+		return ev.GetKickVoteResult() != nil
+	}, 3*time.Second)
+	if result == nil {
+		t.Fatal("kick vote result was not broadcast")
+	}
+	if !result.GetKickVoteResult().GetPassed() || result.GetKickVoteResult().GetTargetUserId() != "user-3" {
+		t.Fatalf("unexpected kick result: %+v", result.GetKickVoteResult())
+	}
+	closed := third.waitFrom(0, func(ev *daerapi.RoomEvent) bool { return ev.GetClosed() != nil }, 3*time.Second)
+	if closed == nil || closed.GetClosed().GetReason() != room.CloseReasonKicked {
+		t.Fatalf("target closed event = %+v, want reason %q", closed, room.CloseReasonKicked)
 	}
 }
 

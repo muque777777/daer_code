@@ -49,7 +49,7 @@ func startTestGame(t *testing.T, manager *Manager, ctx context.Context) ([]*fake
 		return ev.GetSnapshot() != nil
 	}).GetSnapshot().GetRoom().GetRoomId()
 	for _, conn := range conns[1:] {
-		if err := manager.Join(ctx, conn, roomID, 0, 0); err != nil {
+		if err := manager.Join(ctx, conn, roomID, 0, 0, JoinInfo{}); err != nil {
 			t.Fatalf("join %s: %v", conn.userID, err)
 		}
 	}

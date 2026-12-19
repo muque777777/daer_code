@@ -49,6 +49,7 @@ func RuleConfigFromProto(r *daerapi.GameRuleConfig) game.RuleConfig {
 		specialPlays[i] = game.SpecialPlay(play)
 	}
 	return game.RuleConfig{
+		Region:         game.Region(r.GetRegion()),
 		MaxPlayers:     int(r.GetMaxPlayers()),
 		BaseMode:       game.BaseMode(r.GetBaseMode()),
 		BaseScore:      int(r.GetBaseScore()),
@@ -56,6 +57,7 @@ func RuleConfigFromProto(r *daerapi.GameRuleConfig) game.RuleConfig {
 		QiaLuan:        game.QiaLuanMode(r.GetQiaLuanMode()),
 		SelfDrawDouble: r.GetSelfDrawDouble(),
 		DiscardPayAll:  r.GetDiscardPayAll(),
+		BottomReveal:   game.BottomReveal(r.GetBottomReveal()),
 		SpecialPlays:   specialPlays,
 	}
 }
@@ -63,6 +65,7 @@ func RuleConfigFromProto(r *daerapi.GameRuleConfig) game.RuleConfig {
 // RuleConfigToProto 把引擎规则转换为协议规则。
 func RuleConfigToProto(cfg game.RuleConfig) *daerapi.GameRuleConfig {
 	out := &daerapi.GameRuleConfig{
+		Region:         daerapi.Region(cfg.Region),
 		MaxPlayers:     int32(cfg.MaxPlayers),
 		BaseMode:       daerapi.BaseMode(cfg.BaseMode),
 		BaseScore:      int32(cfg.BaseScore),
@@ -70,6 +73,7 @@ func RuleConfigToProto(cfg game.RuleConfig) *daerapi.GameRuleConfig {
 		QiaLuanMode:    daerapi.QiaLuanMode(cfg.QiaLuan),
 		SelfDrawDouble: cfg.SelfDrawDouble,
 		DiscardPayAll:  cfg.DiscardPayAll,
+		BottomReveal:   daerapi.BottomReveal(cfg.BottomReveal),
 	}
 	for _, play := range cfg.SpecialPlays {
 		out.SpecialPlays = append(out.SpecialPlays, daerapi.SpecialPlay(play))

@@ -12,6 +12,9 @@ const (
 // CloseReasonBanned 表示房间因成员账号被封禁而被系统终止。
 const CloseReasonBanned = "banned"
 
+// CloseReasonKicked 表示玩家被房间投票踢出；仅私发给被踢者。
+const CloseReasonKicked = "kicked"
+
 // Label 是房间列表展示用的摘要信息。
 type Label struct {
 	RoomID         string `json:"room_id"`

@@ -2,6 +2,7 @@ package room
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"testing"
 	"time"
@@ -85,7 +86,7 @@ func startThreePlayerGame(t *testing.T, manager *Manager) (string, []*fakeConn) 
 		return ev.GetSnapshot() != nil
 	}).GetSnapshot().GetRoom().GetRoomId()
 	for _, conn := range conns[1:] {
-		if err := manager.Join(ctx, conn, roomID, 0, 0); err != nil {
+		if err := manager.Join(ctx, conn, roomID, 0, 0, JoinInfo{}); err != nil {
 			t.Fatalf("join: %v", err)
 		}
 	}
@@ -129,8 +130,12 @@ func TestDissolveSavesAbortedRoundHistory(t *testing.T) {
 	if record.RoomID != roomID || record.RoundID == "" {
 		t.Fatalf("unexpected room/round id: %q/%q", record.RoomID, record.RoundID)
 	}
-	if record.RoundNo != 1 || record.RoundsTotal != 1 || record.DealerSeat != 0 {
+	if record.RoundNo != 1 || record.RoundsTotal != 4 || record.DealerSeat != 0 {
 		t.Fatalf("unexpected round metadata: %+v", record)
+	}
+	if record.Rules == nil || record.Rules.Region != 1 || record.Rules.BaseScore != 2 ||
+		record.Rules.Cap != 32 || record.Rules.MaxPlayers != 3 || !record.Rules.SelfDrawDouble {
+		t.Fatalf("unexpected room rules snapshot: %+v", record.Rules)
 	}
 	if record.StartedAt.IsZero() || record.FinishedAt.Before(record.StartedAt) {
 		t.Fatalf("unexpected timestamps: start=%v finish=%v", record.StartedAt, record.FinishedAt)
@@ -161,14 +166,28 @@ func TestSettlementHistoryUsesRoundAndMatchTotals(t *testing.T) {
 		t.Fatal("room not found")
 	}
 	res := &game.RoundResult{
-		WinnerSeat: 0, DiscarderSeat: 2, HuShu: 6, Reason: "hu",
+		WinnerSeat: 0, DiscarderSeat: 2, HuShu: 6, Reason: "hu", Seq: 1, WinType: game.WinDiscard,
 		TotalDeltas: []int{6, -3, -3},
-		Score:       game.ScoreResult{Special: "qia", BaoType: "tian_bao"},
+		Score: game.ScoreResult{
+			Special: "qia", Fan: 4, Points: 48,
+			Patterns:   []string{"qia_hu", "tian_bao"},
+			FanDetails: []game.FanItem{{Pattern: "qia_hu", Fan: 2}, {Pattern: "tian_bao", Fan: 2}},
+			HuDetails:  []game.HuItem{{Kind: game.MeldPeng, Hu: 9}, {Kind: game.MeldChi, Hu: 6}, {Kind: game.MeldPair, Hu: 0}},
+			Deltas:     []int{6, -3, -3},
+		},
+		ReadyDetails: []game.ReadyDetail{{
+			Seat: 1, Ting: true, WinCard: game.Card{Suit: game.SuitLower, Rank: 8},
+			HuShu: 16, Fan: 8, Points: 96, Delta: 192,
+			Patterns:   []string{"kun_hu", "check_extra"},
+			FanDetails: []game.FanItem{{Pattern: "kun_hu", Fan: 4}, {Pattern: "check_extra", Fan: 2}},
+			HuDetails:  []game.HuItem{{Kind: game.MeldPeng, Hu: 9}, {Kind: game.MeldPair, Hu: 0}},
+		}},
 	}
 	if err := room.do(func() {
 		accumulateDeltas(room.totalDeltas, res.TotalDeltas)
 		room.finalRound = false
 		room.roundPersisted = true
+		room.recordRoundSettle(res)
 		room.saveRoundHistory(res)
 	}); err != nil {
 		t.Fatalf("save history: %v", err)
@@ -178,7 +197,40 @@ func TestSettlementHistoryUsesRoundAndMatchTotals(t *testing.T) {
 	if record.Reason != "hu" || record.WinnerSeat != 0 || record.DiscarderSeat != 2 || record.HuShu != 6 {
 		t.Fatalf("unexpected settlement record: %+v", record)
 	}
-	if record.Special != "qia" || record.BaoType != "tian_bao" || record.FinalRound {
+	var settles []database.RoundSettle
+	if err := json.Unmarshal([]byte(record.SettleJSON), &settles); err != nil {
+		t.Fatalf("decode settle json: %v", err)
+	}
+	if len(settles) != 1 || settles[0].Fan != 4 || settles[0].Points != 48 || settles[0].WinType != "discard" {
+		t.Fatalf("unexpected settle detail: %+v", settles)
+	}
+	if len(settles[0].FanDetails) != 2 || settles[0].FanDetails[1].Pattern != "tian_bao" {
+		t.Fatalf("unexpected fan details: %+v", settles[0].FanDetails)
+	}
+	if len(settles[0].HuDetails) != 3 || settles[0].HuDetails[0].Hu != 9 {
+		t.Fatalf("unexpected hu details: %+v", settles[0].HuDetails)
+	}
+	if len(settles[0].ReadyDetails) != 1 {
+		t.Fatalf("unexpected ready details: %+v", settles[0].ReadyDetails)
+	}
+	ready := settles[0].ReadyDetails[0]
+	if ready.Seat != 1 || !ready.Ting || ready.Points != 96 || ready.Delta != 192 {
+		t.Fatalf("unexpected ready item: %+v", ready)
+	}
+	var winCards []struct {
+		Suit int `json:"suit"`
+		Rank int `json:"rank"`
+	}
+	if err := json.Unmarshal([]byte(ready.WinCard), &winCards); err != nil || len(winCards) != 1 || winCards[0].Rank != 8 {
+		t.Fatalf("unexpected ready win card: %q err=%v", ready.WinCard, err)
+	}
+	if len(ready.FanDetails) != 2 || ready.FanDetails[1].Pattern != "check_extra" {
+		t.Fatalf("unexpected ready fan details: %+v", ready.FanDetails)
+	}
+	if len(ready.HuDetails) != 2 || ready.HuDetails[0].Hu != 9 {
+		t.Fatalf("unexpected ready hu details: %+v", ready.HuDetails)
+	}
+	if record.Special != "qia" || record.BaoType != "" || record.FinalRound {
 		t.Fatalf("unexpected settlement flags: %+v", record)
 	}
 	if len(players) != 3 {

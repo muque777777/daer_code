@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -221,6 +222,8 @@ type AdminRoundDetail struct {
 	RoundRecord
 	Players []RoundPlayer `json:"players"`
 	Actions []RoundAction `json:"actions"`
+	// Settles 是解析后的结算明细，历史牌局为空数组。
+	Settles []RoundSettle `json:"settles"`
 }
 
 // SearchUsersPage 按 user_id / openid / device_id 精确匹配或昵称模糊匹配并分页。
@@ -387,14 +390,15 @@ func (s *Store) roundPlayersForRounds(ctx context.Context, roundIDs []string) (m
 // GetAdminRound 查询任意一局详情，不校验查询者是否为参与者。
 func (s *Store) GetAdminRound(ctx context.Context, roundID string) (*AdminRoundDetail, error) {
 	var detail AdminRoundDetail
+	var settleJSON, rulesJSON sql.NullString
 	err := s.db.QueryRowContext(ctx, `SELECT round_id, room_id, competition_id, game_mode,
 			round_no, rounds_total, dealer_seat, reason, winner_seat, discarder_seat,
-			hu_shu, special, bao_type, final_round, started_at, finished_at
+			hu_shu, special, bao_type, final_round, started_at, finished_at, settle_json, rules_json
 		FROM daer_rounds WHERE round_id = ?`, roundID).Scan(
 		&detail.RoundID, &detail.RoomID, &detail.CompetitionID, &detail.GameMode,
 		&detail.RoundNo, &detail.RoundsTotal, &detail.DealerSeat, &detail.Reason,
 		&detail.WinnerSeat, &detail.DiscarderSeat, &detail.HuShu, &detail.Special,
-		&detail.BaoType, &detail.FinalRound, &detail.StartedAt, &detail.FinishedAt)
+		&detail.BaoType, &detail.FinalRound, &detail.StartedAt, &detail.FinishedAt, &settleJSON, &rulesJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -412,6 +416,20 @@ func (s *Store) GetAdminRound(ctx context.Context, roundID string) (*AdminRoundD
 	}
 	detail.Players = players
 	detail.Actions = actions
+	detail.Settles = []RoundSettle{}
+	if settleJSON.Valid && strings.TrimSpace(settleJSON.String) != "" {
+		if err = json.Unmarshal([]byte(settleJSON.String), &detail.Settles); err != nil {
+			// 明细解析失败不影响基础牌局信息展示。
+			detail.Settles = []RoundSettle{}
+		}
+	}
+	// 房间设置解析失败同样降级为空，不在详情页报错。
+	if rulesJSON.Valid && strings.TrimSpace(rulesJSON.String) != "" {
+		var rules RoundRules
+		if err = json.Unmarshal([]byte(rulesJSON.String), &rules); err == nil {
+			detail.Rules = &rules
+		}
+	}
 	return &detail, nil
 }
 

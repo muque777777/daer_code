@@ -170,11 +170,12 @@ while (true) {
 | oneof 字段 | 消息 | 说明 |
 |---|---|---|
 | `create` | `CreateRoomRequest` | 建房；`rules` 沿用现有规则配置 |
-| `join` | `JoinRoomRequest` | 按 6 位房间号进房 |
+| `join` | `JoinRoomRequest` | 按 6 位房间号进房；可上报进房来源与邀请人昵称 |
 | `leave` | `LeaveRoomRequest` | 主动离房；未开局可自由离开，房主离房等同解散；牌局进行中拒绝（2009） |
 | `ready` | `ReadyRequest` | 准备 / 取消准备 |
 | `dissolve` | `DissolveRoomRequest` | 房主解散；未开局或牌局中仅剩 1 名在线玩家时可直接解散 |
 | `vote_dissolve` | `VoteDissolveRequest` | 牌局进行中解散投票；`agree=true` 同意（首票即发起），`agree=false` 拒绝 |
+| `vote_kick` | `VoteKickRequest` | 等待阶段踢人投票；任意成员发起，`agree=false` 拒绝；仅创建的房间可用 |
 | `location_confirm` | `LocationConfirmRequest` | 位置相近确认 |
 | `resync` | `ResyncRequest` | 请求补发或全量快照 |
 
@@ -182,7 +183,18 @@ while (true) {
 必须走 `vote_dissolve`：所有在线玩家同意后解散，两轮投票之间间隔 10 秒（冷却期返回 2010）；
 有玩家拒绝时立即结束本轮投票并广播 `vote_result`。
 
+`vote_kick` 仅在 `waiting` 阶段、创建的房间（非匹配房/训练房）且房间内至少 3 人时可用：
+发起人可以是任意成员（含房主），目标不能是房主或自己，且目标没有投票权；
+除目标外所有成员同意后目标被移出房间，并私发 `closed.reason=kicked`；
+任一成员拒绝或成员变动（加入/离开/开局/解散）立即结束或作废本轮投票；
+被踢出的玩家在本房间解散前不能再次加入。
+
 `RoomCmd.client_msg_id` 为幂等键，见第 9 节。
+
+`JoinRoomRequest.join_source` 标识进房来源：`JOIN_SOURCE_ROOM_ID`=输入房间号，`JOIN_SOURCE_INVITE_LINK`=邀请链接。
+邀请链接进房时客户端在 `inviter_nickname` 填写邀请人昵称；服务端只做展示，并将其随
+`RoomState.players[].join_source` / `inviter_nickname` 广播给全房。未上报（旧客户端）按房号处理；
+玩家重连不会改写首次进房来源。
 
 ### 7.3 GameCmd（kind = 3，上行）
 
@@ -215,6 +227,7 @@ while (true) {
 | `snapshot` | `RoomSnapshot` | 私发 | 进房、重连、resync 兜底 |
 | `closed` | `RoomClosed` | 公共 | 终态；带 `summary` 本场战绩，`reason` 见下 |
 | `vote_result` | `DissolveVoteResult` | 公共 | 一轮解散投票结束；`passed=false` 时带 `rejector_seat` |
+| `kick_vote_result` | `KickVoteResult` | 公共 | 一轮踢人投票结束；`passed=true` 时目标随后收到 `closed.reason=kicked` |
 | `session_result` | `SessionResult` | 公共 | 场结算：打满设定局数或中途终止时广播 |
 
 `RoomState` 新增投票与掉线字段：
@@ -224,6 +237,7 @@ while (true) {
 | `players[].trustee` | 牌局进行中掉线超过 10 秒：行牌中由服务端代打，局间保留座位 |
 | `players[].offline_deadline_ms` | 掉线宽限截止时间（Unix 毫秒）；到点后未开局移出、牌局中托管 |
 | `dissolve_vote` | 当前投票：发起者座位、已同意座位、在线未表态座位 |
+| `kick_vote` | 等待阶段的踢人投票：发起者/目标座位、目标 user_id、已同意与待表态座位（不含目标） |
 | `vote_cooldown_until_ms` | 下一轮投票可发起时间（Unix 毫秒），冷却中为未来时间 |
 
 匹配场（`matchmaking=true`，一场固定 1 局，参数全部由服务端设置）：
@@ -231,6 +245,8 @@ while (true) {
 | 字段 | 说明 |
 |---|---|
 | `players[].left` | 玩家已主动退出但座位保留，本场由普通托管代打；本场结束前重新匹配可回原座，结算后座位释放 |
+| `players[].join_source` | 该玩家首次进房来源：1=输入房间号，2=邀请链接；机器人/旧客户端为 0 |
+| `players[].inviter_nickname` | 邀请人昵称，仅 `join_source=2` 时非空 |
 | `wait_deadline_ms` | 结算后等待继续 / 换桌 / 退出的截止时间（Unix 毫秒）；到点或无真人时房间解散 |
 
 - 匹配场行牌中退出不再返回 2009，座位保留并转普通托管；好友房仍返回 2009。
@@ -242,6 +258,7 @@ while (true) {
 - `dissolved`：未开局时房主主动解散，或房主离开房间；
 - `voted`：牌局进行中全员同意解散投票，或仅剩 1 名在线玩家直接解散；
 - `owner_offline`：未开局时房主掉线超过 10 秒被移出，房间随之解散；牌局进行中房主掉线只转托管；
+- `kicked`：等待阶段被房间投票踢出；仅私发给被踢者，其他成员继续留在房间；
 - `timeout`：超过 30 分钟无有效行动或全员离线超时，服务端自动解散；
 - `finished`：兼容旧客户端的保留取值，服务端不再下发；打满设定局数后房间回到 `waiting` 待准备阶段，所有人重新准备后在同一房间直接开始下一场。
 
@@ -373,5 +390,5 @@ go test ./internal/protocol/ -bench . -benchmem
 |---|---|
 | M2 | Meta 的登录 / 刷新 / ticket 接口定稿；JWT claims 与 `session_id` 绑定 |
 | M3 | 裁剪 `GameState`、`GameResult`（去 Nakama 字段）；补 `snapshot` 的分座位裁剪规则 |
-| M4 | 已实现：下行批量拼接（单 WS 消息最多 8 帧 / 32 KiB）、`RoomClosed` 的 `dissolved`/`voted`/`owner_offline`/`timeout` reason |
+| M4 | 已实现：下行批量拼接（单 WS 消息最多 8 帧 / 32 KiB）、`RoomClosed` 的 `dissolved`/`voted`/`owner_offline`/`timeout`/`kicked` reason |
 | M5 | 压测机器人协议实现、错误码覆盖统计 |

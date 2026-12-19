@@ -115,4 +115,109 @@ $nodes = @(
 foreach ($n in $nodes) {
     Start-Node $n.Name $n.Mode $n.Env $n.Port
 }
+
+# 4. 启动 nginx 边缘层：网页客户端默认使用 18080/18081/18082。
+function Render-NginxConfig {
+    $nginxDir = Join-Path $root 'run\nginx'
+    $dirs = @(
+        $nginxDir,
+        (Join-Path $nginxDir 'logs'),
+        (Join-Path $nginxDir 'client_body_temp'),
+        (Join-Path $nginxDir 'proxy_temp'),
+        (Join-Path $nginxDir 'fastcgi_temp'),
+        (Join-Path $nginxDir 'uwsgi_temp'),
+        (Join-Path $nginxDir 'scgi_temp')
+    )
+    foreach ($d in $dirs) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
+    New-Item -ItemType Directory -Force -Path (Join-Path $root 'run\pids') | Out-Null
+
+    # upstream 列表直接从 $nodes 推导，避免与上面的节点定义漂移。
+    $metaServers = ''
+    $gatewayServers = ''
+    $adminServers = ''
+    foreach ($n in $nodes) {
+        if ($n.Mode -eq 'meta') { $metaServers += "server 127.0.0.1:$($n.Port); " }
+        elseif ($n.Mode -eq 'gateway') { $gatewayServers += "server 127.0.0.1:$($n.Port); " }
+        elseif ($n.Mode -eq 'admin') { $adminServers += "server 127.0.0.1:$($n.Port); " }
+    }
+
+    $runDir = (Join-Path $root 'run').Replace('\', '/')
+    $conf = Get-Content -LiteralPath (Join-Path $root 'configs\nginx.conf.template') -Raw -Encoding UTF8
+    $conf = $conf.Replace('__RUN_DIR__', $runDir).
+        Replace('__PID_FILE__', "$runDir/pids/nginx.pid").
+        Replace('__EDGE_META_PORT__', '18080').
+        Replace('__EDGE_GATEWAY_PORT__', '18081').
+        Replace('__EDGE_ADMIN_PORT__', '18082').
+        Replace('__EDGE_ADMIN_BIND__', '127.0.0.1:').
+        Replace('__META_SERVERS__', $metaServers).
+        Replace('__GATEWAY_SERVERS__', $gatewayServers).
+        Replace('__ADMIN_SERVERS__', $adminServers)
+    # nginx 无法解析带 BOM 的配置，必须写无 BOM 的 UTF-8。
+    [System.IO.File]::WriteAllText((Join-Path $nginxDir 'nginx.conf'), $conf, (New-Object System.Text.UTF8Encoding($false)))
+    return $nginxDir
+}
+
+function Start-NginxEdge {
+    if (Port-Listening 18080) {
+        Write-Log 'nginx already listening on 18080, skipped'
+        return
+    }
+    $exe = Get-ChildItem -LiteralPath (Join-Path $root 'run\tools') -Filter 'nginx.exe' -Recurse -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $exe) {
+        Write-Log 'nginx.exe not found under run\tools, edge layer skipped'
+        return
+    }
+    $nginxDir = Render-NginxConfig
+    # 用 WMI 拉起，避免脚本退出时子进程树被回收。
+    $cmd = '"' + $exe.FullName + '" -p "' + $nginxDir + '" -c "' + (Join-Path $nginxDir 'nginx.conf') + '"'
+    $r = ([wmiclass]'Win32_Process').Create($cmd, $nginxDir)
+    if ($r.ReturnValue -ne 0) {
+        Write-Log ("nginx start failed return={0}" -f $r.ReturnValue)
+        return
+    }
+    if (-not (Wait-Port 18080 15)) {
+        Write-Log 'nginx failed to listen on 18080'
+        return
+    }
+    Write-Log ("nginx started pid={0} ports=18080/18081/18082" -f $r.ProcessId)
+}
+
+Start-NginxEdge
+
+# 5. 启动网页客户端静态服务（8088）。
+function Start-WebStatic {
+    if (Port-Listening 8088) {
+        Write-Log 'web-static already listening on 8088, skipped'
+        return
+    }
+    $node = (Get-Command node -ErrorAction SilentlyContinue).Source
+    if (-not $node) {
+        $candidate = 'E:\tools\node-v22.20.0-win-x64\node.exe'
+        if (Test-Path -LiteralPath $candidate) { $node = $candidate }
+    }
+    if (-not $node) {
+        Write-Log 'node.exe not found, web-static skipped'
+        return
+    }
+    $scriptJs = Join-Path $root 'scripts\win\web-static-server.js'
+    if (-not (Test-Path -LiteralPath $scriptJs)) {
+        Write-Log "$scriptJs not found, web-static skipped"
+        return
+    }
+    # 用 WMI 拉起，避免脚本退出时子进程树被回收。
+    $cmd = '"' + $node + '" "' + $scriptJs + '" 8088'
+    $r = ([wmiclass]'Win32_Process').Create($cmd, $root)
+    if ($r.ReturnValue -ne 0) {
+        Write-Log ("web-static start failed return={0}" -f $r.ReturnValue)
+        return
+    }
+    if (-not (Wait-Port 8088 15)) {
+        Write-Log 'web-static failed to listen on 8088'
+        return
+    }
+    Write-Log ("web-static started pid={0} port=8088" -f $r.ProcessId)
+}
+
+Start-WebStatic
 Write-Log 'stack autostart finished'
