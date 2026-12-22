@@ -196,7 +196,7 @@ func sameSuit(cards []Card) bool {
 
 // chiOptions 返回所有能与翻牌/舍牌组成吃组合的两张手牌：
 // 同大小写的相连列/二七十，或同点大小写混合（全相同属碰，不算吃）。
-// 按包含舍牌的合法吃形状反推，避免枚举全部两牌组合。
+// 坎不可拆，手中成坎的牌不参与吃。按包含舍牌的合法吃形状反推，避免枚举全部两牌组合。
 func chiOptions(hand []Card, d Card) [][2]Card {
 	if !d.Valid() {
 		return nil
@@ -204,6 +204,10 @@ func chiOptions(hand []Card, d Card) [][2]Card {
 	counts := CountByFace(hand)
 	var result [][2]Card
 	addPair := func(a, b Card) {
+		// 坎不可拆：手牌中同面三张（坎）不能拆出一张参与吃。
+		if counts[a] >= 3 || counts[b] >= 3 {
+			return
+		}
 		if a == b {
 			if counts[a] < 2 {
 				return
@@ -279,7 +283,7 @@ func chiOptionsWithCompare(hand []Card, d Card) ([][2]Card, [][][3]Card) {
 }
 
 // compareColumns 枚举吃牌后手牌中“包含与舍牌同面牌”的完整列（3 张）。
-// 相连列与同点吃都参与比牌；坎不算列。
+// 相连列与同点吃都参与比牌；坎不算列，也不会为比牌拆坎。
 func compareColumns(hand []Card, used [2]Card, d Card) [][3]Card {
 	chi := []Card{used[0], used[1], d}
 	if !isRun(chi) && !isSameRankChi(chi) {
@@ -319,7 +323,9 @@ func compareColumns(hand []Card, used [2]Card, d Card) [][3]Card {
 		available := true
 		for i, rank := range ranks {
 			triple[i] = Card{Suit: d.Suit, Rank: rank}
-			if cnt[suitIndex(d.Suit)][int(rank)] == 0 {
+			n := cnt[suitIndex(d.Suit)][int(rank)]
+			// 坎不可拆：比牌整列同样不能使用手中成坎的牌。
+			if n == 0 || n >= 3 {
 				available = false
 				break
 			}
@@ -329,13 +335,15 @@ func compareColumns(hand []Card, used [2]Card, d Card) [][3]Card {
 		}
 	}
 
-	// 同点吃列：大小写混合，且必须包含与舍牌同面的一张。
+	// 同点吃列：大小写混合，且必须包含与舍牌同面的一张；不拆坎。
 	lower := Card{Suit: SuitLower, Rank: d.Rank}
 	upper := Card{Suit: SuitUpper, Rank: d.Rank}
-	if cnt[suitIndex(SuitLower)][int(d.Rank)] >= 2 && cnt[suitIndex(SuitUpper)][int(d.Rank)] >= 1 {
+	lowerCount := cnt[suitIndex(SuitLower)][int(d.Rank)]
+	upperCount := cnt[suitIndex(SuitUpper)][int(d.Rank)]
+	if lowerCount == 2 && upperCount >= 1 && upperCount < 3 {
 		appendTriple([3]Card{lower, lower, upper})
 	}
-	if cnt[suitIndex(SuitLower)][int(d.Rank)] >= 1 && cnt[suitIndex(SuitUpper)][int(d.Rank)] >= 2 {
+	if lowerCount >= 1 && lowerCount < 3 && upperCount == 2 {
 		appendTriple([3]Card{lower, upper, upper})
 	}
 	return result

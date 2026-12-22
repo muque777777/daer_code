@@ -865,6 +865,33 @@ func TestChiBlockedWhenSameFaceCannotCompare(t *testing.T) {
 	}
 }
 
+// 三个捌成坎时不能拆坎吃陆，也不能拆坎进比牌列。
+func TestChiCompareRejectsBreakingKan(t *testing.T) {
+	e := controlledEngine(DefaultRuleConfig())
+	d := c(SuitUpper, 6)
+	e.Player(0).Hand = []Card{d}
+	e.Player(1).Hand = []Card{
+		c(SuitUpper, 5), c(SuitUpper, 7), c(SuitUpper, 7),
+		c(SuitUpper, 8), c(SuitUpper, 8), c(SuitUpper, 8),
+		d,
+	}
+	e.Player(2).Hand = []Card{c(SuitLower, 10)}
+	e.turn.wall = []Card{c(SuitLower, 1)}
+	if err := e.Discard(0, d); err != nil {
+		t.Fatal(err)
+	}
+	opts, ok := e.claim.pending[1]
+	if !ok {
+		return
+	}
+	if idx := matchChiOptionIndex(opts.ChiOptions, []Card{c(SuitUpper, 7), c(SuitUpper, 8)}); idx >= 0 {
+		t.Fatalf("不能用坎中的捌吃陆: %+v", opts.ChiOptions)
+	}
+	if idx := matchChiOptionIndex(opts.ChiOptions, []Card{c(SuitUpper, 5), c(SuitUpper, 7)}); idx >= 0 {
+		t.Fatalf("唯一比牌列要拆坎时该吃法不成立: %+v", opts.ChiCompareOptions[idx])
+	}
+}
+
 func TestPassChiOnlyLocksSameCard(t *testing.T) {
 	e := controlledEngine(DefaultRuleConfig())
 	d := c(SuitLower, 3)
@@ -2292,6 +2319,39 @@ func TestChiOptionsMultipleChoices(t *testing.T) {
 		if !matchChiOption(opts, []Card{want[0], want[1]}) {
 			t.Fatalf("缺少吃法 %v: %v", want, opts)
 		}
+	}
+}
+
+// 坎不可拆：手牌中三张同面（坎）的牌不能拆出一张参与吃。
+func TestChiOptionsCannotBreakKan(t *testing.T) {
+	hand := []Card{
+		c(SuitUpper, 4), c(SuitUpper, 5),
+		c(SuitUpper, 7),
+		c(SuitUpper, 8), c(SuitUpper, 8), c(SuitUpper, 8),
+	}
+	opts := chiOptions(hand, c(SuitUpper, 6))
+	if matchChiOption(opts, []Card{c(SuitUpper, 7), c(SuitUpper, 8)}) {
+		t.Fatalf("吃陆不能使用坎中的捌: %v", opts)
+	}
+	if !matchChiOption(opts, []Card{c(SuitUpper, 4), c(SuitUpper, 5)}) {
+		t.Fatalf("不拆坎的吃法应保留: %v", opts)
+	}
+}
+
+// 比牌整列同样不能拆坎。
+func TestChiCompareCannotBreakKan(t *testing.T) {
+	hand := []Card{
+		c(SuitUpper, 5), c(SuitUpper, 6),
+		c(SuitUpper, 7), c(SuitUpper, 7),
+		c(SuitUpper, 8), c(SuitUpper, 8), c(SuitUpper, 8),
+	}
+	pairs, compares := chiOptionsWithCompare(hand, c(SuitUpper, 6))
+	idx := matchChiOptionIndex(pairs, []Card{c(SuitUpper, 5), c(SuitUpper, 7)})
+	if idx < 0 {
+		t.Fatalf("吃伍柒应保留: %v", pairs)
+	}
+	if len(compares[idx]) != 0 {
+		t.Fatalf("唯一比牌列需要拆坎，应无候选: %v", compares[idx])
 	}
 }
 
