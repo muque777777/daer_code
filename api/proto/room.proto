@@ -92,7 +92,7 @@ message GameRuleConfig {
   bool self_draw_double = 5;     // 自摸翻倍。
   bool discard_pay_all = 6;      // 放炮包赔（点炮者承担全部赔付）。
   repeated SpecialPlay special_plays = 7; // 特殊玩法，按枚举值传递，不能重复。
-  int32 max_players = 8; // 房间人数，固定 3，传 0 也按 3 处理。
+  int32 max_players = 8; // 房间人数，支持 2/3；传 0 按 3 处理。2 人仅普通建房可选，匹配/比赛固定 3 人。
   Region region = 9;     // 地区玩法；0 按 REGION_LUZHOU 处理。
   BottomReveal bottom_reveal = 10; // 红底与堂底归共用的底牌翻开时机；开启任一玩法时必须为 START/END。
 }
@@ -147,7 +147,7 @@ message JoinRoomResponse {
   string room_id = 1;     // 房间号。
   string match_id = 2;    // 已废弃：恒为空，保留字段编号兼容旧客户端；请改用 room_id。
   string game_mode = 3;   // 玩法标识，通常为 "classic"。
-  int32 max_players = 4;  // 房间最大人数，当前固定为 3。
+  int32 max_players = 4;  // 房间最大人数，来自 rules.max_players（2 或 3）。
   string status = 5;      // waiting / playing / between_rounds / dissolved，见 RoomState.status。
   GameRuleConfig rules = 6; // 本房间实际生效的规则。
   string competition_id = 7; // 所属比赛 ID；空字符串表示不归属比赛。
@@ -337,7 +337,7 @@ message RoomState {
   string room_id = 1;    // 房间号。
   string owner_id = 2;   // 房主 user_id；只有房主可以解散房间。
   string game_mode = 3;  // 玩法标识，通常为 "classic"。
-  int32 max_players = 4; // 房间最大人数，当前固定为 3。
+  int32 max_players = 4; // 房间最大人数，来自 rules.max_players（2 或 3）。
   int32 base_score = 5;  // 已废弃：与 rules.base_score 保持一致，仅为兼容旧客户端；请改用 rules.base_score。
   int32 rounds = 6;      // 本场设定的总局数。
   // 房间状态：

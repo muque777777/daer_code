@@ -302,7 +302,7 @@ message GetProfileResponse {
 | `self_draw_double` | bool | 特殊玩法 1：自摸翻倍 |
 | `discard_pay_all` | bool | 特殊玩法 2：放炮包赔 |
 | `special_plays` | repeated SpecialPlay | 特殊玩法 3～13、15～16：三垅四坎、归、三招胡、圈、空中飞、黑摆、昆归、红底、堂底归、二维码、血战、整胡翻倍、查叫 |
-| `max_players` | int32 | 房间人数，属于开局配置；首期仅支持 `3`，传 `0` 也按 3 处理 |
+| `max_players` | int32 | 房间人数，属于开局配置；支持 `2` 或 `3`，传 `0` 按 3 处理；2 人仅普通建房可选，匹配与比赛固定 3 人 |
 
 **响应：CreateRoomResponse**
 
@@ -341,7 +341,7 @@ message GameRuleConfig {
   bool self_draw_double = 5;
   bool discard_pay_all = 6;
   repeated SpecialPlay special_plays = 7; // 枚举值 3～13、15～16
-  int32 max_players = 8; // 房间人数，属于开局配置；首期仅支持 3
+  int32 max_players = 8; // 房间人数，属于开局配置；支持 2/3，传 0 按 3 处理
   Region region = 9;
   BottomReveal bottom_reveal = 10; // 红底/堂底归共用的底牌翻开时机
 }
@@ -372,7 +372,9 @@ message CreateRoomResponse {
 3. 把房间号与 match ID 的映射写入 Redis；
 4. 创建者同样需要用返回的 `match_id` 加入 WebSocket 对局。
 
-> 一场多局：`rounds > 1` 时，每局结束后房间进入 `between_rounds`，服务端先广播结束态 `GameState`（phase=finished，含所有人手牌）再广播本局结算（`GAME_RESULT`），随后将所有玩家准备状态置为 `false`；所有玩家重新准备后自动开启下一局（重新洗牌发牌，庄家按上一局结算的 `next_dealer_seat` 顺延/连庄），`GameResult.match_total_deltas` 给出本场累计得分；打满 `rounds` 局后广播 `final_round=true`，本场结束，随后清空本场局数与累计分并回到 `waiting` 准备阶段，玩家重新准备即可在同一房间开始下一场。局间在场玩家少于 3 人时本场暂停：保留场次序号与累计分，房间回到 `waiting`，缺员补回后继续本场；30 分钟无行动则自动解散。
+> 一场多局：`rounds > 1` 时，每局结束后房间进入 `between_rounds`，服务端先广播结束态 `GameState`（phase=finished，含所有人手牌）再广播本局结算（`GAME_RESULT`），随后将所有玩家准备状态置为 `false`；所有玩家重新准备后自动开启下一局（重新洗牌发牌，庄家按上一局结算的 `next_dealer_seat` 顺延/连庄），`GameResult.match_total_deltas` 给出本场累计得分；打满 `rounds` 局后广播 `final_round=true`，本场结束，随后清空本场局数与累计分并回到 `waiting` 准备阶段，玩家重新准备即可在同一房间开始下一场。局间在场玩家少于房间人数（`max_players`，2 或 3）时本场暂停：保留场次序号与累计分，房间回到 `waiting`，缺员补回后继续本场；30 分钟无行动则自动解散。
+
+> 二人房（`max_players=2`）：每人 20 张、牌墙 40 张，庄家声明阶段补第 21 张后为 21/20/39；唯一对手同时是下家与上家，其舍牌始终可吃；结算不设底家，自摸由唯一对手付、点炮由放炮者付。二人房不应用后台按三家 20 张排列的固定手牌测试发牌，自动回退随机发牌。
 
 ---
 
@@ -1389,7 +1391,7 @@ async function reconnect(newToken, newRefreshToken, location) {
 
 ### 5.9 行牌流程与牌局消息
 
-三人全部 `ready` 后服务端自动发牌（三家各 20 张、底 20 张）。至少一家可爆牌时进入 `declaring` 声明阶段；三家都不能爆牌时跳过声明，直接下发 `phase=playing`。规则由创建房间时的 `GameRuleConfig` 决定。
+房间满员（`max_players`，2 或 3 人，含机器人）全部 `ready` 后服务端自动发牌：每人 20 张，余牌为牌墙（3 人 20 张、2 人 40 张）。至少一家可爆牌时进入 `declaring` 声明阶段；无人可爆牌时跳过声明，直接下发 `phase=playing`。规则由创建房间时的 `GameRuleConfig` 决定。
 
 ```
 开局（至少一家可爆牌）(GAME_START + GAME_STATE，phase=declaring)

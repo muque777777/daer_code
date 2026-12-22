@@ -187,8 +187,13 @@ func (c *RuleConfig) Validate() error {
 	if c.Region == 0 {
 		c.Region = RegionLuzhou
 	}
-	// 当前只做 3 人玩法，其他人数一律按 3 处理。
-	c.MaxPlayers = 3
+	// 支持 2 人（二人房）与 3 人（默认）；未指定时按 3 人处理。
+	if c.MaxPlayers == 0 {
+		c.MaxPlayers = 3
+	}
+	if c.MaxPlayers != 2 && c.MaxPlayers != 3 {
+		return fmt.Errorf("房间人数必须为 2 或 3，当前为 %d", c.MaxPlayers)
+	}
 
 	if c.Region == RegionLuzhou {
 		if c.BaseMode == 0 {

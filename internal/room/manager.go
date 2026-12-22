@@ -147,7 +147,6 @@ func (m *Manager) Create(ctx context.Context, conn Conn, req *daerapi.CreateRoom
 	if req.GetRules() != nil {
 		rules = protoconv.RuleConfigFromProto(req.GetRules())
 	}
-	rules.MaxPlayers = defaultMaxPlayers
 	if err := rules.Validate(); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidRules, err)
 	}

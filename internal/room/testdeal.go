@@ -69,7 +69,12 @@ func (m *Manager) removeTestRoom(competitionID, roomID string) {
 
 // applyTestDeal 在发牌前把后台配置的牌堆注入引擎，返回生效的预设名称（无配置时为空）。
 // 读取或校验失败时回退随机发牌，不影响正常开局。
+// 预设牌堆按三家 20 张 + 牌墙 20 张排列，二人房不使用。
 func (r *Room) applyTestDeal(engine *game.Engine, dealer int) string {
+	if r.maxPlayers != defaultMaxPlayers {
+		r.log.Info("skip test deal for non 3-player room", "max_players", r.maxPlayers)
+		return ""
+	}
 	store := r.opts.TestDeals
 	if store == nil {
 		return ""
@@ -117,7 +122,11 @@ func (r *Room) applyTestDeal(engine *game.Engine, dealer int) string {
 }
 
 // recordRoundDeal 记录本局实际发出的完整牌堆：所有房间落库，测试房额外写 Redis 发牌日志。
+// 落库格式按「庄家/下家/上家」三家 20 张相对排列，二人房牌墙长度不同，跳过以避免后台导入错位。
 func (r *Room) recordRoundDeal(preset string) {
+	if r.maxPlayers != defaultMaxPlayers {
+		return
+	}
 	if r.engine == nil || r.roundID == "" {
 		return
 	}

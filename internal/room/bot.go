@@ -15,7 +15,7 @@ const (
 const (
 	// trainingBotDelay 是训练房机器人固定思考时间。
 	trainingBotDelay = time.Second
-	// trainingBotCount 是训练房固定补充的机器人数量。
+	// trainingBotCount 是训练房最多补充的机器人数量；实际按房间人数补满座位。
 	trainingBotCount = 2
 	// botFillRetry 是补位失败后的重试间隔。
 	botFillRetry = 3 * time.Second
@@ -80,7 +80,7 @@ func (r *Room) seatTrainingBotsLocked() bool {
 		}
 		leased = append(leased, account.UserID)
 	}
-	return len(r.members) >= minPlayersToStart
+	return len(r.members) >= r.maxPlayers
 }
 
 // evictBotLocked 在真人进入满员匹配房时移除一个机器人腾出座位。

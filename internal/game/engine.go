@@ -274,7 +274,7 @@ type settleState struct {
 	actionSeq   int
 }
 
-// Engine 是三人泸州大贰的权威行牌状态机。
+// Engine 是二人/三人泸州大贰的权威行牌状态机。
 type Engine struct {
 	cfg     RuleConfig
 	rng     *rand.Rand
@@ -344,20 +344,24 @@ func (e *Engine) SetDeck(cards []Card) error {
 	return nil
 }
 
-// InitialDeck 返回本局实际发出的完整牌堆（三家手牌 + 牌墙）；未发牌时为空。
+// InitialDeck 返回本局实际发出的完整牌堆（各家手牌 + 牌墙）；未发牌时为空。
 func (e *Engine) InitialDeck() []Card {
 	return append([]Card(nil), e.initialDeck...)
 }
 
-// Start 洗牌发牌：三家各 20 张、底牌 20 张，随后进入开局声明阶段。
+// Start 洗牌发牌：每家 20 张，剩余牌全部作为牌墙（3 人 20 张、2 人 40 张），
+// 随后进入开局声明阶段。
 // 有人可爆牌或持有起手垅时，必须先完成爆牌、垅示众与补牌；闲家全部完成后庄家才补第 21 张。
 // 垅的补牌规则：累计第一个垅不补，第二垅起每个补摸一张。
 func (e *Engine) Start() error {
-	if len(e.players) != 3 {
-		return fmt.Errorf("当前引擎仅支持 3 人，当前 %d 人", len(e.players))
+	if len(e.players) != 2 && len(e.players) != 3 {
+		return fmt.Errorf("当前引擎仅支持 2 或 3 人，当前 %d 人", len(e.players))
 	}
 	if err := e.cfg.Validate(); err != nil {
 		return err
+	}
+	if e.cfg.MaxPlayers != len(e.players) {
+		return fmt.Errorf("房间人数 %d 与引擎座位数 %d 不一致", e.cfg.MaxPlayers, len(e.players))
 	}
 	deck := NewDeck()
 	if len(e.deck) == 80 {

@@ -21,7 +21,6 @@ import (
 
 const (
 	defaultMaxPlayers = 3
-	minPlayersToStart = 3
 	// inactivityTimeout 房间内无任何有效行动多久后自动解散。
 	inactivityTimeout = 30 * time.Minute
 	// defaultReplayBufferSize 是每个房间保留的下行事件条数，用于断线增量重放。
@@ -268,7 +267,7 @@ type Room struct {
 	// roundSettles 累积本局结算明细，落库时写入 daer_rounds.settle_json。
 	roundSettles []roundSettle
 
-	// training 表示训练房：1 真人 + 2 机器人，机器人明示身份并跨场次常驻。
+	// training 表示训练房：1 真人 + 其余座位机器人（3 人房 2 个、2 人房 1 个），机器人明示身份并跨场次常驻。
 	training bool
 	// isTest 表示房间归属后台标记的测试比赛，可应用预设手牌。
 	isTest bool
@@ -361,6 +360,11 @@ func newRoom(id string, epoch uint16, owner Conn, req *daerapi.CreateRoomRequest
 	}
 
 	now := opts.Now()
+	// 人数由建房规则决定：2 人房只有两个座位，3 人房为默认。
+	maxPlayers := rules.MaxPlayers
+	if maxPlayers <= 0 {
+		maxPlayers = defaultMaxPlayers
+	}
 	r := &Room{
 		id:             id,
 		epoch:          epoch,
@@ -369,11 +373,11 @@ func newRoom(id string, epoch uint16, owner Conn, req *daerapi.CreateRoomRequest
 		competitionID:  req.GetCompetitionId(),
 		rules:          rules,
 		rounds:         rounds,
-		maxPlayers:     defaultMaxPlayers,
+		maxPlayers:     maxPlayers,
 		training:       req.GetTraining(),
 		status:         StatusWaiting,
 		members:        make(map[string]*member),
-		totalDeltas:    make([]int, defaultMaxPlayers),
+		totalDeltas:    make([]int, maxPlayers),
 		lastActionAt:   now,
 		store:          opts.Snapshots,
 		persistEvery:   opts.SnapshotInterval,
@@ -1161,8 +1165,8 @@ func (r *Room) voteKick(userID, targetUserID string, agree bool) error {
 	if target == nil {
 		return ErrKickVoteUnavailable
 	}
-	// 至少 3 人才能投票：除目标外需要至少 2 张同意票。
-	if len(r.members) < minPlayersToStart {
+	// 除目标外至少还需要一名其他成员参与表决。
+	if len(r.members) < r.maxPlayers {
 		return ErrKickVoteUnavailable
 	}
 	if r.kickVote != nil && r.kickVote.targetUserID != targetUserID {
@@ -2125,11 +2129,11 @@ func (r *Room) resetSession() {
 }
 
 func (r *Room) canContinue() bool {
-	return r.round < r.rounds && len(r.members) >= minPlayersToStart
+	return r.round < r.rounds && len(r.members) >= r.maxPlayers
 }
 
 func (r *Room) allReady() bool {
-	if len(r.members) < minPlayersToStart {
+	if len(r.members) < r.maxPlayers {
 		return false
 	}
 	for _, m := range r.members {

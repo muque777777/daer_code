@@ -183,7 +183,7 @@ while (true) {
 必须走 `vote_dissolve`：所有在线玩家同意后解散，两轮投票之间间隔 10 秒（冷却期返回 2010）；
 有玩家拒绝时立即结束本轮投票并广播 `vote_result`。
 
-`vote_kick` 仅在 `waiting` 阶段、创建的房间（非匹配房/训练房）且房间内至少 3 人时可用：
+`vote_kick` 仅在 `waiting` 阶段、创建的房间（非匹配房/训练房）且房间已满员（按 `max_players`，2 人或 3 人）时可用：
 发起人可以是任意成员（含房主），目标不能是房主或自己，且目标没有投票权；
 除目标外所有成员同意后目标被移出房间，并私发 `closed.reason=kicked`；
 任一成员拒绝或成员变动（加入/离开/开局/解散）立即结束或作废本轮投票；
@@ -302,7 +302,7 @@ while (true) {
 | 1004 | `SESSION_KICKED` | 被新连接顶替 | 否 |
 | 1005 | `MALFORMED_FRAME` | 帧格式或 payload 解码失败 | 否 |
 | 2001 | `ROOM_NOT_FOUND` | 房间不存在或已解散 | 否 |
-| 2002 | `ROOM_FULL` | 房间已满 3 人 | 否 |
+| 2002 | `ROOM_FULL` | 房间已满（按 `max_players`，2 人或 3 人） | 否 |
 | 2003 | `ALREADY_IN_ROOM` | 已在其他房间 | 否 |
 | 2004 | `SEAT_TAKEN` | 座位被占用（保留期内） | 稍后 |
 | 2005 | `LOCATION_TOO_FAR` | 距牌桌超过 500 米 | 否 |
