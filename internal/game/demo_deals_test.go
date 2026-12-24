@@ -55,6 +55,49 @@ func TestRelativeDeckRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSplitRoundDealRestoresSeats(t *testing.T) {
+	base, ok := DemoDeck("tianhu", 0)
+	if !ok {
+		t.Fatal("preset not built")
+	}
+	for dealer := 0; dealer < 3; dealer++ {
+		actual := RotateDeck(base, dealer)
+		relative := RelativeDeck(actual, dealer)
+		hands, wall, ok := SplitRoundDeal(relative, dealer)
+		if !ok {
+			t.Fatalf("dealer %d: split failed", dealer)
+		}
+		for seat := 0; seat < 3; seat++ {
+			if len(hands[seat]) != 20 {
+				t.Fatalf("dealer %d seat %d: %d cards", dealer, seat, len(hands[seat]))
+			}
+			for i, card := range hands[seat] {
+				want := actual[seat*20+i]
+				if card != want {
+					t.Fatalf("dealer %d seat %d card %d = %v, want %v", dealer, seat, i, card, want)
+				}
+			}
+		}
+		if len(wall) != 20 {
+			t.Fatalf("dealer %d: wall has %d cards", dealer, len(wall))
+		}
+		for i, card := range wall {
+			if card != actual[60+i] {
+				t.Fatalf("dealer %d wall card %d = %v, want %v", dealer, i, card, actual[60+i])
+			}
+		}
+	}
+}
+
+func TestSplitRoundDealRejectsInvalid(t *testing.T) {
+	if _, _, ok := SplitRoundDeal(make([]Card, 79), 0); ok {
+		t.Fatal("expected short deck rejected")
+	}
+	if _, _, ok := SplitRoundDeal(NewDeck(), 3); ok {
+		t.Fatal("expected invalid dealer rejected")
+	}
+}
+
 func TestEngineUsesInjectedDeck(t *testing.T) {
 	deck, ok := DemoDeck("qr", 1)
 	if !ok {

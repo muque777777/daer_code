@@ -142,16 +142,28 @@ function Render-NginxConfig {
     }
 
     $runDir = (Join-Path $root 'run').Replace('\', '/')
+    # 管理后台默认只绑回环；测试期在 .env 设 DAER_EDGE_ADMIN_BIND=0.0.0.0: 开放局域网，
+    # 此时自动注入仅私网放行的白名单；上线阶段必须改回 127.0.0.1:。
+    $adminBind = '127.0.0.1:'
+    if ($base.ContainsKey('DAER_EDGE_ADMIN_BIND') -and $base['DAER_EDGE_ADMIN_BIND']) {
+        $adminBind = ([string]$base['DAER_EDGE_ADMIN_BIND']).Trim()
+    }
+    $adminAccess = ''
+    if ($adminBind -eq '0.0.0.0:' -or $adminBind -eq ':') {
+        $adminAccess = 'allow 127.0.0.1; allow ::1; allow 10.0.0.0/8; allow 172.16.0.0/12; allow 192.168.0.0/16; deny all;'
+    }
     $conf = Get-Content -LiteralPath (Join-Path $root 'configs\nginx.conf.template') -Raw -Encoding UTF8
     $conf = $conf.Replace('__RUN_DIR__', $runDir).
         Replace('__PID_FILE__', "$runDir/pids/nginx.pid").
         Replace('__EDGE_META_PORT__', '18080').
         Replace('__EDGE_GATEWAY_PORT__', '18081').
         Replace('__EDGE_ADMIN_PORT__', '18082').
-        Replace('__EDGE_ADMIN_BIND__', '127.0.0.1:').
+        Replace('__EDGE_ADMIN_BIND__', $adminBind).
+        Replace('__EDGE_ADMIN_ACCESS__', $adminAccess).
         Replace('__META_SERVERS__', $metaServers).
         Replace('__GATEWAY_SERVERS__', $gatewayServers).
         Replace('__ADMIN_SERVERS__', $adminServers)
+    Write-Log ("admin edge bind={0} lan_acl={1}" -f $adminBind, [bool]$adminAccess)
     # nginx 无法解析带 BOM 的配置，必须写无 BOM 的 UTF-8。
     [System.IO.File]::WriteAllText((Join-Path $nginxDir 'nginx.conf'), $conf, (New-Object System.Text.UTF8Encoding($false)))
     return $nginxDir

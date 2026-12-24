@@ -7,6 +7,7 @@ import (
 
 	daerapi "github.com/muque777777/daer_code/api"
 	"github.com/muque777777/daer_code/internal/apperr"
+	"github.com/muque777777/daer_code/internal/game"
 	"github.com/muque777777/daer_code/internal/protoconv"
 	"github.com/muque777777/daer_code/pkg/database"
 )
@@ -168,5 +169,48 @@ func (s *Server) handleHistoryGet(ctx context.Context, userID string, body []byt
 			Cards: protoconv.DecodeHistoryCards(a.CardsJSON), Detail: a.Detail,
 		})
 	}
+	resp.Deal = s.loadHistoryDeal(ctx, req.GetRoundId())
 	return resp, nil
+}
+
+// loadHistoryDeal 读取本局开局发牌记录；没有记录时返回 nil（协议中不下发该字段）。
+// 读取或解析失败只记日志，不影响行牌记录的正常返回。
+func (s *Server) loadHistoryDeal(ctx context.Context, roundID string) *daerapi.GameHistoryDeal {
+	record, err := s.store.GetRoundDeal(ctx, roundID)
+	if errors.Is(err, database.ErrRoundDealNotFound) {
+		return nil
+	}
+	if err != nil {
+		s.log.Warn("load round deal failed", "round_id", roundID, "error", err)
+		return nil
+	}
+	deal := historyDealFromRecord(record)
+	if !deal.GetAvailable() {
+		s.log.Warn("round deal unusable", "round_id", roundID, "dealer_seat", record.DealerSeat)
+	}
+	return deal
+}
+
+// historyDealFromRecord 把「庄家/下家/上家」相对排列的发牌记录拆成三家初始手牌与牌墙。
+// 记录损坏或长度异常时返回 available=false。
+func historyDealFromRecord(record database.RoundDeal) *daerapi.GameHistoryDeal {
+	relative, err := game.DeckFromJSON(record.Cards)
+	if err != nil {
+		return &daerapi.GameHistoryDeal{Available: false}
+	}
+	hands, wall, ok := game.SplitRoundDeal(relative, record.DealerSeat)
+	if !ok {
+		return &daerapi.GameHistoryDeal{Available: false}
+	}
+	deal := &daerapi.GameHistoryDeal{
+		Available: true,
+		Wall:      protoconv.CardsToProto(wall),
+		DeckHash:  record.DeckHash,
+	}
+	for seat := 0; seat < 3; seat++ {
+		deal.Hands = append(deal.Hands, &daerapi.GameHistoryHand{
+			Seat: int32(seat), Cards: protoconv.CardsToProto(hands[seat]),
+		})
+	}
+	return deal
 }

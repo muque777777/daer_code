@@ -145,6 +145,7 @@ DAER_WITH_NGINX=0 ./scripts/stack-up.sh                  # 关闭 nginx，直接
   - Gateway：`GET http://127.0.0.1:18081/health`
   - Meta：`GET http://127.0.0.1:18080/api/v1/health`
 - 管理后台（经 nginx，聚合全部节点）：`http://127.0.0.1:18082`，请求头 `Authorization: Bearer <DAER_ADMIN_TOKEN>`；「集群节点」页签展示各节点角色、存活、在线数、房间数与运行时长
+  - 测试期可设 `DAER_EDGE_ADMIN_BIND=0.0.0.0:` 开放局域网（如 `http://192.168.0.13:18082`），nginx 自动注入仅私网放行的 `allow/deny` 白名单；上线阶段必须改回 `127.0.0.1:` 并更换 `DAER_ADMIN_TOKEN`
 - 单进程联调：`./build/daer -mode all`
 
 常用环境变量：

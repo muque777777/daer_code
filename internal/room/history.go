@@ -51,7 +51,7 @@ func (r *Room) recordRoundSettle(res *game.RoundResult) {
 		Reason:        res.Reason,
 		WinnerSeat:    res.WinnerSeat,
 		DiscarderSeat: res.DiscarderSeat,
-		DealerSeat:    r.engine.DealerSeat(),
+		DealerSeat:    r.roundDealer,
 		HuShu:         res.HuShu,
 		Tier:          res.Score.Tier,
 		QiaHu:         res.Score.QiaHu,
@@ -182,7 +182,7 @@ func (r *Room) buildRoundHistory(reason string, res *game.RoundResult, aborted b
 	record := database.RoundRecord{
 		RoundID: r.roundID, RoomID: r.id, CompetitionID: r.competitionID, GameMode: r.gameMode,
 		SessionID: r.sessionID,
-		RoundNo:   r.round, RoundsTotal: r.rounds, DealerSeat: engine.DealerSeat(),
+		RoundNo:   r.round, RoundsTotal: r.rounds, DealerSeat: r.roundDealer,
 		Reason: reason, WinnerSeat: -1, DiscarderSeat: -1,
 		FinalRound: r.finalRound, StartedAt: r.roundStartedAt, FinishedAt: finishedAt,
 		Rules: buildRoundRules(r),
@@ -201,14 +201,27 @@ func (r *Room) buildRoundHistory(reason string, res *game.RoundResult, aborted b
 	huSeats := make(map[int]bool)
 	for _, entry := range logs {
 		if entry.Type == "hu" {
-			huSeats[entry.Seat] = true
+			huSeats[r.roomSeatOf(entry.Seat)] = true
 		}
 	}
 
-	players := make([]database.RoundPlayer, 0, engine.PlayerCount())
-	for seat := 0; seat < engine.PlayerCount(); seat++ {
-		ps := engine.Player(seat)
-		if ps == nil {
+	// 按房间座位落库：四人房包含轮空座位，非四人房与引擎座位一致。
+	ids := r.userIDsBySeat()
+	players := make([]database.RoundPlayer, 0, r.maxPlayers)
+	for seat := 0; seat < r.maxPlayers; seat++ {
+		userID := ""
+		if seat < len(ids) {
+			userID = ids[seat]
+		}
+		if userID == "" {
+			// 成员可能已离开，回收引擎内保留的 userID。
+			if engineSeat := r.engineSeatOf(seat); engineSeat >= 0 {
+				if ps := engine.Player(engineSeat); ps != nil {
+					userID = ps.UserID
+				}
+			}
+		}
+		if userID == "" {
 			continue
 		}
 		delta, total := 0, 0
@@ -219,7 +232,7 @@ func (r *Room) buildRoundHistory(reason string, res *game.RoundResult, aborted b
 			total = r.totalDeltas[seat]
 		}
 		players = append(players, database.RoundPlayer{
-			Seat: seat, UserID: ps.UserID,
+			Seat: seat, UserID: userID,
 			Delta: delta, MatchTotal: total, IsWinner: huSeats[seat],
 		})
 	}
@@ -227,8 +240,9 @@ func (r *Room) buildRoundHistory(reason string, res *game.RoundResult, aborted b
 	actions := make([]database.RoundAction, 0, len(logs))
 	for _, entry := range logs {
 		actions = append(actions, database.RoundAction{
-			Seq: entry.Seq, Type: entry.Type, Seat: entry.Seat, SourceSeat: entry.SourceSeat,
-			CardsJSON: protoconv.CardsJSON(entry.Cards), Detail: entry.Detail,
+			Seq: entry.Seq, Type: entry.Type, Seat: r.roomSeatOf(entry.Seat),
+			SourceSeat: r.roomSeatOf(entry.SourceSeat),
+			CardsJSON:  protoconv.CardsJSON(entry.Cards), Detail: entry.Detail,
 		})
 	}
 	record.SettleJSON = buildSettleJSON(r.roundSettles)

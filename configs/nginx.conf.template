@@ -75,10 +75,15 @@ http {
     }
 
     server {
-        # __EDGE_ADMIN_BIND__ 默认 127.0.0.1：管理后台只允许本机访问，
-        # 需要远程管理时通过 DAER_EDGE_ADMIN_BIND=0.0.0.0 显式放开并配 IP 白名单。
+        # __EDGE_ADMIN_BIND__ 默认 127.0.0.1：管理后台只允许本机访问；
+        # 测试期可设 DAER_EDGE_ADMIN_BIND=0.0.0.0: 开放局域网，
+        # 渲染脚本会同时注入仅私网放行的 allow/deny 白名单。
+        # 上线阶段必须改回 127.0.0.1: 并更换 DAER_ADMIN_TOKEN。
         listen __EDGE_ADMIN_BIND____EDGE_ADMIN_PORT__;
         server_name _;
+
+        # 局域网开放时替换为私网白名单；回环绑定时为空。
+        __EDGE_ADMIN_ACCESS__
 
         location / {
             limit_req zone=admin_api burst=20 nodelay;

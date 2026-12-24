@@ -132,16 +132,21 @@ func evaluateFan(in ScoreInput) (fan int, qiaHu, luanHu bool, patterns []string,
 		}
 	}
 
-	quads := in.QuadCount
-	if quads == 0 {
-		for _, group := range in.Groups {
-			if group.Kind.IsQuad() {
-				quads++
+	// 归：胡牌时同牌面凑满四张即计一个，不限成列形式；每个牌面最多计一次。
+	// 调用方只传 QuadCount 时（旧口径/单测）按 QuadCount 兜底，取两者较大值。
+	if in.Config.Enabled(SpecialGui) {
+		guis := 0
+		for _, count := range faceCountsForWin(in) {
+			if count >= 4 {
+				guis++
 			}
 		}
-	}
-	if in.Config.Enabled(SpecialGui) && quads > 0 {
-		addFan("gui", 1<<quads)
+		if in.QuadCount > guis {
+			guis = in.QuadCount
+		}
+		if guis > 0 {
+			addFan("gui", 1<<guis)
+		}
 	}
 
 	if in.Config.Enabled(SpecialCircle) && in.CircleCard.Valid() {
@@ -202,12 +207,10 @@ func evaluateFan(in ScoreInput) (fan int, qiaHu, luanHu bool, patterns []string,
 	if in.Config.Enabled(SpecialRedBottom) && in.BottomCard.Valid() && in.BottomCard.IsRed() {
 		addFan("red_bottom", 2)
 	}
+	// 堂底归：胡牌时已有 3 张该底牌（不限成列方式），只算一次。
 	if in.Config.Enabled(SpecialHallBottomGui) && in.BottomCard.Valid() {
-		for _, group := range in.Groups {
-			if group.Kind.IsQuad() && sameFace(group.Face(), in.BottomCard) {
-				addFan("hall_bottom_gui", 2)
-				break
-			}
+		if faceCountsForWin(in)[in.BottomCard.Face()] >= 3 {
+			addFan("hall_bottom_gui", 2)
 		}
 	}
 	if in.Config.Enabled(SpecialQRCode) && hasQRCode(in.Cards) {
@@ -296,6 +299,10 @@ func SettleHu(in ScoreInput) ScoreResult {
 					}
 				}
 				pay *= losers
+				// 兴文封顶只约束包赔：触发封顶时放炮方独自承担单份封顶，不按输家人数翻倍。
+				if in.Config.IsXingwen() && in.Config.Cap > 0 && pay > in.Config.Cap {
+					pay = in.Config.Cap
+				}
 			}
 			deltas[discarder] -= pay
 			deltas[in.WinnerSeat] += pay
@@ -442,3 +449,17 @@ func hasQRCode(cards []Card) bool {
 }
 
 func sameFace(a, b Card) bool { return a.Suit == b.Suit && a.Rank == b.Rank }
+
+// faceCountsForWin 统计胡牌时各牌面的总张数：以 in.Cards（手牌+副露+胡牌张）为准，
+// 同时用拆牌组兜底，兼容只传 Groups 的调用方；同一牌面取较大值，避免重复计数。
+func faceCountsForWin(in ScoreInput) map[Card]int {
+	counts := CountByFace(in.Cards)
+	for _, group := range in.Groups {
+		for face, count := range CountByFace(group.Cards) {
+			if counts[face] < count {
+				counts[face] = count
+			}
+		}
+	}
+	return counts
+}

@@ -26,4 +26,7 @@ package api
 //	   RoomState 新增结算后等待截止时间 wait_deadline_ms。
 //	12 新增等待阶段投票踢人：RoomCmd.vote_kick、RoomState.kick_vote、
 //	   RoomEvent.kick_vote_result 与 closed.reason=kicked。
-const ProtocolVersion int32 = 12
+//	13 新增四人轮庄房：rules.max_players 支持 4，每局庄家及其下两家上桌、
+//	   庄家上家轮空；轮空玩家 GameState.self_seat=-1 且无手牌，
+//	   结算 deltas/total_deltas 按房间座位长度下发（轮空座位为 0）。
+const ProtocolVersion int32 = 13

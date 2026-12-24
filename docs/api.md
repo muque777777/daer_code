@@ -302,7 +302,7 @@ message GetProfileResponse {
 | `self_draw_double` | bool | 特殊玩法 1：自摸翻倍 |
 | `discard_pay_all` | bool | 特殊玩法 2：放炮包赔 |
 | `special_plays` | repeated SpecialPlay | 特殊玩法 3～13、15～16：三垅四坎、归、三招胡、圈、空中飞、黑摆、昆归、红底、堂底归、二维码、血战、整胡翻倍、查叫 |
-| `max_players` | int32 | 房间人数，属于开局配置；支持 `2` 或 `3`，传 `0` 按 3 处理；2 人仅普通建房可选，匹配与比赛固定 3 人 |
+| `max_players` | int32 | 房间人数，属于开局配置；支持 `2`、`3`、`4`，传 `0` 按 3 处理；2 人与 4 人（轮庄）仅普通建房可选，匹配与比赛固定 3 人 |
 
 **响应：CreateRoomResponse**
 
@@ -341,7 +341,7 @@ message GameRuleConfig {
   bool self_draw_double = 5;
   bool discard_pay_all = 6;
   repeated SpecialPlay special_plays = 7; // 枚举值 3～13、15～16
-  int32 max_players = 8; // 房间人数，属于开局配置；支持 2/3，传 0 按 3 处理
+  int32 max_players = 8; // 房间人数，属于开局配置；支持 2/3/4，传 0 按 3 处理
   Region region = 9;
   BottomReveal bottom_reveal = 10; // 红底/堂底归共用的底牌翻开时机
 }
@@ -372,9 +372,11 @@ message CreateRoomResponse {
 3. 把房间号与 match ID 的映射写入 Redis；
 4. 创建者同样需要用返回的 `match_id` 加入 WebSocket 对局。
 
-> 一场多局：`rounds > 1` 时，每局结束后房间进入 `between_rounds`，服务端先广播结束态 `GameState`（phase=finished，含所有人手牌）再广播本局结算（`GAME_RESULT`），随后将所有玩家准备状态置为 `false`；所有玩家重新准备后自动开启下一局（重新洗牌发牌，庄家按上一局结算的 `next_dealer_seat` 顺延/连庄），`GameResult.match_total_deltas` 给出本场累计得分；打满 `rounds` 局后广播 `final_round=true`，本场结束，随后清空本场局数与累计分并回到 `waiting` 准备阶段，玩家重新准备即可在同一房间开始下一场。局间在场玩家少于房间人数（`max_players`，2 或 3）时本场暂停：保留场次序号与累计分，房间回到 `waiting`，缺员补回后继续本场；30 分钟无行动则自动解散。
+> 一场多局：`rounds > 1` 时，每局结束后房间进入 `between_rounds`，服务端先广播结束态 `GameState`（phase=finished，含所有人手牌）再广播本局结算（`GAME_RESULT`），随后将所有玩家准备状态置为 `false`；所有玩家重新准备后自动开启下一局（重新洗牌发牌，庄家按上一局结算的 `next_dealer_seat` 顺延/连庄），`GameResult.match_total_deltas` 给出本场累计得分；打满 `rounds` 局后广播 `final_round=true`，本场结束，随后清空本场局数与累计分并回到 `waiting` 准备阶段，玩家重新准备即可在同一房间开始下一场。局间在场玩家少于房间人数（`max_players`，2/3/4）时本场暂停：保留场次序号与累计分，房间回到 `waiting`，缺员补回后继续本场；30 分钟无行动则自动解散。
 
 > 二人房（`max_players=2`）：每人 20 张、牌墙 40 张，庄家声明阶段补第 21 张后为 21/20/39；唯一对手同时是下家与上家，其舍牌始终可吃；结算不设底家，自摸由唯一对手付、点炮由放炮者付。二人房不应用后台按三家 20 张排列的固定手牌测试发牌，自动回退随机发牌。
+
+> 四人轮庄房（`max_players=4`，仅普通建房）：每局庄家、下家、上家上桌，庄家对家轮空；上桌三家仍按每人 20 张、牌墙 20 张行牌，轮空者 `GameState.self_seat=-1`、无手牌与响应选项，结算 `deltas/total_deltas` 按四位房间座位下发、轮空座位为 0。换庄与三人房一致：庄家胡牌或荒庄庄家下叫则连庄，闲家胡牌或荒庄庄家未下叫则下家当庄（荒庄下叫由系统自动判定）；无连庄时四局跑完一圈每人各当一次庄、各轮空一次。四人房同样不应用后台固定手牌测试发牌。
 
 ---
 
@@ -534,6 +536,9 @@ message GameHistoryListResponse {
 | `started_at` | int64 | 开局时间（Unix 秒） |
 | `players` | repeated GameHistoryPlayer | 各座位用户与得分 |
 | `actions` | repeated GameHistoryAction | 按 `seq` 升序的完整行牌记录 |
+| `deal` | GameHistoryDeal | 开局发牌记录；该局没有可用记录时不下发 |
+
+**GameHistoryDeal**：`available` 为 `false` 表示该局没有可用的发牌记录（旧数据或非三人局）；`hands` 为三家初始手牌，按座位升序，未排序，客户端按牌面整理后展示；`wall` 为牌墙剩余 20 张，严格按摸牌顺序，`wall[0]` 先摸、最后一张为海底；`deck_hash` 为牌堆摘要。仅该局参与者可见，权限与整局详情一致。
 
 **GameHistoryAction.type**：`start`（开局）、`draw`（摸牌/补牌）、`discard`（打牌）、`keep`（历史遗留：等价于过牌）、`quad`（招/垅）、`peng`、`zhao`、`chi`、`pass`、`hu`、`draw_result`（黄庄查叫）。`cards` 为该动作涉及的牌，`source_seat` 为碰/招/吃/胡的来源座位（无则为 -1）。
 
@@ -547,6 +552,19 @@ message GameHistoryGetResponse {
   int64 started_at = 6;
   repeated GameHistoryPlayer players = 7;
   repeated GameHistoryAction actions = 8;
+  GameHistoryDeal deal = 9;
+}
+
+message GameHistoryDeal {
+  bool available = 1;
+  repeated GameHistoryHand hands = 2;
+  repeated Card wall = 3;
+  string deck_hash = 4;
+}
+
+message GameHistoryHand {
+  int32 seat = 1;
+  repeated Card cards = 2;
 }
 ```
 
@@ -912,7 +930,7 @@ message CompetitionLeaderboardResponse {
   │─────────────────────────>│ 更新准备状态                  │
   │<── RoomState(100) 广播 ──│──── RoomState(100) 广播 ────>│
   │                          │                              │
-  │        所有人准备且人数 >= 3：自动开局                    │
+  │        所有人准备且人数达到房间人数：自动开局                │
   │<── RoomState(playing) ───│──── RoomState(playing) ─────>│
   │<── GameStartEvent(101) ──│──── GameStartEvent(101) ────>│
   │                          │                              │
@@ -1391,7 +1409,7 @@ async function reconnect(newToken, newRefreshToken, location) {
 
 ### 5.9 行牌流程与牌局消息
 
-房间满员（`max_players`，2 或 3 人，含机器人）全部 `ready` 后服务端自动发牌：每人 20 张，余牌为牌墙（3 人 20 张、2 人 40 张）。至少一家可爆牌时进入 `declaring` 声明阶段；无人可爆牌时跳过声明，直接下发 `phase=playing`。规则由创建房间时的 `GameRuleConfig` 决定。
+房间满员（`max_players`，2/3/4 人，含机器人）全部 `ready` 后服务端自动发牌：三人房每人 20 张、牌墙 20 张；二人房每人 20 张、牌墙 40 张；四人轮庄房每局庄家、下家、上家上桌（3 人 × 20 张、牌墙 20 张），庄家对家轮空。至少一家可爆牌时进入 `declaring` 声明阶段；无人可爆牌时跳过声明，直接下发 `phase=playing`。规则由创建房间时的 `GameRuleConfig` 决定。
 
 ```
 开局（至少一家可爆牌）(GAME_START + GAME_STATE，phase=declaring)
@@ -1614,7 +1632,7 @@ message ClaimChiRequest {
 - 黄庄执行查双赔付，`ting_seats` 给出下叫座位，`next_dealer_seat` 给出换庄结果。
 - 非法动作（未到该玩家、阶段不符、手牌不含该牌、碰/招已自动执行后的迟到请求）服务端静默忽略并记录日志，不下发错误帧。
 - 一场多局时，每局结束后先广播结束态 `GameState`（phase=finished，含所有人手牌），再广播 `GAME_RESULT.final_round=false`，房间进入 `between_rounds` 且所有人 `ready=false`；所有玩家重新准备后广播下一局 `GameStartEvent`。`match_total_deltas` 为截至本局的本场累计得分。
-- 打满 `rounds` 局、房主主动解散或 30 分钟无行动自动解散时，本场结束：已结束的局保留历史，行牌中的局以 `reason=aborted` 落库（不计得失分）；打满时最后一局结算 `final_round=true`，随后清空 `current_round`、`match_total_deltas` 与牌局数据，房间回到 `waiting`，保留在场玩家且准备状态重置，可重新准备开始下一场。若在 `between_rounds` 阶段人数不足 3 人，本场暂停而非结束：保留场次序号与累计分，回到 `waiting` 等待补位，补位后继续本场。房间可连续进行多场。
+- 打满 `rounds` 局、房主主动解散或 30 分钟无行动自动解散时，本场结束：已结束的局保留历史，行牌中的局以 `reason=aborted` 落库（不计得失分）；打满时最后一局结算 `final_round=true`，随后清空 `current_round`、`match_total_deltas` 与牌局数据，房间回到 `waiting`，保留在场玩家且准备状态重置，可重新准备开始下一场。若在 `between_rounds` 阶段人数不足房间人数（`max_players`），本场暂停而非结束：保留场次序号与累计分，回到 `waiting` 等待补位，补位后继续本场。房间可连续进行多场。
 - 普通单局（`rounds=1`）结束时 `phase=finished` 且 `final_round=true`，同样回到 `waiting` 准备阶段。
 
 ---

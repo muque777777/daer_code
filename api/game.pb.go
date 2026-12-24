@@ -1626,7 +1626,7 @@ type GameResult struct {
 	LuanHu         bool                   `protobuf:"varint,11,opt,name=luan_hu,json=luanHu,proto3" json:"luan_hu,omitempty"`                           // 是否乱胡（胡数为 0）。
 	ResultSeq      int32                  `protobuf:"varint,12,opt,name=result_seq,json=resultSeq,proto3" json:"result_seq,omitempty"`                  // 结算序号；同一局内递增，前端可用它去重。
 	NextDealerSeat int32                  `protobuf:"varint,13,opt,name=next_dealer_seat,json=nextDealerSeat,proto3" json:"next_dealer_seat,omitempty"` // 下一局庄家座位。
-	// 番型标识列表，前端可映射为中文展示；常见值：
+	// 名堂标识列表，前端可映射为中文展示；常见值：
 	//   self_draw / black_opening / black_hu / red_hu / kun_hu / gui / circle /
 	//   tian_hu / di_hu / air_fly / water_drift / sea_bottom / sea_bottom_pao /
 	//   whole_hu_double / red_bottom / hall_bottom_gui / qr_code /

@@ -3151,3 +3151,48 @@ func TestTanDaRecordsSelfDrawPassOnDiscard(t *testing.T) {
 		t.Fatalf("自摸过牌后贪大状态错误: active=%v min=%d want=%d", p0.TanDaActive, p0.TanDaMinFan, fan)
 	}
 }
+
+// TestDrawDealerNotTingMovesToNextSeat 荒庄庄家未下叫时顺移下家；下叫判定自动执行，无需查叫开关。
+func TestDrawDealerNotTingMovesToNextSeat(t *testing.T) {
+	e := controlledEngine(DefaultRuleConfig())
+	// 庄家 20 张：小写 1~5 各四张，任意补牌都超过四张同面，必然未下叫。
+	for _, rank := range []Rank{1, 2, 3, 4, 5} {
+		e.Player(0).Hand = append(e.Player(0).Hand, repeat(c(SuitLower, rank), 4)...)
+	}
+	e.Player(1).Hand = []Card{c(SuitUpper, 9)}
+	e.Player(2).Hand = []Card{c(SuitUpper, 8)}
+	e.finishDraw()
+	res := e.Result()
+	if res == nil || res.Reason != "draw" {
+		t.Fatalf("荒庄结果错误: %+v", res)
+	}
+	if res.NextDealerSeat != 1 {
+		t.Fatalf("庄家未下叫应顺移到下家 1，实际 %d", res.NextDealerSeat)
+	}
+	for seat, delta := range res.Score.Deltas {
+		if delta != 0 {
+			t.Fatalf("泸州未开启查叫不应产生赔付，座位 %d = %d", seat, delta)
+		}
+	}
+}
+
+// TestDrawDealerTingKeepsSeatWithoutCheckReady 荒庄庄家已下叫时连庄；泸州自动判定下叫但不做查叫赔付。
+func TestDrawDealerTingKeepsSeatWithoutCheckReady(t *testing.T) {
+	e := controlledEngine(DefaultRuleConfig())
+	for _, rank := range []Rank{1, 2, 3, 4, 5, 6} {
+		e.Player(0).Hand = append(e.Player(0).Hand, repeat(c(SuitLower, rank), 3)...)
+	}
+	e.Player(0).Hand = append(e.Player(0).Hand, repeat(c(SuitLower, 7), 2)...)
+	e.Player(1).Hand = []Card{c(SuitUpper, 4), c(SuitUpper, 8), c(SuitLower, 9)}
+	e.Player(2).Hand = []Card{c(SuitUpper, 5), c(SuitUpper, 8), c(SuitLower, 9)}
+	e.finishDraw()
+	res := e.Result()
+	if res.NextDealerSeat != 0 {
+		t.Fatalf("庄家已下叫应连庄，实际 %d", res.NextDealerSeat)
+	}
+	for seat, delta := range res.Score.Deltas {
+		if delta != 0 {
+			t.Fatalf("泸州未开启查叫不应产生赔付，座位 %d = %d", seat, delta)
+		}
+	}
+}

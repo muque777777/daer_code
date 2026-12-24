@@ -159,8 +159,41 @@ func (r *Room) gameStartProto() *daerapi.GameStartEvent {
 	}
 }
 
+// mapSnapshotSeats 把引擎座位视角的牌局快照换算成房间座位视角；非四人房原样返回。
+// 四人房轮空玩家的 SelfSeat 保持 -1，前端据此显示「本局轮空」。
+func (r *Room) mapSnapshotSeats(snap game.Snapshot) game.Snapshot {
+	if !r.fourPlayerRoom() {
+		return snap
+	}
+	snap.CurrentSeat = r.roomSeatOf(snap.CurrentSeat)
+	snap.DealerSeat = r.roomSeatOf(snap.DealerSeat)
+	if snap.LastDiscardSeat >= 0 {
+		snap.LastDiscardSeat = r.roomSeatOf(snap.LastDiscardSeat)
+	}
+	snap.SelfSeat = r.roomSeatOf(snap.SelfSeat)
+	// 快照的 Players 可能与其他座位共用底层数组，映射前必须深拷贝，避免污染公共快照。
+	players := make([]game.PlayerSnapshot, len(snap.Players))
+	for i, p := range snap.Players {
+		p.Seat = r.roomSeatOf(p.Seat)
+		if len(p.Melds) > 0 {
+			melds := make([]game.Meld, len(p.Melds))
+			copy(melds, p.Melds)
+			for j := range melds {
+				if melds[j].FromSeat >= 0 {
+					melds[j].FromSeat = r.roomSeatOf(melds[j].FromSeat)
+				}
+			}
+			p.Melds = melds
+		}
+		players[i] = p
+	}
+	snap.Players = players
+	return snap
+}
+
 // gameStateProto 把某个座位的牌局快照转换为下发协议。
 func (r *Room) gameStateProto(snap game.Snapshot) *daerapi.GameState {
+	snap = r.mapSnapshotSeats(snap)
 	gs := &daerapi.GameState{
 		RoomId: r.id, Phase: snap.Phase, CurrentSeat: proto.Int32(int32(snap.CurrentSeat)),
 		DealerSeat: int32(snap.DealerSeat), WallRemain: int32(snap.WallRemain),
@@ -231,6 +264,64 @@ func buildGameTableProto(players []game.PlayerSnapshot) []*daerapi.GameSeatTable
 	return seats
 }
 
+// resultView 把引擎结算结果换算成房间座位视角。
+// 四人房把胡牌/点炮/查叫/爆牌等座位字段映射回房间座位，并补齐轮空座位的得失分。
+func (r *Room) resultView(res *game.RoundResult) *game.RoundResult {
+	if res == nil || !r.fourPlayerRoom() {
+		return res
+	}
+	view := *res
+	view.WinnerSeat = r.roomSeatOf(res.WinnerSeat)
+	if res.DiscarderSeat >= 0 {
+		view.DiscarderSeat = r.roomSeatOf(res.DiscarderSeat)
+	}
+	// 四人房换庄与三人房一致：按引擎给出的下局庄家回映房间座位（连庄/顺移下家）。
+	if res.NextDealerSeat >= 0 {
+		view.NextDealerSeat = r.roomSeatOf(res.NextDealerSeat)
+	}
+	view.TotalDeltas = r.expandDeltas(res.TotalDeltas)
+	view.Score.Deltas = r.expandDeltas(res.Score.Deltas)
+	view.TingSeats = r.mapSeats(res.TingSeats)
+	view.BaoSeats = r.mapSeats(res.BaoSeats)
+	if len(res.ReadyDetails) > 0 {
+		details := make([]game.ReadyDetail, len(res.ReadyDetails))
+		copy(details, res.ReadyDetails)
+		for i := range details {
+			details[i].Seat = r.roomSeatOf(details[i].Seat)
+		}
+		view.ReadyDetails = details
+	}
+	return &view
+}
+
+// expandDeltas 把引擎三座位的得失分扩展成房间座位数组，轮空座位为 0。
+func (r *Room) expandDeltas(engineDeltas []int) []int {
+	if !r.fourPlayerRoom() {
+		return engineDeltas
+	}
+	out := make([]int, r.maxPlayers)
+	for engineSeat, delta := range engineDeltas {
+		if roomSeat := r.roomSeatOf(engineSeat); roomSeat >= 0 {
+			out[roomSeat] = delta
+		}
+	}
+	return out
+}
+
+// mapSeats 把引擎座位列表映射为房间座位列表。
+func (r *Room) mapSeats(seats []int) []int {
+	if !r.fourPlayerRoom() {
+		return seats
+	}
+	out := make([]int, 0, len(seats))
+	for _, seat := range seats {
+		if mapped := r.roomSeatOf(seat); mapped >= 0 {
+			out = append(out, mapped)
+		}
+	}
+	return out
+}
+
 // gameResultProto 构建结算广播。
 func (r *Room) gameResultProto(res *game.RoundResult) *daerapi.GameResult {
 	matchTotals := r.totalDeltas
@@ -282,11 +373,11 @@ func (r *Room) snapshotProto(m *member) *daerapi.RoomSnapshot {
 	}
 	if r.engine != nil {
 		snapshot.HasGame = true
-		snapshot.Game = r.gameStateProto(r.engine.SnapshotFor(m.seat))
+		snapshot.Game = r.gameStateProto(r.engine.SnapshotFor(r.engineSeatOf(m.seat)))
 		if r.engine.Phase() == game.PhaseFinished {
 			if res := r.engine.Result(); res != nil {
 				snapshot.HasResult = true
-				snapshot.Result = r.gameResultProto(res)
+				snapshot.Result = r.gameResultProto(r.resultView(res))
 			}
 		}
 	}

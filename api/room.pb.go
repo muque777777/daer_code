@@ -190,7 +190,7 @@ const (
 	// 泸州仅空中飞；兴文为空中飞/水上漂/海底捞/海底炮合并开关。
 	SpecialPlay_SPECIAL_AIR_FLY         SpecialPlay = 7
 	SpecialPlay_SPECIAL_BLACK_OPENING   SpecialPlay = 8  // 黑摆（仅泸州）。
-	SpecialPlay_SPECIAL_KUN_FOUR_FAN    SpecialPlay = 9  // 昆四番：昆胡由 2 番提升为 4 番（仅泸州）。
+	SpecialPlay_SPECIAL_KUN_FOUR_FAN    SpecialPlay = 9  // 昆四番：昆胡由 ×2 提升为 ×4（仅泸州）。
 	SpecialPlay_SPECIAL_RED_BOTTOM      SpecialPlay = 10 // 红底（仅泸州）。
 	SpecialPlay_SPECIAL_HALL_BOTTOM_GUI SpecialPlay = 11 // 堂底归（仅泸州），与红底共用底牌翻开时机。
 	SpecialPlay_SPECIAL_QR_CODE         SpecialPlay = 12 // 二维码（仅泸州）。
@@ -375,7 +375,7 @@ type GameRuleConfig struct {
 	SelfDrawDouble bool                   `protobuf:"varint,5,opt,name=self_draw_double,json=selfDrawDouble,proto3" json:"self_draw_double,omitempty"`                          // 自摸翻倍。
 	DiscardPayAll  bool                   `protobuf:"varint,6,opt,name=discard_pay_all,json=discardPayAll,proto3" json:"discard_pay_all,omitempty"`                             // 放炮包赔（点炮者承担全部赔付）。
 	SpecialPlays   []SpecialPlay          `protobuf:"varint,7,rep,packed,name=special_plays,json=specialPlays,proto3,enum=daer.api.SpecialPlay" json:"special_plays,omitempty"` // 特殊玩法，按枚举值传递，不能重复。
-	MaxPlayers     int32                  `protobuf:"varint,8,opt,name=max_players,json=maxPlayers,proto3" json:"max_players,omitempty"`                                        // 房间人数，固定 3，传 0 也按 3 处理。
+	MaxPlayers     int32                  `protobuf:"varint,8,opt,name=max_players,json=maxPlayers,proto3" json:"max_players,omitempty"`                                        // 房间人数，支持 2/3/4；传 0 按 3 处理。2 人与 4 人仅普通建房可选，匹配/比赛固定 3 人。
 	Region         Region                 `protobuf:"varint,9,opt,name=region,proto3,enum=daer.api.Region" json:"region,omitempty"`                                             // 地区玩法；0 按 REGION_LUZHOU 处理。
 	BottomReveal   BottomReveal           `protobuf:"varint,10,opt,name=bottom_reveal,json=bottomReveal,proto3,enum=daer.api.BottomReveal" json:"bottom_reveal,omitempty"`      // 红底与堂底归共用的底牌翻开时机；开启任一玩法时必须为 START/END。
 	unknownFields  protoimpl.UnknownFields
@@ -492,7 +492,7 @@ type CreateRoomRequest struct {
 	CompetitionId string                 `protobuf:"bytes,6,opt,name=competition_id,json=competitionId,proto3" json:"competition_id,omitempty"` // 可选，归属的比赛 ID；创建者必须是该比赛的有效成员。
 	Lat           float64                `protobuf:"fixed64,7,opt,name=lat,proto3" json:"lat,omitempty"`                                        // 可选，创建者纬度；服务端用于位置相近校验，0 视为未提供。
 	Lng           float64                `protobuf:"fixed64,8,opt,name=lng,proto3" json:"lng,omitempty"`                                        // 可选，创建者经度；服务端用于位置相近校验，0 视为未提供。
-	Training      bool                   `protobuf:"varint,9,opt,name=training,proto3" json:"training,omitempty"`                               // 训练房：创建即坐入 2 个明示身份的机器人，1 真人 + 2 机器人。
+	Training      bool                   `protobuf:"varint,9,opt,name=training,proto3" json:"training,omitempty"`                               // 训练房：创建即坐入明示身份的机器人，数量按房间人数补满（2 人房 1 个、3 人房 2 个、4 人房 3 个）。
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -756,7 +756,7 @@ type JoinRoomResponse struct {
 	RoomId        string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"`                      // 房间号。
 	MatchId       string                 `protobuf:"bytes,2,opt,name=match_id,json=matchId,proto3" json:"match_id,omitempty"`                   // 已废弃：恒为空，保留字段编号兼容旧客户端；请改用 room_id。
 	GameMode      string                 `protobuf:"bytes,3,opt,name=game_mode,json=gameMode,proto3" json:"game_mode,omitempty"`                // 玩法标识，通常为 "classic"。
-	MaxPlayers    int32                  `protobuf:"varint,4,opt,name=max_players,json=maxPlayers,proto3" json:"max_players,omitempty"`         // 房间最大人数，当前固定为 3。
+	MaxPlayers    int32                  `protobuf:"varint,4,opt,name=max_players,json=maxPlayers,proto3" json:"max_players,omitempty"`         // 房间最大人数，来自 rules.max_players（2、3 或 4）。
 	Status        string                 `protobuf:"bytes,5,opt,name=status,proto3" json:"status,omitempty"`                                    // waiting / playing / between_rounds / dissolved，见 RoomState.status。
 	Rules         *GameRuleConfig        `protobuf:"bytes,6,opt,name=rules,proto3" json:"rules,omitempty"`                                      // 本房间实际生效的规则。
 	CompetitionId string                 `protobuf:"bytes,7,opt,name=competition_id,json=competitionId,proto3" json:"competition_id,omitempty"` // 所属比赛 ID；空字符串表示不归属比赛。
@@ -2288,7 +2288,7 @@ type RoomState struct {
 	RoomId     string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"`              // 房间号。
 	OwnerId    string                 `protobuf:"bytes,2,opt,name=owner_id,json=ownerId,proto3" json:"owner_id,omitempty"`           // 房主 user_id；只有房主可以解散房间。
 	GameMode   string                 `protobuf:"bytes,3,opt,name=game_mode,json=gameMode,proto3" json:"game_mode,omitempty"`        // 玩法标识，通常为 "classic"。
-	MaxPlayers int32                  `protobuf:"varint,4,opt,name=max_players,json=maxPlayers,proto3" json:"max_players,omitempty"` // 房间最大人数，当前固定为 3。
+	MaxPlayers int32                  `protobuf:"varint,4,opt,name=max_players,json=maxPlayers,proto3" json:"max_players,omitempty"` // 房间最大人数，来自 rules.max_players（2、3 或 4）。
 	BaseScore  int32                  `protobuf:"varint,5,opt,name=base_score,json=baseScore,proto3" json:"base_score,omitempty"`    // 已废弃：与 rules.base_score 保持一致，仅为兼容旧客户端；请改用 rules.base_score。
 	Rounds     int32                  `protobuf:"varint,6,opt,name=rounds,proto3" json:"rounds,omitempty"`                           // 本场设定的总局数。
 	// 房间状态：

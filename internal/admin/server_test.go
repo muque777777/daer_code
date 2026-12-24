@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/muque777777/daer_code/internal/game"
 	"github.com/muque777777/daer_code/internal/metrics"
 	"github.com/muque777777/daer_code/internal/room"
 	"github.com/muque777777/daer_code/pkg/database"
@@ -366,5 +367,106 @@ func TestRangeQuery(t *testing.T) {
 	_, gotTo = rangeQuery(req, 6*time.Hour, 0)
 	if span := time.Since(gotTo); span > time.Minute {
 		t.Fatalf("default to = %v, want now", gotTo)
+	}
+}
+
+// fakePresets 只实现牌局详情用到的 GetRoundDeal，其余接口保持空实现。
+type fakePresets struct {
+	deals map[string]database.RoundDeal
+}
+
+func (f *fakePresets) CreatePresetDeal(context.Context, database.PresetDeal) (database.PresetDeal, error) {
+	return database.PresetDeal{}, nil
+}
+
+func (f *fakePresets) UpdatePresetDeal(context.Context, database.PresetDeal) error { return nil }
+
+func (f *fakePresets) DeletePresetDeal(context.Context, int64) error { return nil }
+
+func (f *fakePresets) GetPresetDeal(context.Context, int64) (database.PresetDeal, error) {
+	return database.PresetDeal{}, database.ErrNotFound
+}
+
+func (f *fakePresets) ListPresetDeals(context.Context, string, int, int) ([]database.PresetDeal, int, error) {
+	return nil, 0, nil
+}
+
+func (f *fakePresets) SaveRoundDeal(context.Context, database.RoundDeal) error { return nil }
+
+func (f *fakePresets) GetRoundDeal(_ context.Context, roundID string) (database.RoundDeal, error) {
+	deal, ok := f.deals[roundID]
+	if !ok {
+		return database.RoundDeal{}, database.ErrRoundDealNotFound
+	}
+	return deal, nil
+}
+
+func TestRoundDetailIncludesDeal(t *testing.T) {
+	actual, ok := game.DemoDeck("tianhu", 1)
+	if !ok {
+		t.Fatal("preset not built")
+	}
+	relative := game.RelativeDeck(actual, 1)
+	raw, err := json.Marshal(relative)
+	if err != nil {
+		t.Fatalf("marshal deck: %v", err)
+	}
+	store := &fakeStore{detail: &database.AdminRoundDetail{
+		RoundRecord: database.RoundRecord{RoundID: "r-1", DealerSeat: 1},
+	}}
+	presets := &fakePresets{deals: map[string]database.RoundDeal{
+		"r-1": {RoundID: "r-1", DealerSeat: 1, Cards: raw, DeckHash: game.DeckHash(relative)},
+	}}
+	server, err := New(Config{Token: testToken, Store: store, Presets: presets})
+	if err != nil {
+		t.Fatalf("new admin server: %v", err)
+	}
+	rec := request(t, server.Handler(), http.MethodGet, "/api/rounds/r-1", testToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var body struct {
+		Deal *roundDealView `json:"deal"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if body.Deal == nil || !body.Deal.Available {
+		t.Fatalf("deal = %+v, want available", body.Deal)
+	}
+	if len(body.Deal.Hands) != 3 || len(body.Deal.Wall) != 20 {
+		t.Fatalf("hands = %d, wall = %d", len(body.Deal.Hands), len(body.Deal.Wall))
+	}
+	for seat, hand := range body.Deal.Hands {
+		if hand.Seat != seat || len(hand.Cards) != 20 {
+			t.Fatalf("hand %d: seat=%d cards=%d", seat, hand.Seat, len(hand.Cards))
+		}
+		if hand.Cards[0] != actual[seat*20] {
+			t.Fatalf("hand %d first card = %v, want %v", seat, hand.Cards[0], actual[seat*20])
+		}
+	}
+	if body.Deal.Wall[0] != actual[60] {
+		t.Fatalf("wall first card = %v, want %v", body.Deal.Wall[0], actual[60])
+	}
+}
+
+func TestRoundDetailWithoutDealOmitsField(t *testing.T) {
+	store := &fakeStore{detail: &database.AdminRoundDetail{
+		RoundRecord: database.RoundRecord{RoundID: "r-1"},
+	}}
+	server, err := New(Config{Token: testToken, Store: store, Presets: &fakePresets{}})
+	if err != nil {
+		t.Fatalf("new admin server: %v", err)
+	}
+	rec := request(t, server.Handler(), http.MethodGet, "/api/rounds/r-1", testToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if _, ok := body["deal"]; ok {
+		t.Fatal("deal field should be omitted when no record")
 	}
 }

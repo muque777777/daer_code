@@ -24,19 +24,21 @@ var errDissolvedSnapshot = errors.New("snapshot belongs to a dissolved room")
 
 // roomSnapshot 是房间 actor 的完整可序列化状态。
 type roomSnapshot struct {
-	Version         int
-	RoomID          string
-	OwnerID         string
-	GameMode        string
-	CompetitionID   string
-	Rules           game.RuleConfig
-	Rounds          int
-	MaxPlayers      int
-	Status          string
-	Epoch           uint16
-	Seq             uint32
-	Round           int
-	NextDeal        int
+	Version       int
+	RoomID        string
+	OwnerID       string
+	GameMode      string
+	CompetitionID string
+	Rules         game.RuleConfig
+	Rounds        int
+	MaxPlayers    int
+	Status        string
+	Epoch         uint16
+	Seq           uint32
+	Round         int
+	NextDeal      int
+	// RoundDealer 是本局真实庄家座位；四人轮庄房恢复后据此重建引擎座位映射。
+	RoundDealer     int
 	CircleIndex     int
 	CircleStartDeal int
 	TotalDeltas     []int
@@ -120,6 +122,7 @@ func (r *Room) buildSnapshot() roomSnapshot {
 		Seq:              r.seq,
 		Round:            r.round,
 		NextDeal:         r.nextDeal,
+		RoundDealer:      r.roundDealer,
 		CircleIndex:      r.circleIndex,
 		CircleStartDeal:  r.circleStartDeal,
 		TotalDeltas:      append([]int(nil), r.totalDeltas...),
@@ -265,6 +268,10 @@ func restoreRoom(snapshot roomSnapshot, opts Options) (*Room, error) {
 	if snapshot.MaxPlayers <= 0 {
 		snapshot.MaxPlayers = defaultMaxPlayers
 	}
+	roundDealer := snapshot.RoundDealer
+	if roundDealer < 0 || roundDealer >= snapshot.MaxPlayers {
+		roundDealer = 0
+	}
 
 	epoch := snapshot.Epoch + 1
 	if epoch == 0 {
@@ -296,6 +303,7 @@ func restoreRoom(snapshot roomSnapshot, opts Options) (*Room, error) {
 		members:          make(map[string]*member, len(snapshot.Members)),
 		round:            snapshot.Round,
 		nextDeal:         snapshot.NextDeal,
+		roundDealer:      roundDealer,
 		circleIndex:      snapshot.CircleIndex,
 		circleStartDeal:  snapshot.CircleStartDeal,
 		totalDeltas:      make([]int, snapshot.MaxPlayers),
@@ -368,6 +376,10 @@ func restoreRoom(snapshot roomSnapshot, opts Options) (*Room, error) {
 		}
 		engine.ResumeAfterRecovery(now)
 		room.engine = engine
+		// 兼容旧快照：非四人房的庄家以引擎为准；四人房依赖落库的 roundDealer 重建映射。
+		if !room.fourPlayerRoom() {
+			room.roundDealer = engine.DealerSeat()
+		}
 	} else if snapshot.Status == StatusPlaying {
 		return nil, errors.New("playing room snapshot missing engine")
 	}

@@ -54,6 +54,20 @@ func RelativeDeck(cards []Card, dealer int) []Card {
 	return RotateDeck(cards, (3-dealer)%3)
 }
 
+// SplitRoundDeal 把按「庄家/下家/上家」相对排列的 80 张发牌记录还原为
+// 实际座位的三家初始手牌与牌墙摸牌顺序；牌墙 wall[0] 先摸，最后一张为海底。
+func SplitRoundDeal(relative []Card, dealer int) (hands [3][]Card, wall []Card, ok bool) {
+	if len(relative) != 80 || dealer < 0 || dealer >= 3 {
+		return hands, nil, false
+	}
+	cards := RotateDeck(relative, dealer)
+	for seat := 0; seat < 3; seat++ {
+		hands[seat] = append([]Card(nil), cards[seat*20:(seat+1)*20]...)
+	}
+	wall = append([]Card(nil), cards[60:]...)
+	return hands, wall, true
+}
+
 // RotateDeck 把以“庄家/下家/上家”排列的牌堆旋转到实际庄家座位。
 // cards 前 60 张按每 20 张一个座位排列，后 20 张为牌墙。
 func RotateDeck(cards []Card, dealer int) []Card {

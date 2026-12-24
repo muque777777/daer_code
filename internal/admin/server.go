@@ -564,6 +564,13 @@ func (s *Server) handleRoundDetail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "query failed")
 		return
 	}
+	if deal := s.roundDealOf(r.Context(), detail.RoundID); deal != nil {
+		writeJSON(w, http.StatusOK, struct {
+			*database.AdminRoundDetail
+			Deal *roundDealView `json:"deal,omitempty"`
+		}{detail, deal})
+		return
+	}
 	writeJSON(w, http.StatusOK, detail)
 }
 

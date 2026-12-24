@@ -331,6 +331,50 @@ func (s *Server) handleTestDealSource(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// roundDealHand 是详情页中单个座位的初始手牌。
+type roundDealHand struct {
+	Seat  int         `json:"seat"`
+	Cards []game.Card `json:"cards"`
+}
+
+// roundDealView 是详情页中的开局发牌视图：三家初始手牌与牌墙摸牌顺序。
+type roundDealView struct {
+	Available bool            `json:"available"`
+	Hands     []roundDealHand `json:"hands"`
+	Wall      []game.Card     `json:"wall"`
+	DeckHash  string          `json:"deck_hash"`
+}
+
+// roundDealOf 读取并拆分本局发牌记录；没有记录时返回 nil，记录损坏时 available=false。
+func (s *Server) roundDealOf(ctx context.Context, roundID string) *roundDealView {
+	if s.cfg.Presets == nil {
+		return nil
+	}
+	record, err := s.cfg.Presets.GetRoundDeal(ctx, roundID)
+	if errors.Is(err, database.ErrRoundDealNotFound) {
+		return nil
+	}
+	if err != nil {
+		s.logError("get round deal", err)
+		return nil
+	}
+	view := &roundDealView{DeckHash: record.DeckHash}
+	relative, err := game.DeckFromJSON(record.Cards)
+	if err != nil {
+		return view
+	}
+	hands, wall, ok := game.SplitRoundDeal(relative, record.DealerSeat)
+	if !ok {
+		return view
+	}
+	view.Available = true
+	view.Wall = wall
+	for seat := 0; seat < 3; seat++ {
+		view.Hands = append(view.Hands, roundDealHand{Seat: seat, Cards: hands[seat]})
+	}
+	return view
+}
+
 func (s *Server) handleRoundDeal(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Presets == nil {
 		writeError(w, http.StatusServiceUnavailable, "preset store unavailable")

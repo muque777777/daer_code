@@ -150,6 +150,10 @@ func (m *Manager) Create(ctx context.Context, conn Conn, req *daerapi.CreateRoom
 	if err := rules.Validate(); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidRules, err)
 	}
+	// 四人轮庄房仅在普通建房开放：匹配与比赛固定 3 人。
+	if rules.MaxPlayers == 4 && req.GetCompetitionId() != "" {
+		return fmt.Errorf("%w: 四人房不支持归属比赛", ErrInvalidRules)
+	}
 	// 房间是否属于测试比赛决定能否应用后台预设手牌。
 	isTest := m.isTestCompetition(ctx, req.GetCompetitionId())
 

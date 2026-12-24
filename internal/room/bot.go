@@ -15,8 +15,6 @@ const (
 const (
 	// trainingBotDelay 是训练房机器人固定思考时间。
 	trainingBotDelay = time.Second
-	// trainingBotCount 是训练房最多补充的机器人数量；实际按房间人数补满座位。
-	trainingBotCount = 2
 	// botFillRetry 是补位失败后的重试间隔。
 	botFillRetry = 3 * time.Second
 )
@@ -61,13 +59,14 @@ func (r *Room) addBotMemberLocked(account BotAccount) bool {
 	return true
 }
 
-// seatTrainingBotsLocked 为训练房租用并安置固定数量的机器人；失败时回滚已租账号。
+// seatTrainingBotsLocked 为训练房租用并安置机器人，数量按房间人数补满（2 人房 1 个、3 人房 2 个、4 人房 3 个）；失败时回滚已租账号。
 func (r *Room) seatTrainingBotsLocked() bool {
 	if r.opts.Bots == nil {
 		return false
 	}
-	leased := make([]string, 0, trainingBotCount)
-	for i := 0; i < trainingBotCount && len(r.members) < r.maxPlayers; i++ {
+	want := r.maxPlayers - 1
+	leased := make([]string, 0, want)
+	for i := 0; i < want && len(r.members) < r.maxPlayers; i++ {
 		account, err := r.opts.Bots.Lease(context.Background(), BotKindTraining, r.id)
 		if err != nil {
 			r.opts.Bots.Release(r.id, leased)
@@ -210,7 +209,8 @@ func (r *Room) applyBotActions(now time.Time) {
 		if !m.isBot {
 			continue
 		}
-		if !r.engine.NeedsAction(m.seat) {
+		engineSeat := r.engineSeatOf(m.seat)
+		if engineSeat < 0 || !r.engine.NeedsAction(engineSeat) {
 			m.botActAt = time.Time{}
 			continue
 		}

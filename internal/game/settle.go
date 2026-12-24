@@ -342,10 +342,15 @@ func (e *Engine) finishHuWithReady() {
 // finishDraw 黄庄：兴文开启查叫时，未下叫者按各下叫者的最佳听口赔付；泸州直接结束。
 func (e *Engine) finishDraw() {
 	deltas, ting, details := e.checkReadyDetails()
-	// 荒庄庄家不变；血战无人胡牌时同样不换庄。
+	// 荒庄换庄：血战沿用首个胡家坐庄（无人胡牌不换庄）；
+	// 其余模式庄家已下叫则连庄，未下叫则顺移到下家（下叫判定自动执行，无需玩家操作）。
 	nextDealer := e.dealer
-	if e.cfg.Enabled(SpecialBloodBattle) && e.settle.firstWinner >= 0 {
-		nextDealer = e.settle.firstWinner
+	if e.cfg.Enabled(SpecialBloodBattle) {
+		if e.settle.firstWinner >= 0 {
+			nextDealer = e.settle.firstWinner
+		}
+	} else if !e.IsTing(e.dealer) {
+		nextDealer = (e.dealer + 1) % len(e.players)
 	}
 	for seat, delta := range deltas {
 		e.settle.totalDeltas[seat] += delta
@@ -457,9 +462,16 @@ func (e *Engine) IsTing(seat int) bool {
 		return false
 	}
 	p := e.players[seat]
+	base := allCards(p)
+	counts := CountByFace(base)
 	for suit := SuitLower; suit <= SuitUpper; suit++ {
 		for rank := RankMin; rank <= RankMax; rank++ {
-			hand := append(allCards(p), Card{Suit: suit, Rank: rank})
+			card := Card{Suit: suit, Rank: rank}
+			// 同牌面已满四张时无法再补入该牌，跳过避免五张同面误判下叫。
+			if counts[card.Face()] >= DeckPerCard {
+				continue
+			}
+			hand := append(append([]Card(nil), base...), card)
 			if ok, _ := CanWin(hand, p.Melds); ok {
 				return true
 			}

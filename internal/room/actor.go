@@ -255,6 +255,8 @@ type Room struct {
 	engine   *game.Engine
 	round    int
 	nextDeal int
+	// roundDealer 是本局真实庄家座位；四人轮庄房每局只有庄家及其下两家上桌，庄家上家轮空。
+	roundDealer int
 	// circleIndex 是本场当前圈序下标（0=大贰）；circleStartDeal 是本圈起始庄座位。
 	circleIndex     int
 	circleStartDeal int
@@ -609,7 +611,8 @@ func (r *Room) broadcastGameState() {
 	}
 	base := r.engine.SnapshotCommon()
 	for _, m := range r.members {
-		snap := r.engine.WithSeat(base, m.seat)
+		// 四人房轮空座位的引擎座位为 -1，WithSeat 只下发公共快照（无手牌、无私有选项）。
+		snap := r.engine.WithSeat(base, r.engineSeatOf(m.seat))
 		r.sendTo(m, protocol.KindGame, &daerapi.RoomEvent{
 			Body: &daerapi.RoomEvent_State{State: r.gameStateProto(snap)},
 		})
@@ -911,12 +914,26 @@ func (r *Room) startGame() error {
 		}
 	}
 	r.nextDeal = dealer
+	r.roundDealer = dealer
 	if r.round == 1 {
 		// 新一场首圈固定大贰，起始庄为本场第一位庄家。
 		r.circleIndex = 0
 		r.circleStartDeal = dealer
 	}
-	engine := game.NewEngine(ids, r.rules, dealer, now.UnixNano())
+	engineIDs := ids
+	engineRules := r.rules
+	engineDealer := dealer
+	if r.fourPlayerRoom() {
+		// 四人轮庄：庄家、下家、上家上桌，庄家对家轮空。
+		// 引擎仍按三人行牌，这里把上桌玩家压缩成引擎座位 0/1/2。
+		engineIDs = make([]string, defaultMaxPlayers)
+		engineIDs[0] = ids[dealer]
+		engineIDs[1] = ids[(dealer+1)%r.maxPlayers]
+		engineIDs[2] = ids[(dealer+3)%r.maxPlayers]
+		engineRules.MaxPlayers = defaultMaxPlayers
+		engineDealer = 0
+	}
+	engine := game.NewEngine(engineIDs, engineRules, engineDealer, now.UnixNano())
 	engine.SetCircleCard(game.CircleCardAt(r.circleIndex))
 	engine.SetDeclareTimeout(r.opts.DeclareTimeout)
 	engine.SetClaimTimeout(r.opts.ClaimTimeout)
@@ -1807,8 +1824,14 @@ func (r *Room) applyTrusteeActions(now time.Time) {
 		if m.isBot || !m.trusteeActive() {
 			continue
 		}
+		// 四人轮庄房轮空座位本局不上桌，不参与托管动作。
+		engineSeat := r.engineSeatOf(m.seat)
+		if engineSeat < 0 {
+			m.trusteeActAt = time.Time{}
+			continue
+		}
 		// 未轮到该座位时重置计时；轮到后先等一个思考延迟，避免一拍到底。
-		if !r.engine.NeedsAction(m.seat) {
+		if !r.engine.NeedsAction(engineSeat) {
 			m.trusteeActAt = time.Time{}
 			continue
 		}
@@ -1826,15 +1849,15 @@ func (r *Room) applyTrusteeActions(now time.Time) {
 			if m.trusteeKind() == trusteeModeSmart {
 				acted = r.smartTrusteeAct(m.seat)
 			} else {
-				acted = r.engine.TrusteeAct(m.seat)
+				acted = r.engine.TrusteeAct(engineSeat)
 			}
 		case m.trusteeAuto:
 			// 掉线兜底：响应/声明窗口只执行必碰/必招或必做声明，不自动胡、不主动吃。
-			acted = r.engine.Abandon(m.seat)
+			acted = r.engine.Abandon(engineSeat)
 		case m.trusteeKind() == trusteeModeSmart:
 			acted = r.smartTrusteeAct(m.seat)
 		default:
-			acted = r.engine.TrusteeAct(m.seat)
+			acted = r.engine.TrusteeAct(engineSeat)
 		}
 		if !acted {
 			continue
@@ -1857,7 +1880,12 @@ func (r *Room) trusteeActDelay() time.Duration {
 }
 
 // smartTrusteeAct 按服务端推荐执行托管动作；推荐动作失败时回退普通托管。
-func (r *Room) smartTrusteeAct(seat int) bool {
+// 入参为房间座位，四人房内部换算成引擎座位，轮空座位直接跳过。
+func (r *Room) smartTrusteeAct(roomSeat int) bool {
+	seat := r.engineSeatOf(roomSeat)
+	if seat < 0 {
+		return false
+	}
 	rec := r.engine.RecommendationFor(seat)
 	if rec == nil {
 		return r.engine.TrusteeAct(seat)
@@ -1962,17 +1990,22 @@ func (r *Room) game(userID string, cmd *daerapi.GameCmd) error {
 }
 
 func (r *Room) applyGameCmd(m *member, cmd *daerapi.GameCmd) error {
+	seat := r.engineSeatOf(m.seat)
+	if seat < 0 {
+		// 四人轮庄房的轮空玩家不参与本局行牌。
+		return ErrUnsupported
+	}
 	switch body := cmd.Body.(type) {
 	case *daerapi.GameCmd_Discard:
-		return r.engine.Discard(m.seat, protoconv.CardFromProto(body.Discard.GetCard()))
+		return r.engine.Discard(seat, protoconv.CardFromProto(body.Discard.GetCard()))
 	case *daerapi.GameCmd_SelfDrawWin:
-		return r.engine.SelfDrawWin(m.seat)
+		return r.engine.SelfDrawWin(seat)
 	case *daerapi.GameCmd_DeclareQuad:
-		return r.engine.DeclareQuad(m.seat, protoconv.CardFromProto(body.DeclareQuad.GetCard()))
+		return r.engine.DeclareQuad(seat, protoconv.CardFromProto(body.DeclareQuad.GetCard()))
 	case *daerapi.GameCmd_ClaimHu:
-		return r.engine.ClaimHu(m.seat)
+		return r.engine.ClaimHu(seat)
 	case *daerapi.GameCmd_ClaimPeng:
-		return r.engine.ClaimPeng(m.seat)
+		return r.engine.ClaimPeng(seat)
 	case *daerapi.GameCmd_ClaimChi:
 		cards := body.ClaimChi.GetCards()
 		if len(cards) != 2 {
@@ -1982,16 +2015,16 @@ func (r *Room) applyGameCmd(m *member, cmd *daerapi.GameCmd) error {
 		for _, card := range body.ClaimChi.GetCompareCards() {
 			compare = append(compare, protoconv.CardFromProto(card))
 		}
-		return r.engine.ClaimChiWithCompare(m.seat, [2]game.Card{
+		return r.engine.ClaimChiWithCompare(seat, [2]game.Card{
 			protoconv.CardFromProto(cards[0]),
 			protoconv.CardFromProto(cards[1]),
 		}, compare)
 	case *daerapi.GameCmd_ClaimZhao:
-		return r.engine.ClaimZhao(m.seat)
+		return r.engine.ClaimZhao(seat)
 	case *daerapi.GameCmd_Pass:
-		return r.engine.Pass(m.seat)
+		return r.engine.Pass(seat)
 	case *daerapi.GameCmd_DeclareBao:
-		return r.engine.DeclareBao(m.seat)
+		return r.engine.DeclareBao(seat)
 	default:
 		return ErrUnsupported
 	}
@@ -2007,19 +2040,21 @@ func (r *Room) afterGameAction() {
 	res := r.engine.Result()
 	finished := r.engine.Phase() == game.PhaseFinished
 	if res != nil && res.Seq > r.lastResult {
+		// 四人房把引擎座位视角的结算换算成房间座位视角，轮空座位得失分为 0。
+		view := r.resultView(res)
 		r.lastResult = res.Seq
-		r.recordRoundSettle(res)
+		r.recordRoundSettle(view)
 		if finished && !r.roundSettled {
 			r.roundSettled = true
-			accumulateDeltas(r.totalDeltas, res.TotalDeltas)
+			accumulateDeltas(r.totalDeltas, view.TotalDeltas)
 		}
 		r.finalRound = finished && !r.canContinue()
 		r.broadcast(protocol.KindGame, &daerapi.RoomEvent{
-			Body: &daerapi.RoomEvent_Result{Result: r.gameResultProto(res)},
+			Body: &daerapi.RoomEvent_Result{Result: r.gameResultProto(view)},
 		})
 		if finished && !r.roundPersisted {
 			r.roundPersisted = true
-			r.saveRoundHistory(res)
+			r.saveRoundHistory(view)
 		}
 	}
 	if finished {
@@ -2037,8 +2072,13 @@ func (r *Room) advanceCircle(prevDealer, nextDealer int) {
 func (r *Room) finishRound() {
 	res := r.engine.Result()
 	if res != nil {
-		r.advanceCircle(r.engine.DealerSeat(), res.NextDealerSeat)
-		r.nextDeal = res.NextDealerSeat
+		// 四人房换庄与三人房一致：庄家胡牌/荒庄下叫连庄，闲家胡牌/荒庄未下叫顺移下家。
+		nextDealer := res.NextDealerSeat
+		if r.fourPlayerRoom() {
+			nextDealer = r.roomSeatOf(nextDealer)
+		}
+		r.advanceCircle(r.roundDealer, nextDealer)
+		r.nextDeal = nextDealer
 	}
 	r.dissolveVote = nil
 	r.log.Info("round finished",
@@ -2095,6 +2135,7 @@ func (r *Room) removeLeftMembersLocked() {
 func (r *Room) resetSession() {
 	r.round = 0
 	r.nextDeal = 0
+	r.roundDealer = 0
 	r.circleIndex = 0
 	r.circleStartDeal = 0
 	r.finalRound = false
@@ -2166,6 +2207,48 @@ func (r *Room) userIDsBySeat() []string {
 		}
 	}
 	return ids
+}
+
+// fourPlayerRoom 报告是否为四人轮庄房：每局庄家、下家、上家上桌，庄家对家轮空。
+func (r *Room) fourPlayerRoom() bool { return r.maxPlayers == 4 }
+
+// engineSeatOf 把房间座位换算成引擎座位；四人房的轮空座位（庄家对家）返回 -1。
+// 四人房引擎仍按三人行牌：引擎座位 0/1/2 依次对应庄家、下家、上家。
+func (r *Room) engineSeatOf(roomSeat int) int {
+	if !r.fourPlayerRoom() {
+		return roomSeat
+	}
+	if roomSeat < 0 || roomSeat >= r.maxPlayers {
+		return -1
+	}
+	switch (roomSeat - r.roundDealer + r.maxPlayers) % r.maxPlayers {
+	case 0:
+		return 0
+	case 1:
+		return 1
+	case 2:
+		// 庄家对家轮空。
+		return -1
+	default:
+		return 2
+	}
+}
+
+// roomSeatOf 把引擎座位换算回房间座位；非四人房原样返回，负值保持 -1。
+func (r *Room) roomSeatOf(engineSeat int) int {
+	if !r.fourPlayerRoom() {
+		return engineSeat
+	}
+	switch engineSeat {
+	case 0:
+		return r.roundDealer % r.maxPlayers
+	case 1:
+		return (r.roundDealer + 1) % r.maxPlayers
+	case 2:
+		return (r.roundDealer + 3) % r.maxPlayers
+	default:
+		return -1
+	}
 }
 
 // --- 语音 -------------------------------------------------------------------

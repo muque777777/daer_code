@@ -160,6 +160,11 @@
     user-select: none; min-width: 0; overflow: hidden;
   }
   .game-card.red { color: var(--red); }
+  .game-card.static { cursor: default; }
+  .round-deal-hands { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
+  .round-wall { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 6px; }
+  .round-wall-item { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+  .round-wall-item em { font-style: normal; font-size: 10px; color: var(--muted); }
   .game-card.dragging { opacity: .3; }
   .game-card.qr {
     border-color: var(--yellow); background: rgba(210,153,34,.16);
@@ -988,6 +993,45 @@
     }
   }
 
+  // staticCardHTML 渲染不可拖拽的牌面，用于历史牌局回看。
+  function staticCardHTML(card) {
+    const label = CARD_LABELS.get(cardKey(card.Suit, card.Rank)) || "?";
+    const classes = ["game-card", "static"];
+    if (cardIsRed(card)) classes.push("red");
+    if (card.QR) classes.push("qr");
+    const code = card.QR ? '<em class="code">二维码</em>' : "";
+    return `<div class="${classes.join(" ")}" title="${label}${card.QR ? "（二维码）" : ""}">${label}${code}</div>`;
+  }
+
+  // renderRoundDeal 回看开局发牌：三家初始手牌按牌面整理，牌墙严格按摸牌顺序编号。
+  function renderRoundDeal(deal) {
+    if (!deal) {
+      return `<h3>初始手牌与底牌顺序</h3>
+        <p class="muted">该局没有保存开局发牌记录：仅上线后新开的三人局会记录，旧牌局或二人局无法还原。</p>`;
+    }
+    if (!deal.available) {
+      return `<h3>初始手牌与底牌顺序</h3>
+        <p class="muted">发牌记录损坏或不完整，无法展示。</p>`;
+    }
+    const hands = (deal.hands || []).map((hand) => {
+      const cards = hand.cards || [];
+      const sorted = cards.slice().sort(compareCards);
+      return `<div class="deal-hand">
+        <div class="deal-hand-head"><b>${hand.seat} 号位</b><span>${cards.length} 张</span></div>
+        <div class="deal-hand-cards">${sorted.map(staticCardHTML).join("")}</div>
+      </div>`;
+    }).join("");
+    const wall = (deal.wall || []).map((card, index) => `<div class="round-wall-item">
+        <em>${index + 1}</em>${staticCardHTML(card)}
+      </div>`).join("");
+    return `<h3>初始手牌</h3>
+      <div class="round-deal-hands">${hands}</div>
+      <h3>底牌（牌墙）顺序</h3>
+      <p class="muted">按摸牌顺序排列：第 1 张先摸，最后一张为海底。</p>
+      <div class="round-wall">${wall || '<span class="muted">牌墙为空</span>'}</div>
+      <p class="muted">牌堆摘要：${esc(deal.deck_hash || "-")}</p>`;
+  }
+
   function playerChips(players) {
     if (!players || !players.length) return `<span class="muted">-</span>`;
     return players.map((player) => {
@@ -1330,6 +1374,7 @@
           <div><b>结束</b>${fmtTime(round.finished_at)}</div>
         </div>
         ${renderRoundRules(round)}
+        ${renderRoundDeal(round.deal)}
         <h3>结算信息</h3>
         ${renderSettles(round)}
         <h3>玩家得分</h3>

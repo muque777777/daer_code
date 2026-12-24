@@ -667,3 +667,106 @@ func TestValidateBottomReveal(t *testing.T) {
 		t.Fatal("旧结束翻玩法 14 应被拒绝")
 	}
 }
+
+// TestGuiCountsAnyFourOfKind 归：胡牌时同牌面凑满四张即计一个，不限成列形式。
+func TestGuiCountsAnyFourOfKind(t *testing.T) {
+	cfg := RuleConfig{BaseMode: BaseModePlain, BaseScore: 2, Cap: 256, QiaLuan: QiaLuanDefault, SpecialPlays: []SpecialPlay{SpecialGui}}
+	cases := []struct {
+		name   string
+		cards  []Card
+		groups []Meld
+		want   int
+	}{
+		{"三张同面不计归", []Card{c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 2)}, nil, 0},
+		{"四张同面散牌也计归", []Card{c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 2)}, nil, 2},
+		// 副露碰三张 + 手牌一张凑满四张也计归；单组碰同时满足昆胡，故总倍数为 归×2 × 昆胡×2。
+		{"碰三张加手牌一张凑四张计归", []Card{c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 2)}, []Meld{{Kind: MeldPeng, Cards: repeat(c(SuitLower, 1), 3)}}, 4},
+		{"两组四张同面归×4", []Card{
+			c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 1),
+			c(SuitUpper, 2), c(SuitUpper, 2), c(SuitUpper, 2), c(SuitUpper, 2),
+		}, nil, 4},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := ScoreInput{Config: cfg, HuShu: 15, PlayerCount: 3, Cards: tc.cards, Groups: tc.groups}
+			fan, _, _, patterns, _ := EvaluateFan(in)
+			if tc.want == 0 {
+				if containsString(patterns, "gui") || fan != 0 {
+					t.Fatalf("不应计归: fan=%d patterns=%v", fan, patterns)
+				}
+				return
+			}
+			if !containsString(patterns, "gui") || fan != tc.want {
+				t.Fatalf("fan=%d patterns=%v, 期望归倍数 %d", fan, patterns, tc.want)
+			}
+		})
+	}
+}
+
+// TestHallBottomGuiAnyThree 堂底归：胡牌时已有 3 张底牌（不限成列方式）×2，只算一次。
+func TestHallBottomGuiAnyThree(t *testing.T) {
+	cfg := RuleConfig{BaseMode: BaseModePlain, BaseScore: 2, Cap: 256, QiaLuan: QiaLuanDefault, SpecialPlays: []SpecialPlay{SpecialHallBottomGui}}
+	bottom := c(SuitLower, 2)
+	cases := []struct {
+		name  string
+		cards []Card
+		want  bool
+	}{
+		{"仅两张底牌不成立", []Card{c(SuitLower, 2), c(SuitLower, 2), c(SuitLower, 3)}, false},
+		{"三张散牌底牌成立", []Card{c(SuitLower, 2), c(SuitLower, 2), c(SuitLower, 2), c(SuitLower, 3)}, true},
+		{"四张底牌仍只算一次", []Card{c(SuitLower, 2), c(SuitLower, 2), c(SuitLower, 2), c(SuitLower, 2), c(SuitLower, 3)}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, _, patterns, _ := EvaluateFan(ScoreInput{
+				Config: cfg, HuShu: 15, PlayerCount: 3, Cards: tc.cards, BottomCard: bottom,
+			})
+			got := containsString(patterns, "hall_bottom_gui")
+			if got != tc.want {
+				t.Fatalf("堂底归 = %v, 期望 %v (patterns=%v)", got, tc.want, patterns)
+			}
+		})
+	}
+}
+
+// TestDiscardPayAllCapByRegion 放炮包赔封顶：泸州按每家封顶累加，兴文只按单份封顶。
+func TestDiscardPayAllCapByRegion(t *testing.T) {
+	luzhou := RuleConfig{
+		Region: RegionLuzhou, BaseMode: BaseModePlain, BaseScore: 2, Cap: 256,
+		QiaLuan: QiaLuanDefault, DiscardPayAll: true, SpecialPlays: []SpecialPlay{SpecialGui},
+	}
+	res := ComputeScore(ScoreInput{
+		Config: luzhou, HuShu: 10, WinnerSeat: 0, DiscarderSeat: 2, WinType: WinDiscard,
+		PlayerCount: 3, DealerSeat: 0, QuadCount: 7,
+	})
+	if res.Points != 256 {
+		t.Fatalf("泸州封顶单份 = %d, 期望 256", res.Points)
+	}
+	if res.Deltas[2] != -512 || res.Deltas[0] != 512 || res.Deltas[1] != 0 {
+		t.Fatalf("泸州包赔应由放炮方承担 2 份封顶: %v", res.Deltas)
+	}
+
+	xingwen := RuleConfig{
+		Region: RegionXingwen, BaseScore: 2, Cap: 80,
+		QiaLuan: QiaLuanDefault, DiscardPayAll: true, SpecialPlays: []SpecialPlay{SpecialGui},
+	}
+	res = ComputeScore(ScoreInput{
+		Config: xingwen, HuShu: 10, WinnerSeat: 0, DiscarderSeat: 2, WinType: WinDiscard,
+		PlayerCount: 3, DealerSeat: 0, QuadCount: 6,
+	})
+	if res.Points != 80 {
+		t.Fatalf("兴文封顶单份 = %d, 期望 80", res.Points)
+	}
+	if res.Deltas[2] != -80 || res.Deltas[0] != 80 || res.Deltas[1] != 0 {
+		t.Fatalf("兴文包赔封顶应由放炮方承担单份封顶: %v", res.Deltas)
+	}
+
+	// 未触发封顶时兴文包赔仍按在场输家人数翻倍。
+	res = ComputeScore(ScoreInput{
+		Config: xingwen, HuShu: 10, WinnerSeat: 0, DiscarderSeat: 2, WinType: WinDiscard,
+		PlayerCount: 3, DealerSeat: 0,
+	})
+	if res.Points != 2 || res.Deltas[2] != -4 || res.Deltas[0] != 4 {
+		t.Fatalf("兴文未封顶包赔错误: points=%d deltas=%v", res.Points, res.Deltas)
+	}
+}

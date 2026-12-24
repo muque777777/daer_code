@@ -146,8 +146,15 @@ render_nginx_config() {
   gateway_servers="$(nginx_servers "$DAER_GATEWAY_BASE_PORT" "$DAER_GATEWAY_INSTANCES")"
   admin_servers="server 127.0.0.1:${DAER_AGGREGATOR_PORT}; "
 
-  # 管理后台默认只绑回环（值带结尾冒号，直接拼在端口前）；远程管理需显式设 DAER_EDGE_ADMIN_BIND="0.0.0.0:"。
+  # 管理后台默认只绑回环（值带结尾冒号，直接拼在端口前）；测试期远程管理可显式设
+  # DAER_EDGE_ADMIN_BIND="0.0.0.0:"，此时自动注入仅私网放行的白名单；上线必须改回默认。
   local admin_bind="${DAER_EDGE_ADMIN_BIND:-127.0.0.1:}"
+  local admin_access=""
+  case "$admin_bind" in
+    0.0.0.0:* | :)
+      admin_access='allow 127.0.0.1; allow ::1; allow 10.0.0.0/8; allow 172.16.0.0/12; allow 192.168.0.0/16; deny all;'
+      ;;
+  esac
 
   sed \
     -e "s|__RUN_DIR__|$RUN_DIR|g" \
@@ -155,6 +162,7 @@ render_nginx_config() {
     -e "s|__EDGE_META_PORT__|$DAER_EDGE_META_PORT|g" \
     -e "s|__EDGE_GATEWAY_PORT__|$DAER_EDGE_GATEWAY_PORT|g" \
     -e "s|__EDGE_ADMIN_BIND__|$admin_bind|g" \
+    -e "s|__EDGE_ADMIN_ACCESS__|$admin_access|g" \
     -e "s|__EDGE_ADMIN_PORT__|$DAER_EDGE_ADMIN_PORT|g" \
     -e "s|__META_SERVERS__|$meta_servers|g" \
     -e "s|__GATEWAY_SERVERS__|$gateway_servers|g" \
