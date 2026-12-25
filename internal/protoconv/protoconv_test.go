@@ -75,6 +75,21 @@ func TestRuleConfigRoundTrip(t *testing.T) {
 	}
 }
 
+func TestXingwenInfinityGuiRuleRoundTrip(t *testing.T) {
+	want := game.RuleConfig{
+		Region: game.RegionXingwen, MaxPlayers: 4, BaseScore: 2, Cap: 80,
+		BottomReveal: game.BottomRevealStart,
+		SpecialPlays: []game.SpecialPlay{game.SpecialInfinityGui, game.SpecialRedBottom},
+	}
+	encoded := RuleConfigToProto(want)
+	if got := encoded.SpecialPlays[0].String(); got != "SPECIAL_INFINITY_GUI" {
+		t.Fatalf("无限归枚举描述符 = %q, 期望 SPECIAL_INFINITY_GUI", got)
+	}
+	if got := RuleConfigFromProto(encoded); !reflect.DeepEqual(got, want) {
+		t.Fatalf("兴文无限归规则 round trip = %+v, 期望 %+v", got, want)
+	}
+}
+
 func TestRuleConfigFromProtoNilReturnsZero(t *testing.T) {
 	if got := RuleConfigFromProto(nil); !reflect.DeepEqual(got, game.RuleConfig{}) {
 		t.Fatalf("RuleConfigFromProto(nil) = %+v, 期望零值", got)

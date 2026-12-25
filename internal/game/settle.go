@@ -358,7 +358,7 @@ func (e *Engine) finishDraw() {
 	e.settle.resultSeq++
 	e.settle.result = &RoundResult{
 		WinnerSeat: -1, DiscarderSeat: -1, Reason: "draw", Seq: e.settle.resultSeq,
-		Score: ScoreResult{Deltas: deltas}, NextDealerSeat: nextDealer,
+		Score: ScoreResult{Deltas: deltas, BottomCard: e.settle.bottomCard}, NextDealerSeat: nextDealer,
 		TotalDeltas: append([]int(nil), e.settle.totalDeltas...), TingSeats: ting, BaoSeats: e.baoSeats(),
 		ReadyDetails: details,
 	}

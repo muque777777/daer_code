@@ -1621,13 +1621,13 @@ type GameResult struct {
 	HuShu          int32                  `protobuf:"varint,6,opt,name=hu_shu,json=huShu,proto3" json:"hu_shu,omitempty"`                               // 胡数；乱胡为 0。
 	Fan            int32                  `protobuf:"varint,7,opt,name=fan,proto3" json:"fan,omitempty"`                                                // 总倍数（各名堂倍数连乘；0 表示无名堂）。
 	Points         int32                  `protobuf:"varint,8,opt,name=points,proto3" json:"points,omitempty"`                                          // 单局基础分（已按封顶截断）；实际得失看 deltas。
-	Deltas         []int32                `protobuf:"varint,9,rep,packed,name=deltas,proto3" json:"deltas,omitempty"`                                   // 本次结算各座位净得分，下标为座位号（长度=3）。
+	Deltas         []int32                `protobuf:"varint,9,rep,packed,name=deltas,proto3" json:"deltas,omitempty"`                                   // 本次结算各座位净得分，下标为座位号（长度=房间人数；四人房含醒家）。
 	QiaHu          bool                   `protobuf:"varint,10,opt,name=qia_hu,json=qiaHu,proto3" json:"qia_hu,omitempty"`                              // 是否恰胡（胡数为 10 的倍数）。
 	LuanHu         bool                   `protobuf:"varint,11,opt,name=luan_hu,json=luanHu,proto3" json:"luan_hu,omitempty"`                           // 是否乱胡（胡数为 0）。
 	ResultSeq      int32                  `protobuf:"varint,12,opt,name=result_seq,json=resultSeq,proto3" json:"result_seq,omitempty"`                  // 结算序号；同一局内递增，前端可用它去重。
 	NextDealerSeat int32                  `protobuf:"varint,13,opt,name=next_dealer_seat,json=nextDealerSeat,proto3" json:"next_dealer_seat,omitempty"` // 下一局庄家座位。
 	// 名堂标识列表，前端可映射为中文展示；常见值：
-	//   self_draw / black_opening / black_hu / red_hu / kun_hu / gui / circle /
+	//   self_draw / black_opening / black_hu / red_hu / kun_hu / gui / unlimited_gui / circle /
 	//   tian_hu / di_hu / air_fly / water_drift / sea_bottom / sea_bottom_pao /
 	//   whole_hu_double / red_bottom / hall_bottom_gui / qr_code /
 	//   bao_pai_1 / bao_pai_2 / bao_pai_3 / three_long_four_kan / three_zhao 等。

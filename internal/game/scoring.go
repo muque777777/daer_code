@@ -132,9 +132,24 @@ func evaluateFan(in ScoreInput) (fan int, qiaHu, luanHu bool, patterns []string,
 		}
 	}
 
-	// 归：胡牌时同牌面凑满四张即计一个，不限成列形式；每个牌面最多计一次。
-	// 调用方只传 QuadCount 时（旧口径/单测）按 QuadCount 兜底，取两者较大值。
+	// 归：只统计招/垅（已声明或成型的四张组合）；无限归统计任意形式的四张同牌。
+	// 两者互斥，由配置校验保证。
 	if in.Config.Enabled(SpecialGui) {
+		guis := in.QuadCount
+		groupQuads := 0
+		for _, group := range in.Groups {
+			if group.Kind.IsQuad() {
+				groupQuads++
+			}
+		}
+		if groupQuads > guis {
+			guis = groupQuads
+		}
+		if guis > 0 {
+			addFan("gui", 1<<guis)
+		}
+	}
+	if in.Config.Enabled(SpecialInfinityGui) {
 		guis := 0
 		for _, count := range faceCountsForWin(in) {
 			if count >= 4 {
@@ -145,7 +160,7 @@ func evaluateFan(in ScoreInput) (fan int, qiaHu, luanHu bool, patterns []string,
 			guis = in.QuadCount
 		}
 		if guis > 0 {
-			addFan("gui", 1<<guis)
+			addFan("unlimited_gui", 1<<guis)
 		}
 	}
 

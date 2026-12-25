@@ -181,6 +181,8 @@ type RoundResult struct {
 	BaoSeats       []int
 	// ReadyDetails 是黄庄/血战查叫的逐座位明细，仅查叫类结算填写。
 	ReadyDetails []ReadyDetail
+	// Awake 是四人房醒家（轮空者）的结算明细，仅兴文四人房填写。
+	Awake *AwakeSettlement
 }
 
 // ReadyDetail 是查叫中一个座位的最佳听口明细。

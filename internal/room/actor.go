@@ -255,7 +255,7 @@ type Room struct {
 	engine   *game.Engine
 	round    int
 	nextDeal int
-	// roundDealer 是本局真实庄家座位；四人轮庄房每局只有庄家及其下两家上桌，庄家上家轮空。
+	// roundDealer 是本局真实庄家座位；四人轮庄房每局只有庄家及其下两家上桌，庄家对家轮空。
 	roundDealer int
 	// circleIndex 是本场当前圈序下标（0=大贰）；circleStartDeal 是本圈起始庄座位。
 	circleIndex     int
@@ -2040,7 +2040,7 @@ func (r *Room) afterGameAction() {
 	res := r.engine.Result()
 	finished := r.engine.Phase() == game.PhaseFinished
 	if res != nil && res.Seq > r.lastResult {
-		// 四人房把引擎座位视角的结算换算成房间座位视角，轮空座位得失分为 0。
+		// 四人房把引擎座位视角的结算换算成房间座位视角；兴文再并入醒家得分，泸州轮空座位为 0。
 		view := r.resultView(res)
 		r.lastResult = res.Seq
 		r.recordRoundSettle(view)

@@ -298,10 +298,10 @@ message GetProfileResponse {
 | `base_score` | int32 | 泸州为底分阶梯起始值：不加底 2、加底 3（不可单独选择）；兴文为方案首档 2/5/10 |
 | `score_cap` | int32 | 封顶颗数 48/96/128/256/280 |
 | `qia_luan_mode` | QiaLuanMode | `1` 默认(2/2)、`2` 恰五乱六(5/6)、`3` 恰八乱八(8/8)、`4` 恰八乱十(8/10) |
-| `bottom_reveal` | BottomReveal | 红底与堂底归共用的底牌翻开时机：`1` 开局翻、`2` 结束翻；开启任一玩法时必须为 1/2，否则为 0 |
+| `bottom_reveal` | BottomReveal | 红底与堂底归共用的底牌翻开时机：`1` 开局翻、`2` 结束翻；开启任一玩法时必须为 1/2，否则为 0（泸州/兴文均适用） |
 | `self_draw_double` | bool | 特殊玩法 1：自摸翻倍 |
 | `discard_pay_all` | bool | 特殊玩法 2：放炮包赔 |
-| `special_plays` | repeated SpecialPlay | 特殊玩法 3～13、15～16：三垅四坎、归、三招胡、圈、空中飞、黑摆、昆归、红底、堂底归、二维码、血战、整胡翻倍、查叫 |
+| `special_plays` | repeated SpecialPlay | 特殊玩法 3～13、15～17：三垅四坎、归、三招胡、圈、空中飞、黑摆、昆四番、红底、堂底归、二维码、血战、整胡翻倍、查叫、无限归；兴文支持归/无限归（互斥）、圈、空中飞、红底、堂底归、整胡翻倍、查叫 |
 | `max_players` | int32 | 房间人数，属于开局配置；支持 `2`、`3`、`4`，传 `0` 按 3 处理；2 人与 4 人（轮庄）仅普通建房可选，匹配与比赛固定 3 人 |
 
 **响应：CreateRoomResponse**
@@ -376,7 +376,7 @@ message CreateRoomResponse {
 
 > 二人房（`max_players=2`）：每人 20 张、牌墙 40 张，庄家声明阶段补第 21 张后为 21/20/39；唯一对手同时是下家与上家，其舍牌始终可吃；结算不设底家，自摸由唯一对手付、点炮由放炮者付。二人房不应用后台按三家 20 张排列的固定手牌测试发牌，自动回退随机发牌。
 
-> 四人轮庄房（`max_players=4`，仅普通建房）：每局庄家、下家、上家上桌，庄家对家轮空；上桌三家仍按每人 20 张、牌墙 20 张行牌，轮空者 `GameState.self_seat=-1`、无手牌与响应选项，结算 `deltas/total_deltas` 按四位房间座位下发、轮空座位为 0。换庄与三人房一致：庄家胡牌或荒庄庄家下叫则连庄，闲家胡牌或荒庄庄家未下叫则下家当庄（荒庄下叫由系统自动判定）；无连庄时四局跑完一圈每人各当一次庄、各轮空一次。四人房同样不应用后台固定手牌测试发牌。
+> 四人轮庄房（`max_players=4`，仅普通建房）：每局庄家、下家、上家上桌，庄家对家轮空；上桌三家仍按每人 20 张、牌墙 20 张行牌，轮空者 `GameState.self_seat=-1`、无手牌与响应选项，结算 `deltas/total_deltas` 按四位房间座位下发；泸州轮空座位为 0，兴文按醒家规则计入得分。换庄与三人房一致：庄家胡牌或荒庄庄家下叫则连庄，闲家胡牌或荒庄庄家未下叫则下家当庄（荒庄下叫由系统自动判定）；无连庄时四局跑完一圈每人各当一次庄、各轮空一次。四人房同样不应用后台固定手牌测试发牌。
 
 ---
 
@@ -1474,12 +1474,12 @@ async function reconnect(newToken, newRefreshToken, location) {
 | `hu_shu` | int32 | 胡牌总胡数 |
 | `fan` | int32 | 总倍数（各名堂倍数连乘；0 表示无名堂） |
 | `points` | int32 | 每家应付分数（已封顶） |
-| `deltas` | repeated int32 | 各座位净得分，下标为座位号 |
+| `deltas` | repeated int32 | 各座位净得分，下标为座位号；长度为房间人数，四人房包含醒家座位 |
 | `qia_hu` / `luan_hu` | bool | 恰胡 / 乱胡标记 |
 | `result_seq` | int32 | 结算序号，血战每次胡牌递增 |
 | `next_dealer_seat` | int32 | 下一局庄家座位 |
 | `patterns` | repeated string | 本次全部番型标识 |
-| `total_deltas` | repeated int32 | 血战累计得失分 |
+| `total_deltas` | repeated int32 | 本局累计得失分（血战累计），下标为座位号；四人房包含醒家座位 |
 | `red_count` / `tier` | int32 / string | 红牌数 / 台数档位 |
 | `special` / `bao_type` | string | 特殊胡 / 爆牌类型 |
 | `bottom_card` | Card | 本局底牌（发牌时牌墙最后一张），红底与堂底归共用 |

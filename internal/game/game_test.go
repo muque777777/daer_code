@@ -627,6 +627,24 @@ func TestFullRuleConfig(t *testing.T) {
 	}
 }
 
+// TestXingwenGuiAndBottomOptions 覆盖兴文新增无限归/红底/堂底归校验与归互斥。
+func TestXingwenGuiAndBottomOptions(t *testing.T) {
+	cfg := DefaultRuleConfig()
+	cfg.Region = RegionXingwen
+	cfg.BaseScore = 2
+	cfg.Cap = 80
+	cfg.SpecialPlays = []SpecialPlay{SpecialInfinityGui, SpecialRedBottom, SpecialHallBottomGui}
+	cfg.BottomReveal = BottomRevealStart
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("兴文无限归+红底+堂底归应合法: %v", err)
+	}
+	both := cfg
+	both.SpecialPlays = []SpecialPlay{SpecialGui, SpecialInfinityGui}
+	if err := both.Validate(); err == nil {
+		t.Fatal("归与无限归同时开启应被拒绝")
+	}
+}
+
 func TestValidateBottomReveal(t *testing.T) {
 	makeCfg := func(plays ...SpecialPlay) RuleConfig {
 		cfg := DefaultRuleConfig()
@@ -668,9 +686,50 @@ func TestValidateBottomReveal(t *testing.T) {
 	}
 }
 
-// TestGuiCountsAnyFourOfKind 归：胡牌时同牌面凑满四张即计一个，不限成列形式。
-func TestGuiCountsAnyFourOfKind(t *testing.T) {
+// TestGuiCountsDeclaredQuads 归：只统计招/垅（已声明或成型的四张组合）。
+func TestGuiCountsDeclaredQuads(t *testing.T) {
 	cfg := RuleConfig{BaseMode: BaseModePlain, BaseScore: 2, Cap: 256, QiaLuan: QiaLuanDefault, SpecialPlays: []SpecialPlay{SpecialGui}}
+	cases := []struct {
+		name      string
+		cards     []Card
+		groups    []Meld
+		quadCount int
+		want      int
+		wantTag   string
+	}{
+		{"三张同面不计归", []Card{c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 2)}, nil, 0, 0, "gui"},
+		{"四张同面散牌不算普通归", []Card{c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 2)}, nil, 0, 0, "gui"},
+		// 单组招/垅同时满足昆胡，故总倍数为 归×2 × 昆胡×2。
+		{"招四张计归", []Card{c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 2)}, []Meld{{Kind: MeldZhao, Cards: repeat(c(SuitLower, 1), 4)}}, 0, 4, "gui"},
+		{"垅四张计归", []Card{c(SuitUpper, 2), c(SuitUpper, 2), c(SuitUpper, 2), c(SuitUpper, 2), c(SuitLower, 3)}, []Meld{{Kind: MeldLong, Cards: repeat(c(SuitUpper, 2), 4)}}, 0, 4, "gui"},
+		{"两组招垅归×4", []Card{
+			c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 1),
+			c(SuitUpper, 2), c(SuitUpper, 2), c(SuitUpper, 2), c(SuitUpper, 2),
+		}, []Meld{
+			{Kind: MeldZhao, Cards: repeat(c(SuitLower, 1), 4)},
+			{Kind: MeldLong, Cards: repeat(c(SuitUpper, 2), 4)},
+		}, 0, 8, "gui"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := ScoreInput{Config: cfg, HuShu: 15, PlayerCount: 3, Cards: tc.cards, Groups: tc.groups, QuadCount: tc.quadCount}
+			fan, _, _, patterns, _ := EvaluateFan(in)
+			if tc.want == 0 {
+				if containsString(patterns, tc.wantTag) || fan != 0 {
+					t.Fatalf("不应计归: fan=%d patterns=%v", fan, patterns)
+				}
+				return
+			}
+			if !containsString(patterns, tc.wantTag) || fan != tc.want {
+				t.Fatalf("fan=%d patterns=%v, 期望归倍数 %d", fan, patterns, tc.want)
+			}
+		})
+	}
+}
+
+// TestUnlimitedGuiCountsAnyFourOfKind 无限归：胡牌时同牌面凑满四张即计一个，不限成列形式。
+func TestUnlimitedGuiCountsAnyFourOfKind(t *testing.T) {
+	cfg := RuleConfig{BaseMode: BaseModePlain, BaseScore: 2, Cap: 256, QiaLuan: QiaLuanDefault, SpecialPlays: []SpecialPlay{SpecialInfinityGui}}
 	cases := []struct {
 		name   string
 		cards  []Card
@@ -679,7 +738,7 @@ func TestGuiCountsAnyFourOfKind(t *testing.T) {
 	}{
 		{"三张同面不计归", []Card{c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 2)}, nil, 0},
 		{"四张同面散牌也计归", []Card{c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 2)}, nil, 2},
-		// 副露碰三张 + 手牌一张凑满四张也计归；单组碰同时满足昆胡，故总倍数为 归×2 × 昆胡×2。
+		// 副露碰三张 + 手牌一张凑满四张也计归；单组碰同时满足昆胡，故总倍数为 无限归×2 × 昆胡×2。
 		{"碰三张加手牌一张凑四张计归", []Card{c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 2)}, []Meld{{Kind: MeldPeng, Cards: repeat(c(SuitLower, 1), 3)}}, 4},
 		{"两组四张同面归×4", []Card{
 			c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 1), c(SuitLower, 1),
@@ -691,13 +750,13 @@ func TestGuiCountsAnyFourOfKind(t *testing.T) {
 			in := ScoreInput{Config: cfg, HuShu: 15, PlayerCount: 3, Cards: tc.cards, Groups: tc.groups}
 			fan, _, _, patterns, _ := EvaluateFan(in)
 			if tc.want == 0 {
-				if containsString(patterns, "gui") || fan != 0 {
-					t.Fatalf("不应计归: fan=%d patterns=%v", fan, patterns)
+				if containsString(patterns, "unlimited_gui") || fan != 0 {
+					t.Fatalf("不应计无限归: fan=%d patterns=%v", fan, patterns)
 				}
 				return
 			}
-			if !containsString(patterns, "gui") || fan != tc.want {
-				t.Fatalf("fan=%d patterns=%v, 期望归倍数 %d", fan, patterns, tc.want)
+			if !containsString(patterns, "unlimited_gui") || fan != tc.want {
+				t.Fatalf("fan=%d patterns=%v, 期望无限归倍数 %d", fan, patterns, tc.want)
 			}
 		})
 	}

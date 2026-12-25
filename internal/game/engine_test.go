@@ -2663,6 +2663,16 @@ func TestBottomRevealVisibility(t *testing.T) {
 	}
 }
 
+func TestDrawResultCarriesBottomCard(t *testing.T) {
+	e := controlledEngine(DefaultRuleConfig())
+	bottom := c(SuitLower, 2)
+	e.settle.bottomCard = bottom
+	e.finishDraw()
+	if e.Result() == nil || e.Result().Score.BottomCard != bottom {
+		t.Fatalf("荒庄结果应携带底牌 %v，实际 %+v", bottom, e.Result())
+	}
+}
+
 func TestRedBottomAndHallBottomGuiCombine(t *testing.T) {
 	cfg := DefaultRuleConfig()
 	cfg.SpecialPlays = []SpecialPlay{SpecialRedBottom, SpecialHallBottomGui}

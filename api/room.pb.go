@@ -191,12 +191,13 @@ const (
 	SpecialPlay_SPECIAL_AIR_FLY         SpecialPlay = 7
 	SpecialPlay_SPECIAL_BLACK_OPENING   SpecialPlay = 8  // 黑摆（仅泸州）。
 	SpecialPlay_SPECIAL_KUN_FOUR_FAN    SpecialPlay = 9  // 昆四番：昆胡由 ×2 提升为 ×4（仅泸州）。
-	SpecialPlay_SPECIAL_RED_BOTTOM      SpecialPlay = 10 // 红底（仅泸州）。
-	SpecialPlay_SPECIAL_HALL_BOTTOM_GUI SpecialPlay = 11 // 堂底归（仅泸州），与红底共用底牌翻开时机。
+	SpecialPlay_SPECIAL_RED_BOTTOM      SpecialPlay = 10 // 红底。
+	SpecialPlay_SPECIAL_HALL_BOTTOM_GUI SpecialPlay = 11 // 堂底归，与红底共用底牌翻开时机。
 	SpecialPlay_SPECIAL_QR_CODE         SpecialPlay = 12 // 二维码（仅泸州）。
 	SpecialPlay_SPECIAL_BLOOD_BATTLE    SpecialPlay = 13 // 血战（仅泸州）。
 	SpecialPlay_SPECIAL_WHOLE_HU_DOUBLE SpecialPlay = 15 // 整胡翻倍：胡息为 10 的整数倍时得分×2（仅兴文）。
 	SpecialPlay_SPECIAL_CHECK_READY     SpecialPlay = 16 // 荒庄查叫（仅兴文）。
+	SpecialPlay_SPECIAL_INFINITY_GUI    SpecialPlay = 17 // 无限归：胡牌时同牌面凑满四张即计一个归（仅兴文，与归互斥）。
 )
 
 // Enum value maps for SpecialPlay.
@@ -216,6 +217,7 @@ var (
 		13: "SPECIAL_BLOOD_BATTLE",
 		15: "SPECIAL_WHOLE_HU_DOUBLE",
 		16: "SPECIAL_CHECK_READY",
+		17: "SPECIAL_INFINITY_GUI",
 	}
 	SpecialPlay_value = map[string]int32{
 		"SPECIAL_PLAY_UNSPECIFIED":    0,
@@ -232,6 +234,7 @@ var (
 		"SPECIAL_BLOOD_BATTLE":        13,
 		"SPECIAL_WHOLE_HU_DOUBLE":     15,
 		"SPECIAL_CHECK_READY":         16,
+		"SPECIAL_INFINITY_GUI":        17,
 	}
 )
 
@@ -3671,7 +3674,7 @@ const file_api_proto_room_proto_rawDesc = "" +
 	"\x10QIA_LUAN_DEFAULT\x10\x01\x12\x10\n" +
 	"\fQIA_LUAN_5_6\x10\x02\x12\x10\n" +
 	"\fQIA_LUAN_8_8\x10\x03\x12\x11\n" +
-	"\rQIA_LUAN_8_10\x10\x04*\xf7\x02\n" +
+	"\rQIA_LUAN_8_10\x10\x04*\x91\x03\n" +
 	"\vSpecialPlay\x12\x1c\n" +
 	"\x18SPECIAL_PLAY_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bSPECIAL_THREE_LONG_FOUR_KAN\x10\x03\x12\x0f\n" +
@@ -3687,7 +3690,8 @@ const file_api_proto_room_proto_rawDesc = "" +
 	"\x0fSPECIAL_QR_CODE\x10\f\x12\x18\n" +
 	"\x14SPECIAL_BLOOD_BATTLE\x10\r\x12\x1b\n" +
 	"\x17SPECIAL_WHOLE_HU_DOUBLE\x10\x0f\x12\x17\n" +
-	"\x13SPECIAL_CHECK_READY\x10\x10\"\x04\b\x0e\x10\x0e*]\n" +
+	"\x13SPECIAL_CHECK_READY\x10\x10\x12\x18\n" +
+	"\x14SPECIAL_INFINITY_GUI\x10\x11\"\x04\b\x0e\x10\x0e*]\n" +
 	"\fBottomReveal\x12\x1d\n" +
 	"\x19BOTTOM_REVEAL_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13BOTTOM_REVEAL_START\x10\x01\x12\x15\n" +

@@ -85,7 +85,7 @@ const (
 	// SpecialKunFourFan 昆四番：昆胡由 2 番提升为 4 番（仅泸州）。
 	SpecialKunFourFan SpecialPlay = 9
 	SpecialRedBottom  SpecialPlay = 10
-	// SpecialHallBottomGui 堂底归（仅泸州），与红底共用底牌翻开时机。
+	// SpecialHallBottomGui 堂底归，与红底共用底牌翻开时机。
 	SpecialHallBottomGui SpecialPlay = 11
 	SpecialQRCode        SpecialPlay = 12
 	SpecialBloodBattle   SpecialPlay = 13
@@ -93,6 +93,9 @@ const (
 	SpecialWholeHuDouble SpecialPlay = 15
 	// SpecialCheckReady 荒庄查叫（仅兴文）。
 	SpecialCheckReady SpecialPlay = 16
+	// SpecialInfinityGui 无限归（仅兴文）：胡牌时同牌面凑满四张即计一个归，不限成列形式。
+	// 与普通归（只计招/垅）互斥。
+	SpecialInfinityGui SpecialPlay = 17
 )
 
 // RuleConfig 是创建房间时由客户端选择的行牌与计分规则。
@@ -131,8 +134,9 @@ var (
 		SpecialQRCode: true, SpecialBloodBattle: true,
 	}
 	xingwenSpecialPlays = map[SpecialPlay]bool{
-		SpecialGui: true, SpecialCircle: true, SpecialAirFly: true,
-		SpecialWholeHuDouble: true, SpecialCheckReady: true,
+		SpecialGui: true, SpecialInfinityGui: true, SpecialCircle: true,
+		SpecialAirFly: true, SpecialWholeHuDouble: true, SpecialCheckReady: true,
+		SpecialRedBottom: true, SpecialHallBottomGui: true,
 	}
 )
 
@@ -262,6 +266,9 @@ func (c *RuleConfig) Validate() error {
 			return fmt.Errorf("特殊玩法 %d 重复", play)
 		}
 		seen[play] = true
+	}
+	if seen[SpecialGui] && seen[SpecialInfinityGui] {
+		return fmt.Errorf("归与无限归不能同时开启")
 	}
 	redBottom := seen[SpecialRedBottom]
 	hallBottom := seen[SpecialHallBottomGui]

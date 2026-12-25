@@ -267,13 +267,13 @@ message GameResult {
   int32 hu_shu = 6;        // 胡数；乱胡为 0。
   int32 fan = 7;           // 总倍数（各名堂倍数连乘；0 表示无名堂）。
   int32 points = 8;        // 单局基础分（已按封顶截断）；实际得失看 deltas。
-  repeated int32 deltas = 9; // 本次结算各座位净得分，下标为座位号（长度=3）。
+  repeated int32 deltas = 9; // 本次结算各座位净得分，下标为座位号（长度=房间人数；四人房含醒家）。
   bool qia_hu = 10;        // 是否恰胡（胡数为 10 的倍数）。
   bool luan_hu = 11;       // 是否乱胡（胡数为 0）。
   int32 result_seq = 12;   // 结算序号；同一局内递增，前端可用它去重。
   int32 next_dealer_seat = 13; // 下一局庄家座位。
   // 名堂标识列表，前端可映射为中文展示；常见值：
-  //   self_draw / black_opening / black_hu / red_hu / kun_hu / gui / circle /
+  //   self_draw / black_opening / black_hu / red_hu / kun_hu / gui / unlimited_gui / circle /
   //   tian_hu / di_hu / air_fly / water_drift / sea_bottom / sea_bottom_pao /
   //   whole_hu_double / red_bottom / hall_bottom_gui / qr_code /
   //   bao_pai_1 / bao_pai_2 / bao_pai_3 / three_long_four_kan / three_zhao 等。

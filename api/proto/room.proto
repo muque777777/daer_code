@@ -65,13 +65,14 @@ enum SpecialPlay {
   SPECIAL_AIR_FLY = 7;
   SPECIAL_BLACK_OPENING = 8;        // 黑摆（仅泸州）。
   SPECIAL_KUN_FOUR_FAN = 9;         // 昆四番：昆胡由 ×2 提升为 ×4（仅泸州）。
-  SPECIAL_RED_BOTTOM = 10;          // 红底（仅泸州）。
-  SPECIAL_HALL_BOTTOM_GUI = 11;     // 堂底归（仅泸州），与红底共用底牌翻开时机。
+  SPECIAL_RED_BOTTOM = 10;          // 红底。
+  SPECIAL_HALL_BOTTOM_GUI = 11;     // 堂底归，与红底共用底牌翻开时机。
   SPECIAL_QR_CODE = 12;             // 二维码（仅泸州）。
   SPECIAL_BLOOD_BATTLE = 13;        // 血战（仅泸州）。
   reserved 14;                      // 原堂底归（结束翻），已并入 bottom_reveal。
   SPECIAL_WHOLE_HU_DOUBLE = 15;     // 整胡翻倍：胡息为 10 的整数倍时得分×2（仅兴文）。
   SPECIAL_CHECK_READY = 16;         // 荒庄查叫（仅兴文）。
+  SPECIAL_INFINITY_GUI = 17;        // 无限归：胡牌时同牌面凑满四张即计一个归（仅兴文，与归互斥）。
 }
 
 // BottomReveal 是红底与堂底归共用的底牌翻开时机。

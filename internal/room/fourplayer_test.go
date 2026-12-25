@@ -3,6 +3,7 @@ package room
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -181,6 +182,88 @@ func TestFourPlayerResultView(t *testing.T) {
 	}
 	if got := r.resultView(dealerWin).NextDealerSeat; got != 1 {
 		t.Fatalf("庄家胡牌应连庄在房间座位 1，实际 %d", got)
+	}
+}
+
+// TestFourPlayerAwakeSettlement 覆盖兴文四人房醒家结算：胡牌由胡牌者支付，荒庄三名上桌者各付。
+func TestFourPlayerAwakeSettlement(t *testing.T) {
+	r := &Room{
+		maxPlayers: 4, roundDealer: 1,
+		rules: game.RuleConfig{
+			Region: game.RegionXingwen, MaxPlayers: 4, BaseScore: 2, Cap: 80,
+			SpecialPlays: []game.SpecialPlay{game.SpecialInfinityGui, game.SpecialRedBottom},
+		},
+	}
+	// 庄家房间座位 1；引擎座位 1（下家）胡牌 → 房间座位 2 为胡牌者，房间座位 3 轮空为醒家。
+	hu := &game.RoundResult{
+		Reason: "hu", WinnerSeat: 1, DiscarderSeat: 0, NextDealerSeat: 1,
+		Score:       game.ScoreResult{Fan: 4, Deltas: []int{-4, 4, 0}},
+		TotalDeltas: []int{-4, 4, 0},
+	}
+	view := r.resultView(hu)
+	if view.Awake == nil {
+		t.Fatal("兴文四人房应产生醒家结算")
+	}
+	if view.Awake.Seat != 3 || view.Awake.Points != 4 || view.Awake.Total != 4 {
+		t.Fatalf("醒家结算错误: %+v", view.Awake)
+	}
+	if view.Score.Deltas[2] != 0 || view.Score.Deltas[3] != 4 || view.TotalDeltas[3] != 4 {
+		// 赢家由胡牌者座位 2 支付：原 +4 扣除醒家 4 后为 0；醒家 +4。
+		t.Fatalf("胡牌醒家得失分错误: deltas=%v total=%v", view.Score.Deltas, view.TotalDeltas)
+	}
+	if view.Score.Deltas[2] != 0 || view.Score.Deltas[1] != -4 {
+		t.Fatalf("胡牌者与点炮者得失分错误: %v", view.Score.Deltas)
+	}
+	if hu.Score.Deltas[3-3] != -4 || len(hu.Score.Deltas) != 3 {
+		t.Fatalf("resultView 不应修改引擎结算: %+v", hu)
+	}
+
+	// 荒庄：底牌为红，无限归 ×2 + 红底 ×2，大胡底分 4 → 单份 16，三家各付，醒家净得 48。
+	draw := &game.RoundResult{
+		Reason: "draw", WinnerSeat: -1, DiscarderSeat: -1, NextDealerSeat: 1,
+		Score:       game.ScoreResult{Deltas: []int{0, 0, 0}, BottomCard: game.Card{Suit: game.SuitLower, Rank: 2}},
+		TotalDeltas: []int{0, 0, 0},
+	}
+	view = r.resultView(draw)
+	if view.Awake == nil || view.Awake.Points != 16 || view.Awake.Total != 48 {
+		t.Fatalf("荒庄醒家结算错误: %+v", view.Awake)
+	}
+	for _, seat := range []int{1, 2, 0} { // 上桌房间座位：庄家 1、下家 2、上家 0
+		if view.Score.Deltas[seat] != -16 || view.TotalDeltas[seat] != -16 {
+			t.Fatalf("荒庄上桌座位 %d 应扣 16: %v", seat, view.Score.Deltas)
+		}
+	}
+	if view.Score.Deltas[3] != 48 || view.TotalDeltas[3] != 48 {
+		t.Fatalf("荒庄醒家应得 48: %v", view.Score.Deltas)
+	}
+}
+
+// TestFourPlayerAwakeSettlementIdempotent 覆盖广播、重连重复构建结算视图：
+// 每次都从引擎原始结果计算，不能把醒家支付重复累加，也不能污染引擎结果。
+func TestFourPlayerAwakeSettlementIdempotent(t *testing.T) {
+	r := &Room{
+		maxPlayers: 4, roundDealer: 0,
+		rules: game.RuleConfig{Region: game.RegionXingwen, MaxPlayers: 4, BaseScore: 2, Cap: 80},
+	}
+	raw := &game.RoundResult{
+		Reason: "hu", WinnerSeat: 0, DiscarderSeat: -1, NextDealerSeat: 0,
+		Score:       game.ScoreResult{Fan: 2, Deltas: []int{4, -2, -2}},
+		TotalDeltas: []int{14, -6, -8},
+	}
+	first := r.resultView(raw)
+	second := r.resultView(raw)
+	if !reflect.DeepEqual(first, second) {
+		t.Fatalf("重复构建醒家结算结果不一致: first=%+v second=%+v", first, second)
+	}
+	if !reflect.DeepEqual(raw.Score.Deltas, []int{4, -2, -2}) || !reflect.DeepEqual(raw.TotalDeltas, []int{14, -6, -8}) {
+		t.Fatalf("重复构建不应修改引擎原始结果: %+v", raw)
+	}
+	// 小胡底分 2 的一半为 1，赢家倍数 2，醒家座位 2 收 2；赢家座位 0 支付。
+	if got, want := first.Score.Deltas, []int{2, -2, 2, -2}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("醒家本局得失分 = %v, 期望 %v", got, want)
+	}
+	if got, want := first.TotalDeltas, []int{12, -6, 2, -8}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("醒家局内累计分 = %v, 期望 %v", got, want)
 	}
 }
 

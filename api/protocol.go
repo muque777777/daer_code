@@ -27,6 +27,8 @@ package api
 //	12 新增等待阶段投票踢人：RoomCmd.vote_kick、RoomState.kick_vote、
 //	   RoomEvent.kick_vote_result 与 closed.reason=kicked。
 //	13 新增四人轮庄房：rules.max_players 支持 4，每局庄家及其下两家上桌、
-//	   庄家上家轮空；轮空玩家 GameState.self_seat=-1 且无手牌，
-//	   结算 deltas/total_deltas 按房间座位长度下发（轮空座位为 0）。
-const ProtocolVersion int32 = 13
+//	   庄家对家轮空；轮空玩家 GameState.self_seat=-1 且无手牌，
+//	   结算 deltas/total_deltas 按房间座位长度下发（泸州轮空座位为 0）。
+//	14 兴文四人房新增醒家结算（胡牌由胡牌者支付、荒庄三名上桌者各付）；
+//	   兴文开放无限归（枚举 17）与红底/堂底归，归与无限归互斥。
+const ProtocolVersion int32 = 14

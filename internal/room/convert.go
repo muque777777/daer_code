@@ -291,10 +291,45 @@ func (r *Room) resultView(res *game.RoundResult) *game.RoundResult {
 		}
 		view.ReadyDetails = details
 	}
+	r.applyAwakeSettlement(&view)
 	return &view
 }
 
-// expandDeltas 把引擎三座位的得失分扩展成房间座位数组，轮空座位为 0。
+// applyAwakeSettlement 按兴文四人房规则把醒家（轮空者）得失分并入结算。
+// 醒家是收钱方：胡牌时由胡牌者支付一份，荒庄时三名上桌者各支付一份。
+func (r *Room) applyAwakeSettlement(view *game.RoundResult) {
+	if view == nil || !r.fourPlayerRoom() || !r.rules.IsXingwen() {
+		return
+	}
+	awakeSeat := (r.roundDealer + 2) % r.maxPlayers
+	activeSeats := make([]int, 0, 3)
+	for engineSeat := 0; engineSeat < 3; engineSeat++ {
+		if roomSeat := r.roomSeatOf(engineSeat); roomSeat >= 0 {
+			activeSeats = append(activeSeats, roomSeat)
+		}
+	}
+	awake := game.ComputeAwakeSettlement(r.rules, view, awakeSeat, activeSeats)
+	if awake == nil || awake.Points <= 0 {
+		return
+	}
+	applyDelta := func(deltas []int) {
+		if awake.Seat < 0 || awake.Seat >= len(deltas) {
+			return
+		}
+		for _, payer := range awake.Payers {
+			if payer < 0 || payer >= len(deltas) || payer == awake.Seat {
+				continue
+			}
+			deltas[payer] -= awake.Points
+			deltas[awake.Seat] += awake.Points
+		}
+	}
+	applyDelta(view.Score.Deltas)
+	applyDelta(view.TotalDeltas)
+	view.Awake = awake
+}
+
+// expandDeltas 把引擎三座位的得失分扩展成房间座位数组，轮空座位先补 0，醒家得分由 applyAwakeSettlement 并入。
 func (r *Room) expandDeltas(engineDeltas []int) []int {
 	if !r.fourPlayerRoom() {
 		return engineDeltas
