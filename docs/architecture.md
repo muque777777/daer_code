@@ -165,6 +165,9 @@ DAER_WITH_NGINX=0 ./scripts/stack-up.sh                  # 关闭 nginx，直接
 | `DAER_HTTP_ADDR` | meta 监听地址 |
 | `DAER_GATEWAY_ADDR` | gateway 监听地址 |
 | `DAER_ADMIN_ADDR` | 管理后台监听地址，仅 room / all 生效 |
+| `DAER_MEDIA_STORE` / `DAER_MEDIA_LOCAL_DIR` | 聚合后台素材存储，默认 `local` / `run/media`；可切换为 `cos` |
+| `DAER_MEDIA_IMAGE_MAX_BYTES` / `DAER_MEDIA_VIDEO_MAX_BYTES` | 图片与视频上传上限，默认 10MiB / 200MiB |
+| `DAER_MEDIA_URL_TTL` / `DAER_MEDIA_SIGN_SECRET` | 素材临时内容地址有效期与签名密钥；密钥默认回退 `DAER_ADMIN_TOKEN` |
 | `REDIS_ADDRESS` / `REDIS_PASSWORD` | Redis 连接参数 |
 | `DAER_DATABASE_URL` | MySQL 连接串（utf8mb4、UTC、READ-COMMITTED） |
 

@@ -33,8 +33,10 @@ import (
 	"github.com/muque777777/daer_code/internal/gateway"
 	"github.com/muque777777/daer_code/internal/logging"
 	"github.com/muque777777/daer_code/internal/matchpool"
+	"github.com/muque777777/daer_code/internal/media"
 	"github.com/muque777777/daer_code/internal/meta"
 	"github.com/muque777777/daer_code/internal/metrics"
+	"github.com/muque777777/daer_code/internal/objectstore"
 	"github.com/muque777777/daer_code/internal/room"
 	"github.com/muque777777/daer_code/internal/rpc"
 	"github.com/muque777777/daer_code/internal/testcfg"
@@ -549,6 +551,11 @@ func runAdmin(ctx context.Context, log *slog.Logger) error {
 	}
 
 	store := database.New(db)
+	mediaSvc, err := newMediaService(store, log)
+	if err != nil {
+		return fmt.Errorf("start media service: %w", err)
+	}
+	mediaSvc.StartJanitor(ctx, 5*time.Minute)
 	bans := cache.NewBanNotifier(redisCfg.Address, redisCfg.Password, redisCfg.DB)
 	defer bans.Close()
 	// 聚合后台只读房间快照用于展示测试房当前局；测试配置与预设手牌共用 Redis/MySQL。
@@ -569,6 +576,7 @@ func runAdmin(ctx context.Context, log *slog.Logger) error {
 		TestConfig:     testDeals,
 		Presets:        store,
 		Snapshots:      snapshots,
+		Media:          mediaSvc,
 		Registry:       backend,
 		Log:            log,
 		Timeout:        durationEnv("DAER_ADMIN_NODE_TIMEOUT", 5*time.Second),
@@ -581,7 +589,7 @@ func runAdmin(ctx context.Context, log *slog.Logger) error {
 
 	addr := envOr("DAER_ADMIN_ADDR", "127.0.0.1:18120")
 	log.Info("admin aggregation listening", "addr", addr)
-	return serveHTTP(ctx, log, addr, server.Handler())
+	return serveMediaAdminHTTP(ctx, log, addr, server.Handler())
 }
 
 // adminSessionView 把网关会话快照适配成管理后台的展示结构，避免 gateway 反向依赖 admin。
@@ -932,6 +940,32 @@ func newVoiceService(store *database.Store, checker voice.Checker, publisher voi
 	return voice.NewService(cfg, objects, store, checker, publisher, log), cfg, nil
 }
 
+// newMediaService 构造聚合后台素材服务。本地后端始终保留，便于 COS 切换后读取旧素材。
+func newMediaService(store *database.Store, log *slog.Logger) (*media.Service, error) {
+	cfg, err := media.LoadConfig()
+	if err != nil {
+		return nil, err
+	}
+	local, err := objectstore.NewLocalStore(cfg.LocalDir)
+	if err != nil {
+		return nil, err
+	}
+	stores := map[string]objectstore.ObjectStore{"local": local}
+	if cfg.StoreKind == "cos" || cfg.COS.Configured() {
+		cosStore, cosErr := objectstore.NewCOSStore(cfg.COS)
+		if cosErr != nil {
+			return nil, cosErr
+		}
+		stores["cos"] = cosStore
+	}
+	svc, err := media.NewService(cfg, store, stores, log)
+	if err != nil {
+		return nil, err
+	}
+	log.Info("media service ready", "store", cfg.StoreKind)
+	return svc, nil
+}
+
 // withCORS 允许网页客户端跨源访问 Meta 与 RPC 接口；凭据走 Authorization 头，不使用 Cookie。
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -952,12 +986,22 @@ func withCORS(next http.Handler) http.Handler {
 }
 
 func serveHTTP(ctx context.Context, log *slog.Logger, addr string, handler http.Handler) error {
+	return serveHTTPWithTimeouts(ctx, log, addr, handler, 15*time.Second, 15*time.Second)
+}
+
+// 聚合后台承载大文件上传与视频流，读写超时独立于普通业务接口。
+func serveMediaAdminHTTP(ctx context.Context, log *slog.Logger, addr string, handler http.Handler) error {
+	return serveHTTPWithTimeouts(ctx, log, addr, handler, 10*time.Minute, 10*time.Minute)
+}
+
+func serveHTTPWithTimeouts(ctx context.Context, log *slog.Logger, addr string, handler http.Handler,
+	readTimeout, writeTimeout time.Duration) error {
 	httpServer := &http.Server{
 		Addr:              addr,
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      15 * time.Second,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
 		IdleTimeout:       60 * time.Second,
 	}
 

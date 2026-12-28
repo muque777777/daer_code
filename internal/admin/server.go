@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/muque777777/daer_code/internal/media"
 	"github.com/muque777777/daer_code/internal/metrics"
 	"github.com/muque777777/daer_code/internal/room"
 	"github.com/muque777777/daer_code/pkg/database"
@@ -103,6 +104,8 @@ type Config struct {
 	Moderation   ModerationStore
 	Bans         BanPublisher
 	VoiceStore   VoiceStore
+	// Media 提供素材上传与管理；仅聚合后台配置。
+	Media *media.Service
 	// TestConfig 提供测试比赛与测试房发牌配置；为空时关闭预设手牌接口。
 	TestConfig TestConfigStore
 	// Presets 提供预设手牌与开局牌堆读写；为空时关闭预设手牌接口。
@@ -172,6 +175,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/timeseries", s.auth(withQueryTimeout(s.handleTimeseries)))
 	mux.HandleFunc("GET /api/recharge/trend", s.auth(withQueryTimeout(s.handleRechargeTrend)))
 	mux.HandleFunc("GET /api/recharge/orders", s.auth(withQueryTimeout(s.handleRechargeOrders)))
+	mux.HandleFunc("POST /api/media", s.auth(s.handleMediaUpload))
+	mux.HandleFunc("GET /api/media", s.auth(withQueryTimeout(s.handleMediaList)))
+	mux.HandleFunc("GET /api/media/{id}", s.auth(withQueryTimeout(s.handleMediaDetail)))
+	mux.HandleFunc("GET /api/media/{id}/content", s.handleMediaContent)
+	mux.HandleFunc("DELETE /api/media/{id}", s.auth(s.handleMediaDelete))
+	mux.HandleFunc("GET /media/{id}", s.handlePublicMedia)
 	s.registerTestDealRoutes(mux)
 	return mux
 }

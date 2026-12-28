@@ -121,6 +121,11 @@
   .ban-form { display: none; gap: 8px; align-items: center; flex-wrap: wrap; margin: 10px 0; }
   .ban-form.open { display: flex; }
   .ban-form input { min-width: 260px; }
+  .media-thumb { width: 88px; height: 56px; object-fit: cover; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); vertical-align: middle; }
+  .media-preview { margin-top: 12px; max-width: 900px; }
+  .media-preview img, .media-preview video { display: block; max-width: 100%; max-height: 540px; border: 1px solid var(--line); border-radius: 8px; background: #000; }
+  .media-link { display: inline-block; margin-top: 10px; color: var(--accent); }
+  #media-progress { min-width: 180px; }
   .overlay {
     position: fixed; inset: 0; background: rgba(0, 0, 0, .72); display: flex;
     align-items: center; justify-content: center; z-index: 50;
@@ -232,6 +237,7 @@
     <button class="tab" data-tab="recharge">充值情况</button>
     <button class="tab" data-tab="users">用户查询</button>
     <button class="tab" data-tab="preset">预设手牌</button>
+    <button class="tab" data-tab="media">素材管理</button>
     <button class="tab" data-tab="nodes">集群节点</button>
   </nav>
 
@@ -477,6 +483,29 @@
     </div>
   </section>
 
+  <section class="tab-body" id="tab-media">
+    <div class="toolbar">
+      <input id="media-file" type="file" multiple accept=".jpg,.jpeg,.png,.webp,.gif,.mp4,.webm" />
+      <button class="primary" type="button" id="media-upload">上传素材</button>
+      <select id="media-type">
+        <option value="">全部类型</option>
+        <option value="image">图片</option>
+        <option value="video">视频</option>
+      </select>
+      <button class="ghost" type="button" id="media-refresh">刷新</button>
+      <span class="muted" id="media-progress" aria-live="polite"></span>
+    </div>
+    <div class="muted">支持 JPG、PNG、WebP、GIF、MP4、WebM；文件实际上限由服务端配置，多个文件将依次上传。</div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>预览</th><th>文件名</th><th>类型</th><th class="num">大小</th><th>尺寸</th><th>存储</th><th>上传时间</th><th>操作</th></tr></thead>
+        <tbody id="media-body"></tbody>
+      </table>
+    </div>
+    <div class="pager" id="media-pager"></div>
+    <div class="detail" id="media-detail"></div>
+  </section>
+
   <section class="tab-body" id="tab-nodes">
     <div class="toolbar"><button class="ghost" id="nodes-refresh">刷新</button></div>
     <div class="table-wrap">
@@ -516,6 +545,7 @@
     recharge: { granularity: "5m", page: 1, size: 20, q: "", status: "", from: "", to: "", points: [], summary: {}, range: null },
     billing: { userID: "", type: "recharge", page: 1, size: 5, target: null },
     preset: { comps: [], competitionID: "", roomID: "", mode: "preset", hands: [[], [], []], wall: [], presets: [], drag: null },
+    media: { page: 1, size: 20, type: "", items: [], uploading: false, detailID: "" },
   };
 
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({
@@ -524,6 +554,12 @@
 
   const fmtNum = (value) => Number(value || 0).toLocaleString("zh-CN");
   const fmtMoney = (fen) => "¥" + (Number(fen || 0) / 100).toFixed(2);
+  const fmtBytes = (value) => {
+    const bytes = Number(value || 0);
+    if (bytes < 1024) return bytes + " B";
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+    return (bytes / 1024 / 1024).toFixed(2) + " MB";
+  };
   const fmtTime = (value) => {
     if (!value || String(value).startsWith("0001-")) return "-";
     const date = new Date(value);
@@ -2239,6 +2275,171 @@
     }
   }
 
+  function uploadMediaFile(file, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/media");
+      xhr.timeout = 600000;
+      xhr.setRequestHeader("Authorization", "Bearer " + state.token);
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) onProgress(Math.round(event.loaded * 100 / event.total));
+      };
+      xhr.onload = () => {
+        let data = {};
+        try { data = JSON.parse(xhr.responseText || "{}"); } catch (_) { data = {}; }
+        if (xhr.status === 401) {
+          showLogin();
+          reject(new Error("unauthorized"));
+          return;
+        }
+        if (xhr.status < 200 || xhr.status >= 300) {
+          reject(new Error(data.error || ("HTTP " + xhr.status)));
+          return;
+        }
+        resolve(data.asset);
+      };
+      xhr.onerror = () => reject(new Error("网络错误，上传未完成"));
+      xhr.ontimeout = () => reject(new Error("上传超时"));
+      const form = new FormData();
+      form.append("file", file, file.name);
+      xhr.send(form);
+    });
+  }
+
+  async function uploadSelectedMedia() {
+    const input = $("#media-file");
+    const files = Array.from(input.files || []);
+    if (!files.length) {
+      toast("请先选择图片或视频");
+      return;
+    }
+    if (state.media.uploading) return;
+    state.media.uploading = true;
+    $("#media-upload").disabled = true;
+    let succeeded = 0;
+    let failure = null;
+    for (let index = 0; index < files.length; index++) {
+      const file = files[index];
+      $("#media-progress").textContent = `等待上传 ${file.name}`;
+      try {
+        await uploadMediaFile(file, (percent) => {
+          $("#media-progress").textContent = `${file.name} · ${percent}%（${index + 1}/${files.length}）`;
+        });
+        succeeded++;
+      } catch (err) {
+        failure = err;
+        break;
+      }
+    }
+    state.media.uploading = false;
+    $("#media-upload").disabled = false;
+    input.value = "";
+    $("#media-progress").textContent = failure ? "上传中断" : "上传完成";
+    if (succeeded > 0) await loadMedia(1);
+    if (failure) {
+      if (failure.message !== "unauthorized") toast((succeeded ? `已上传 ${succeeded} 个；` : "") + failure.message);
+    } else {
+      toast(`已上传 ${succeeded} 个素材`);
+    }
+  }
+
+  async function loadMedia(page) {
+    try {
+      state.media.page = page || state.media.page;
+      const params = new URLSearchParams({
+        page: String(state.media.page), page_size: String(state.media.size), type: state.media.type,
+      });
+      const data = await api("/api/media?" + params.toString());
+      const items = data.items || [];
+      state.media.items = items;
+      $("#media-body").innerHTML = items.length ? items.map((item) => `
+        <tr data-media-id="${esc(item.id)}">
+          <td>${item.asset_type === "image"
+            ? `<img class="media-thumb" src="${esc(item.preview_url)}" alt="" loading="lazy" />`
+            : `<span class="badge info">视频</span>`}</td>
+          <td title="${esc(item.original_name)}">${esc(item.original_name)}</td>
+          <td>${item.asset_type === "image" ? "图片" : "视频"}</td>
+          <td class="num">${fmtBytes(item.size_bytes)}</td>
+          <td>${item.width > 0 && item.height > 0 ? `${item.width} × ${item.height}` : "-"}</td>
+          <td>${esc(String(item.storage_kind || "").toUpperCase())}</td>
+          <td>${fmtTime(item.created_at)}</td>
+          <td>
+            <button class="ghost" type="button" data-media-copy="${esc(item.id)}">复制链接</button>
+            <button class="ghost" type="button" data-media-delete="${esc(item.id)}">删除</button>
+          </td>
+        </tr>`).join("") : `<tr><td colspan="8" class="empty">暂无素材</td></tr>`;
+      renderPager($("#media-pager"), data.page || state.media.page, data.page_size || state.media.size,
+        data.total || 0, (next) => loadMedia(next));
+    } catch (err) {
+      if (err.message !== "unauthorized") toast(err.message);
+    }
+  }
+
+  async function showMedia(id) {
+    try {
+      const data = await api("/api/media/" + encodeURIComponent(id));
+      const item = data.asset;
+      state.media.detailID = id;
+      $("#media-detail").innerHTML = `<h3>${esc(item.original_name)}</h3>
+        <div class="kv">
+          <div><b>素材 ID</b><span>${esc(item.id)}</span></div>
+          <div><b>格式</b><span>${esc(item.content_type)}</span></div>
+          <div><b>大小</b><span>${fmtBytes(item.size_bytes)}</span></div>
+          <div><b>存储</b><span>${esc(item.storage_kind)}</span></div>
+        </div>
+        <h3>访问链接</h3>
+        <div class="toolbar" style="margin-top:0">
+          <input value="${esc(item.access_url)}" readonly style="width:min(100%, 720px);font-family:monospace" />
+          <button class="ghost" type="button" data-media-copy="${esc(item.id)}">复制链接</button>
+          <a class="media-link" href="${esc(item.access_url)}" target="_blank" rel="noopener noreferrer">打开素材</a>
+        </div>
+        <div class="media-preview">${item.asset_type === "image"
+          ? `<img src="${esc(item.preview_url)}" alt="${esc(item.original_name)}" />`
+          : `<video src="${esc(item.preview_url)}" controls preload="metadata">当前浏览器不支持视频播放</video>`}</div>`;
+    } catch (err) {
+      if (err.message !== "unauthorized") toast(err.message);
+    }
+  }
+
+  async function copyMediaLink(id) {
+    const item = state.media.items.find((entry) => entry.id === id);
+    const link = item && item.access_url ? item.access_url : window.location.origin + "/media/" + encodeURIComponent(id);
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(link);
+      } else {
+        const input = document.createElement("textarea");
+        input.value = link;
+        input.style.position = "fixed";
+        input.style.opacity = "0";
+        document.body.appendChild(input);
+        input.focus();
+        input.select();
+        const copied = document.execCommand("copy");
+        input.remove();
+        if (!copied) throw new Error("copy failed");
+      }
+      toast("访问链接已复制");
+    } catch (err) {
+      toast("复制失败，请在素材详情中手动复制");
+    }
+  }
+
+  async function deleteMedia(id) {
+    if (!confirm("确认删除该素材？文件本体也会从存储中删除。")) return;
+    try {
+      await api("/api/media/" + encodeURIComponent(id), { method: "DELETE" });
+      if (state.media.detailID === id) {
+        state.media.detailID = "";
+        $("#media-detail").innerHTML = "";
+      }
+      toast("素材已删除");
+      await loadMedia(state.media.page);
+    } catch (err) {
+      if (err.message !== "unauthorized") toast(err.message);
+    }
+  }
+
   async function deletePreset(id) {
     if (!confirm("确认删除该预设？")) return;
     try {
@@ -2262,6 +2463,7 @@
     if (name === "sessions") loadSessions(1);
     if (name === "recharge") loadRecharge(1);
     if (name === "preset") loadPresetTab();
+    if (name === "media") loadMedia(1);
   }
 
   $("#login-form").addEventListener("submit", (event) => {
@@ -2359,6 +2561,30 @@
     loadRecharge(1, true);
   });
   $("#nodes-refresh").addEventListener("click", loadNodes);
+  $("#media-upload").addEventListener("click", uploadSelectedMedia);
+  $("#media-refresh").addEventListener("click", () => loadMedia(state.media.page));
+  $("#media-type").addEventListener("change", () => {
+    state.media.type = $("#media-type").value;
+    loadMedia(1);
+  });
+  $("#media-body").addEventListener("click", (event) => {
+    const copy = event.target.closest("[data-media-copy]");
+    if (copy) {
+      copyMediaLink(copy.dataset.mediaCopy);
+      return;
+    }
+    const del = event.target.closest("[data-media-delete]");
+    if (del) {
+      deleteMedia(del.dataset.mediaDelete);
+      return;
+    }
+    const row = event.target.closest("tr[data-media-id]");
+    if (row) showMedia(row.dataset.mediaId);
+  });
+  $("#media-detail").addEventListener("click", (event) => {
+    const copy = event.target.closest("[data-media-copy]");
+    if (copy) copyMediaLink(copy.dataset.mediaCopy);
+  });
 
   $("#test-comp-form").addEventListener("submit", async (event) => {
     event.preventDefault();

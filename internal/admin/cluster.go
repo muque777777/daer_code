@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/muque777777/daer_code/internal/cluster"
+	"github.com/muque777777/daer_code/internal/media"
 	"github.com/muque777777/daer_code/internal/metrics"
 	"github.com/muque777777/daer_code/internal/room"
 )
@@ -37,6 +38,7 @@ type ClusterConfig struct {
 	TestConfig   TestConfigStore
 	Presets      PresetStore
 	Snapshots    SnapshotLoader
+	Media        *media.Service
 	Registry     cluster.Registry
 	Log          *slog.Logger
 	// Timeout 是拉取单个节点状态的超时时间。
@@ -92,6 +94,7 @@ func NewCluster(cfg ClusterConfig) (*ClusterServer, error) {
 		TestConfig:   cfg.TestConfig,
 		Presets:      cfg.Presets,
 		Snapshots:    cfg.Snapshots,
+		Media:        cfg.Media,
 		Log:          cfg.Log,
 	})
 	if err != nil {

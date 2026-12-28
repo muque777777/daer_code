@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -156,7 +157,7 @@ func (s *Service) Upload(ctx context.Context, userID, roomID string, audio []byt
 		ExpiresAt:   now.Add(s.cfg.TTL),
 	}
 
-	if err = s.store.Put(ctx, msg.ObjectKey, audio, contentType); err != nil {
+	if err = s.store.Put(ctx, msg.ObjectKey, bytes.NewReader(audio), int64(len(audio)), contentType); err != nil {
 		return UploadResult{}, err
 	}
 	if err = s.repo.InsertVoiceMessage(ctx, msg); err != nil {

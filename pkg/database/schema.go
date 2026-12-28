@@ -8,7 +8,7 @@ import (
 )
 
 // schemaBaselineVersion 是 MySQL 基线的版本号；全部表结构合并为一份最终形态 DDL。
-const schemaBaselineVersion = 20
+const schemaBaselineVersion = 21
 
 // schemaLockName 是执行 schema 变更时使用的 MySQL 命名锁。
 const schemaLockName = "daer_schema"
@@ -320,6 +320,23 @@ var mysqlTables = []string{
 		PRIMARY KEY (id)
 	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
 
+	`CREATE TABLE IF NOT EXISTS daer_media_assets (
+		id VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+		asset_type VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+		original_name VARCHAR(255) NOT NULL DEFAULT '',
+		object_key VARCHAR(1024) NOT NULL,
+		storage_kind VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'local',
+		content_type VARCHAR(100) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+		size_bytes BIGINT NOT NULL,
+		width INT NOT NULL DEFAULT 0,
+		height INT NOT NULL DEFAULT 0,
+		duration_ms BIGINT NOT NULL DEFAULT 0,
+		status VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'ready',
+		created_at DATETIME(6) NOT NULL DEFAULT (UTC_TIMESTAMP(6)),
+		deleted_at DATETIME(6) NULL,
+		PRIMARY KEY (id)
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci`,
+
 	`CREATE TABLE IF NOT EXISTS daer_preset_deals (
 		id BIGINT NOT NULL AUTO_INCREMENT,
 		name VARCHAR(128) NOT NULL,
@@ -400,6 +417,9 @@ var mysqlIndexes = []indexSpec{
 	{"daer_voice_messages", "idx_daer_voice_messages_user", `CREATE INDEX idx_daer_voice_messages_user ON daer_voice_messages (user_id, created_at DESC)`},
 	{"daer_voice_messages", "idx_daer_voice_messages_trace", `CREATE INDEX idx_daer_voice_messages_trace ON daer_voice_messages (trace_id)`},
 	{"daer_voice_messages", "idx_daer_voice_messages_expired", `CREATE INDEX idx_daer_voice_messages_expired ON daer_voice_messages (deleted_at, expires_at)`},
+
+	{"daer_media_assets", "idx_daer_media_assets_created", `CREATE INDEX idx_daer_media_assets_created ON daer_media_assets (status, created_at DESC, id)`},
+	{"daer_media_assets", "idx_daer_media_assets_type", `CREATE INDEX idx_daer_media_assets_type ON daer_media_assets (asset_type, status, created_at DESC, id)`},
 
 	{"daer_preset_deals", "idx_daer_preset_deals_updated", `CREATE INDEX idx_daer_preset_deals_updated ON daer_preset_deals (updated_at DESC)`},
 	{"daer_round_deals", "idx_daer_round_deals_created", `CREATE INDEX idx_daer_round_deals_created ON daer_round_deals (created_at)`},

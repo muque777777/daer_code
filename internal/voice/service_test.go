@@ -264,7 +264,7 @@ func TestLocalStoreRejectsTraversal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new store: %v", err)
 	}
-	if err = store.Put(context.Background(), "../escape.aac", []byte{1}, "audio/aac"); err == nil {
+	if err = store.Put(context.Background(), "../escape.aac", bytes.NewReader([]byte{1}), 1, "audio/aac"); err == nil {
 		t.Fatal("path traversal accepted")
 	}
 	if _, _, err = store.Open(context.Background(), "../escape.aac"); err == nil {

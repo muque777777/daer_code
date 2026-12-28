@@ -85,11 +85,18 @@ http {
         # 局域网开放时替换为私网白名单；回环绑定时为空。
         __EDGE_ADMIN_ACCESS__
 
+        # 默认允许 200MiB 视频及 multipart 开销；Go 服务仍按素材类型执行实际上限。
+        # 调整 DAER_MEDIA_VIDEO_MAX_BYTES 时需同步调整该值。
+        client_max_body_size 201m;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+
         location / {
             limit_req zone=admin_api burst=20 nodelay;
             proxy_pass http://daer_admin;
             proxy_http_version 1.1;
-            proxy_set_header Host $host;
+            # $host 不含端口，补回实际入口端口供素材 access_url 使用。
+            proxy_set_header Host $host:$server_port;
             proxy_set_header X-Real-IP $remote_addr;
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         }
