@@ -204,8 +204,16 @@ message ActionRecommendation {
   int32 score = 6;             // 服务端评分，越大越优；可用于调试或展示强度。
 }
 
+// GameObservedHand 当前接收者额外获准查看的一家暗手。
+// 四人房醒家在行牌中固定观察庄家；其他接收者不下发该字段。
+message GameObservedHand {
+  int32 seat = 1;        // 被观察者的座位号。
+  repeated Card cards = 2; // 被观察者当前剩余的暗手，已排序。
+}
+
 // GameState 按玩家私发的完整牌局状态。
-// 同一个 GameState 对不同座位内容不同：只有 self_hand 是自己的手牌。
+// 同一个 GameState 对不同座位内容不同：只有 self_hand 是自己的手牌，
+// observed_hand 是当前接收者额外获准查看的其他玩家暗手。
 message GameState {
   string room_id = 1;    // 房间号。
   // 当前阶段：
@@ -250,6 +258,9 @@ message GameState {
   bool self_can_declare_bao = 24; // 声明阶段：自己当前是否满足爆牌条件。
   // 声明阶段截止时间（Unix 毫秒）；不设超时时为 0。
   int64 declare_deadline_ms = 25;
+  // 四人房醒家在本局未结束时固定收到庄家的暗手；其他玩家及结束态为空。
+  // players[].hand 仍只用于本局结束后的全桌公示，不承载该私有观察权限。
+  GameObservedHand observed_hand = 26;
 }
 
 // GameResult 结算结果。

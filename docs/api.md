@@ -378,7 +378,7 @@ message CreateRoomResponse {
 
 > 二人房（`max_players=2`）：每人 20 张、牌墙 40 张，庄家声明阶段补第 21 张后为 21/20/39；唯一对手同时是下家与上家，其舍牌始终可吃；结算不设底家，自摸由唯一对手付、点炮由放炮者付。二人房不应用后台按三家 20 张排列的固定手牌测试发牌，自动回退随机发牌。
 
-> 四人轮庄房（`max_players=4`，仅普通建房）：每局庄家、下家、上家上桌，庄家对家轮空；上桌三家仍按每人 20 张、牌墙 20 张行牌，轮空者 `GameState.self_seat=-1`、无手牌与响应选项，结算 `deltas/total_deltas` 按四位房间座位下发；泸州轮空座位为 0，兴文按醒家规则计入得分。换庄与三人房一致：庄家胡牌或荒庄庄家下叫则连庄，闲家胡牌或荒庄庄家未下叫则下家当庄（荒庄下叫由系统自动判定）；无连庄时四局跑完一圈每人各当一次庄、各轮空一次。四人房同样不应用后台固定手牌测试发牌。
+> 四人轮庄房（`max_players=4`，仅普通建房）：每局庄家、下家、上家上桌，庄家对家轮空；上桌三家仍按每人 20 张、牌墙 20 张行牌，轮空者 `GameState.self_seat=-1`、无自己的 `self_hand` 与响应选项，本局未结束时仅通过私发的 `observed_hand` 查看本局庄家暗手，另外两家的暗手不下发；结算 `deltas/total_deltas` 按四位房间座位下发，泸州轮空座位为 0，兴文按醒家规则计入得分。换庄与三人房一致：庄家胡牌或荒庄庄家下叫则连庄，闲家胡牌或荒庄庄家未下叫则下家当庄（荒庄下叫由系统自动判定）；无连庄时四局跑完一圈每人各当一次庄、各轮空一次。四人房同样不应用后台固定手牌测试发牌。
 
 ---
 
@@ -1110,7 +1110,7 @@ WebSocket 消息分两类：Nakama 原生传输层帧（负责连接、进房与
 | `101` | `ROOM_EVENT_GAME_START` | 服务端 → 客户端 | `GameStartEvent` | 开局（含本场后续局） | 全房广播，带 `current_round`、`round_id` |
 | `102` | `ROOM_EVENT_LOCATION_CONFLICT` | 服务端 → 客户端 | `LocationConflictEvent` | `waiting` / `between_rounds` 阶段新进房且与在场玩家位置相近 | 全房广播，含昵称与大致坐标；`playing` 阶段重连/回座不广播 |
 | `103` | `ROOM_EVENT_SNAPSHOT` | 服务端 → 客户端 | `RoomSnapshot` | 进房 / 重连 | 仅私发给进入者，一次性恢复房间、牌局与结算 |
-| `200` | `GAME_EVENT_STATE` | 服务端 → 客户端 | `GameState` | 行牌状态变化 | 按玩家私发，仅含自己的 `self_hand` |
+| `200` | `GAME_EVENT_STATE` | 服务端 → 客户端 | `GameState` | 行牌状态变化 | 按玩家私发，仅含自己的 `self_hand`；四人房醒家另收仅含庄家暗手的 `observed_hand` |
 | `201` | `GAME_EVENT_RESULT` | 服务端 → 客户端 | `GameResult` | 一局结束 / 血战中间胡 | 全房广播 |
 | `202` | `GAME_EVENT_VOICE` | 服务端 → 客户端 | `VoiceEvent` | 有人发送 `GAME_OP_VOICE` | 全房广播，含发送者座位、昵称、预设 `voice_id` 或录音 `voice_key` + `url` |
 | `203` | `GAME_EVENT_VOICE_REVOKED` | 服务端 → 客户端 | `VoiceRevokedEvent` | 录音语音被举报或审核不通过 | 全房广播，客户端应停止播放并移除该条语音 |
@@ -1276,7 +1276,7 @@ message RoomState {
 
 message RoomSnapshot { // op_code=103，进房/重连者私发，一次恢复前端全部状态
   RoomState room = 1;
-  GameState game = 2;   // 仅 has_game=true 时有效，SelfSeat/SelfHand 已按该玩家座位填充
+  GameState game = 2;   // 仅 has_game=true 时有效，SelfSeat/SelfHand/ObservedHand 已按该玩家权限填充
   GameResult result = 3; // 仅 has_result=true 时有效，表示刚结束的上一局结算
   bool has_game = 4;
   bool has_result = 5;
@@ -1449,8 +1449,9 @@ async function reconnect(newToken, newRefreshToken, location) {
 | `players` | repeated GamePlayerState | 各玩家座位、手牌数与状态；`phase=finished` 时附带所有人手牌 |
 | `players[].hand` | repeated Card | 仅本局结束公示时下发，包含所有玩家剩余手牌 |
 | `table` | GameTable | 全桌公共牌河/副露/翻牌，按座位下发一次（v3 起；`players` 内不再重复） |
-| `self_seat` | int32 | 接收者座位 |
+| `self_seat` | int32 | 接收者座位；四人房醒家为 -1 |
 | `self_hand` | repeated Card | **仅接收者自己的手牌** |
+| `observed_hand` | GameObservedHand | 四人房醒家在本局未结束时私有接收，仅含本局庄家座位及其当前暗手；其他玩家与结束态为空 |
 | `claim_deadline_ms` | int64 | 响应截止时间戳（毫秒），非 claiming 为 0 |
 | `last_card_is_draw` | bool | 当前待响应牌是否来自底牌摸牌（即翻牌） |
 | `draw_ack_required` | bool | 翻牌人是否仍可胡/碰/砍/吃而需要表态；过牌后必须打出翻牌 |
@@ -1523,6 +1524,11 @@ message GameTable {
   repeated GameSeatTable seats = 1; // 按座位号排列，与 players 一一对应
 }
 
+message GameObservedHand {
+  int32 seat = 1;
+  repeated Card cards = 2; // 当前接收者额外获准查看的暗手
+}
+
 message GameState {
   string room_id = 1;
   string phase = 2;
@@ -1545,6 +1551,7 @@ message GameState {
   bool self_can_special_win = 19;
   int64 action_deadline_at = 20; // 房间无行动自动解散时间（Unix 秒）
   GameTable table = 23; // 全桌公共牌河/副露/翻牌（v3）
+  GameObservedHand observed_hand = 26; // 四人房醒家行牌中仅观察庄家；其他玩家及结束态为空
 }
 
 message GameResult {
@@ -1622,7 +1629,7 @@ message ClaimChiRequest {
 
 处理规则：
 
-- `GAME_EVENT_STATE` 按玩家私发，行牌过程中每个玩家只收到自己的 `self_hand`；对手只暴露 `hand_count`、公共牌河/副露（`table.seats`）和行牌状态。`phase=finished` 时 `players[].hand` 会附带所有人的剩余手牌，结算手牌统一由结束态 `GameState` 组装。
+- `GAME_EVENT_STATE` 按玩家私发，行牌过程中普通上桌玩家只收到自己的 `self_hand`；对手只暴露 `hand_count`、公共牌河/副露（`table.seats`）和行牌状态。四人房醒家没有自己的 `self_hand`，仅额外收到 `observed_hand` 中的庄家暗手，另外两家的暗手仍不下发；该字段不写入 `players[].hand`。`phase=finished` 时 `observed_hand` 清空，`players[].hand` 附带所有人的剩余手牌，结算手牌统一由结束态 `GameState` 组装。
 - 摸牌即翻牌明示；翻牌不可保留，翻牌人可先胡/碰/砍/吃，未操作则过牌并必须打出该张翻牌。
 - 打牌限制：翻牌仍在明示区时必须打出该张，不能打手牌；该牌被招/碰/吃/胡取走或本回合没有翻牌（吃/碰后打牌、招/垅补牌后打牌）时，才从手牌中打出。打出的牌进入牌河（出牌区），此时仅下家可决定是否吃。
 - 自己碰：翻牌与手牌中的一对凑成三张时，服务端自动组成碰并亮桌，玩家改从手牌打牌；若该翻牌已能直接胡牌，则保留胡牌权，不自动碰。
@@ -1788,6 +1795,12 @@ RPC 失败时，Nakama 返回错误信息，格式为：
 | `WECHAT_PAY_NOTIFY_URL` | 否 | 公网 HTTPS 回调地址，如 `https://api.example.com/daer/pay/notify` |
 | `WECHAT_PAY_MOCK` | 否 | 设为 `1` 时充值直接入账，**仅限本地开发**；当 `DAER_ENV=production` 时启动直接失败 |
 | `DAER_ENV` | 否 | 部署环境，`production` / `prod` 视为生产；默认按开发环境处理 |
+| `DAER_MEDIA_STORE` | 否 | 管理后台素材存储：`local`（默认）或 `cos` |
+| `DAER_MEDIA_LOCAL_DIR` | 否 | 本地素材目录，默认 `run/media` |
+| `DAER_MEDIA_IMAGE_MAX_BYTES` | 否 | 图片上限，默认 10MiB |
+| `DAER_MEDIA_VIDEO_MAX_BYTES` | 否 | 视频上限，默认 200MiB；调大时同步调整管理端 nginx `client_max_body_size` |
+| `DAER_MEDIA_URL_TTL` | 否 | 素材临时内容地址有效期，默认 10 分钟 |
+| `DAER_MEDIA_SIGN_SECRET` | 否 | 素材内容地址 HMAC 密钥，默认回退 `DAER_ADMIN_TOKEN` |
 | `REDIS_ADDRESS` | 是 | Redis 地址，compose 内为 `redis:6379` |
 | `REDIS_PASSWORD` | 否 | Redis 密码，默认 `daer_redis_pwd`，生产环境务必修改 |
 | `REDIS_DB` | 否 | Redis 库编号，默认 `0` |
@@ -1841,6 +1854,7 @@ WECHAT_PAY_NOTIFY_URL=https://api.example.com/daer/pay/notify
 | MySQL | `daer_payment_orders` | 服务端 | 微信充值订单，`out_trade_no` 主键、`transaction_id` 唯一 |
 | MySQL | `daer_item_orders` | 服务端 | 钻石购买道具订单，`diamonds` 为单价、`quantity` 为数量；`client_order_id` 与 `user_id` 组成幂等唯一键 |
 | MySQL | `daer_user_items` | 服务端 | 用户道具持有数量 |
+| MySQL | `daer_media_assets` | 管理后台 | 图片与视频元数据、对象 key、存储后端及删除状态；文件本体位于本地目录或 COS |
 
 玩家资料、微信会话、牌局历史与比赛数据由 MySQL 持久化；房间号映射存放在 Redis，房间内的实时状态由 Nakama 内存中的权威对局维护。
 
@@ -1861,3 +1875,20 @@ WECHAT_PAY_NOTIFY_URL=https://api.example.com/daer/pay/notify
 - 钱包镜像采用「数据库余额 - 已镜像余额 = 差额」的方式更新，重复同步不会重复累加；控制台手工改动钱包会在下一次同步时被校准回数据库余额。
 - 对局历史以原始 JSON 展示，适合按用户或 `round_id` 定位；如需按时间、房间、比赛等多条件检索，仍应查询 MySQL 或使用独立运营后台。
 - 充值订单、道具订单、比赛成员等自定义表不会出现在控制台中。
+
+## 11. 管理后台素材接口
+
+素材管理仅在聚合后台提供，支持 JPEG、PNG、WebP、GIF 图片和 MP4、WebM 视频。管理接口使用 `Authorization: Bearer <DAER_ADMIN_TOKEN>`。
+
+| 接口 | 说明 |
+| --- | --- |
+| `POST /api/media` | 上传素材；`multipart/form-data`，文件字段名为 `file`，每个请求一个文件 |
+| `GET /api/media?type=image&page=1&page_size=20` | 分页查询；`type` 可为 `image`、`video` 或留空 |
+| `GET /api/media/{id}` | 查询可用素材详情 |
+| `DELETE /api/media/{id}` | 删除素材及存储对象，重复调用保持幂等 |
+| `GET /api/media/{id}/content?exp=..&sig=..` | 后台预览；使用短期 HMAC 签名，不需要 Admin Token |
+| `GET /media/{id}` | 长期稳定的公开只读地址，不需要 Admin Token；素材删除后返回 404 |
+
+上传、列表和详情响应包含 `id`、`asset_type`、`original_name`、`content_type`、`size_bytes`、`width`、`height`、`storage_kind`、`created_at`、`preview_url` 与 `access_url`。`preview_url` 是后台临时预览地址；`access_url` 是根据当前后台访问入口生成的绝对地址，可用于其他页面直接访问，不携带签名或过期时间。
+
+本地内容接口支持 `HEAD` 和 HTTP Range；COS 内容接口通过 302 跳转到预签名 GET 地址，因此切换到 COS 后 `access_url` 保持不变。素材记录保存 `storage_kind`，切换 `DAER_MEDIA_STORE` 后仍按记录选择旧素材的存储后端。COS 使用 `media/` 前缀，录音生命周期规则只能配置在 `voice/` 前缀。

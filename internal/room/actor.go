@@ -611,8 +611,7 @@ func (r *Room) broadcastGameState() {
 	}
 	base := r.engine.SnapshotCommon()
 	for _, m := range r.members {
-		// 四人房轮空座位的引擎座位为 -1，WithSeat 只下发公共快照（无手牌、无私有选项）。
-		snap := r.engine.WithSeat(base, r.engineSeatOf(m.seat))
+		snap := r.gameSnapshotForMember(base, m)
 		r.sendTo(m, protocol.KindGame, &daerapi.RoomEvent{
 			Body: &daerapi.RoomEvent_State{State: r.gameStateProto(snap)},
 		})

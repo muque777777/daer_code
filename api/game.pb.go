@@ -1352,8 +1352,63 @@ func (x *ActionRecommendation) GetScore() int32 {
 	return 0
 }
 
+// GameObservedHand 当前接收者额外获准查看的一家暗手。
+// 四人房醒家在行牌中固定观察庄家；其他接收者不下发该字段。
+type GameObservedHand struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Seat          int32                  `protobuf:"varint,1,opt,name=seat,proto3" json:"seat,omitempty"`  // 被观察者的座位号。
+	Cards         []*Card                `protobuf:"bytes,2,rep,name=cards,proto3" json:"cards,omitempty"` // 被观察者当前剩余的暗手，已排序。
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GameObservedHand) Reset() {
+	*x = GameObservedHand{}
+	mi := &file_api_proto_game_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GameObservedHand) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GameObservedHand) ProtoMessage() {}
+
+func (x *GameObservedHand) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_game_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GameObservedHand.ProtoReflect.Descriptor instead.
+func (*GameObservedHand) Descriptor() ([]byte, []int) {
+	return file_api_proto_game_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *GameObservedHand) GetSeat() int32 {
+	if x != nil {
+		return x.Seat
+	}
+	return 0
+}
+
+func (x *GameObservedHand) GetCards() []*Card {
+	if x != nil {
+		return x.Cards
+	}
+	return nil
+}
+
 // GameState 按玩家私发的完整牌局状态。
-// 同一个 GameState 对不同座位内容不同：只有 self_hand 是自己的手牌。
+// 同一个 GameState 对不同座位内容不同：只有 self_hand 是自己的手牌，
+// observed_hand 是当前接收者额外获准查看的其他玩家暗手。
 type GameState struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	RoomId string                 `protobuf:"bytes,1,opt,name=room_id,json=roomId,proto3" json:"room_id,omitempty"` // 房间号。
@@ -1399,13 +1454,16 @@ type GameState struct {
 	SelfCanDeclareBao bool       `protobuf:"varint,24,opt,name=self_can_declare_bao,json=selfCanDeclareBao,proto3" json:"self_can_declare_bao,omitempty"` // 声明阶段：自己当前是否满足爆牌条件。
 	// 声明阶段截止时间（Unix 毫秒）；不设超时时为 0。
 	DeclareDeadlineMs int64 `protobuf:"varint,25,opt,name=declare_deadline_ms,json=declareDeadlineMs,proto3" json:"declare_deadline_ms,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// 四人房醒家在本局未结束时固定收到庄家的暗手；其他玩家及结束态为空。
+	// players[].hand 仍只用于本局结束后的全桌公示，不承载该私有观察权限。
+	ObservedHand  *GameObservedHand `protobuf:"bytes,26,opt,name=observed_hand,json=observedHand,proto3" json:"observed_hand,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *GameState) Reset() {
 	*x = GameState{}
-	mi := &file_api_proto_game_proto_msgTypes[20]
+	mi := &file_api_proto_game_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1417,7 +1475,7 @@ func (x *GameState) String() string {
 func (*GameState) ProtoMessage() {}
 
 func (x *GameState) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_game_proto_msgTypes[20]
+	mi := &file_api_proto_game_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1430,7 +1488,7 @@ func (x *GameState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GameState.ProtoReflect.Descriptor instead.
 func (*GameState) Descriptor() ([]byte, []int) {
-	return file_api_proto_game_proto_rawDescGZIP(), []int{20}
+	return file_api_proto_game_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *GameState) GetRoomId() string {
@@ -1608,6 +1666,13 @@ func (x *GameState) GetDeclareDeadlineMs() int64 {
 	return 0
 }
 
+func (x *GameState) GetObservedHand() *GameObservedHand {
+	if x != nil {
+		return x.ObservedHand
+	}
+	return nil
+}
+
 // GameResult 结算结果。
 // - 普通玩法每局一条；血战可能一局产生多条（每胡一次一条），用 result_seq 排序。
 // - 黄庄/流局 reason="draw"，winner_seat 为 -1，win_type 为空。
@@ -1656,7 +1721,7 @@ type GameResult struct {
 
 func (x *GameResult) Reset() {
 	*x = GameResult{}
-	mi := &file_api_proto_game_proto_msgTypes[21]
+	mi := &file_api_proto_game_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1668,7 +1733,7 @@ func (x *GameResult) String() string {
 func (*GameResult) ProtoMessage() {}
 
 func (x *GameResult) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_game_proto_msgTypes[21]
+	mi := &file_api_proto_game_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1681,7 +1746,7 @@ func (x *GameResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GameResult.ProtoReflect.Descriptor instead.
 func (*GameResult) Descriptor() ([]byte, []int) {
-	return file_api_proto_game_proto_rawDescGZIP(), []int{21}
+	return file_api_proto_game_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *GameResult) GetRoomId() string {
@@ -1898,7 +1963,7 @@ type GameCmd struct {
 
 func (x *GameCmd) Reset() {
 	*x = GameCmd{}
-	mi := &file_api_proto_game_proto_msgTypes[22]
+	mi := &file_api_proto_game_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1910,7 +1975,7 @@ func (x *GameCmd) String() string {
 func (*GameCmd) ProtoMessage() {}
 
 func (x *GameCmd) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_game_proto_msgTypes[22]
+	mi := &file_api_proto_game_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1923,7 +1988,7 @@ func (x *GameCmd) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GameCmd.ProtoReflect.Descriptor instead.
 func (*GameCmd) Descriptor() ([]byte, []int) {
-	return file_api_proto_game_proto_rawDescGZIP(), []int{22}
+	return file_api_proto_game_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *GameCmd) GetClientMsgId() string {
@@ -2183,7 +2248,10 @@ const file_api_proto_game_proto_rawDesc = "" +
 	"\x05cards\x18\x03 \x03(\v2\x0e.daer.api.CardR\x05cards\x123\n" +
 	"\rcompare_cards\x18\x04 \x03(\v2\x0e.daer.api.CardR\fcompareCards\x12\x16\n" +
 	"\x06reason\x18\x05 \x01(\tR\x06reason\x12\x14\n" +
-	"\x05score\x18\x06 \x01(\x05R\x05score\"\xfd\b\n" +
+	"\x05score\x18\x06 \x01(\x05R\x05score\"L\n" +
+	"\x10GameObservedHand\x12\x12\n" +
+	"\x04seat\x18\x01 \x01(\x05R\x04seat\x12$\n" +
+	"\x05cards\x18\x02 \x03(\v2\x0e.daer.api.CardR\x05cards\"\xbe\t\n" +
 	"\tGameState\x12\x17\n" +
 	"\aroom_id\x18\x01 \x01(\tR\x06roomId\x12\x14\n" +
 	"\x05phase\x18\x02 \x01(\tR\x05phase\x12&\n" +
@@ -2215,7 +2283,8 @@ const file_api_proto_game_proto_rawDesc = "" +
 	"\x10protocol_version\x18\x16 \x01(\x05R\x0fprotocolVersion\x12)\n" +
 	"\x05table\x18\x17 \x01(\v2\x13.daer.api.GameTableR\x05table\x12/\n" +
 	"\x14self_can_declare_bao\x18\x18 \x01(\bR\x11selfCanDeclareBao\x12.\n" +
-	"\x13declare_deadline_ms\x18\x19 \x01(\x03R\x11declareDeadlineMsB\x0f\n" +
+	"\x13declare_deadline_ms\x18\x19 \x01(\x03R\x11declareDeadlineMs\x12?\n" +
+	"\robserved_hand\x18\x1a \x01(\v2\x1a.daer.api.GameObservedHandR\fobservedHandB\x0f\n" +
 	"\r_current_seatB\f\n" +
 	"\n" +
 	"_self_seat\"\xc0\x06\n" +
@@ -2298,7 +2367,7 @@ func file_api_proto_game_proto_rawDescGZIP() []byte {
 }
 
 var file_api_proto_game_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_api_proto_game_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
+var file_api_proto_game_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
 var file_api_proto_game_proto_goTypes = []any{
 	(Suit)(0),                    // 0: daer.api.Suit
 	(MeldKind)(0),                // 1: daer.api.MeldKind
@@ -2322,9 +2391,10 @@ var file_api_proto_game_proto_goTypes = []any{
 	(*GameSeatTable)(nil),        // 19: daer.api.GameSeatTable
 	(*GameTable)(nil),            // 20: daer.api.GameTable
 	(*ActionRecommendation)(nil), // 21: daer.api.ActionRecommendation
-	(*GameState)(nil),            // 22: daer.api.GameState
-	(*GameResult)(nil),           // 23: daer.api.GameResult
-	(*GameCmd)(nil),              // 24: daer.api.GameCmd
+	(*GameObservedHand)(nil),     // 22: daer.api.GameObservedHand
+	(*GameState)(nil),            // 23: daer.api.GameState
+	(*GameResult)(nil),           // 24: daer.api.GameResult
+	(*GameCmd)(nil),              // 25: daer.api.GameCmd
 }
 var file_api_proto_game_proto_depIdxs = []int32{
 	0,  // 0: daer.api.Card.suit:type_name -> daer.api.Suit
@@ -2347,31 +2417,33 @@ var file_api_proto_game_proto_depIdxs = []int32{
 	2,  // 17: daer.api.ActionRecommendation.card:type_name -> daer.api.Card
 	2,  // 18: daer.api.ActionRecommendation.cards:type_name -> daer.api.Card
 	2,  // 19: daer.api.ActionRecommendation.compare_cards:type_name -> daer.api.Card
-	2,  // 20: daer.api.GameState.last_discard:type_name -> daer.api.Card
-	18, // 21: daer.api.GameState.players:type_name -> daer.api.GamePlayerState
-	2,  // 22: daer.api.GameState.self_hand:type_name -> daer.api.Card
-	17, // 23: daer.api.GameState.claim_options:type_name -> daer.api.ClaimOptions
-	2,  // 24: daer.api.GameState.self_quad_cards:type_name -> daer.api.Card
-	2,  // 25: daer.api.GameState.bottom_card:type_name -> daer.api.Card
-	2,  // 26: daer.api.GameState.circle_card:type_name -> daer.api.Card
-	21, // 27: daer.api.GameState.recommendation:type_name -> daer.api.ActionRecommendation
-	20, // 28: daer.api.GameState.table:type_name -> daer.api.GameTable
-	2,  // 29: daer.api.GameResult.bottom_card:type_name -> daer.api.Card
-	4,  // 30: daer.api.GameCmd.discard:type_name -> daer.api.DiscardRequest
-	5,  // 31: daer.api.GameCmd.self_draw_win:type_name -> daer.api.SelfDrawWinRequest
-	6,  // 32: daer.api.GameCmd.declare_quad:type_name -> daer.api.DeclareQuadRequest
-	7,  // 33: daer.api.GameCmd.claim_hu:type_name -> daer.api.ClaimHuRequest
-	8,  // 34: daer.api.GameCmd.claim_peng:type_name -> daer.api.ClaimPengRequest
-	10, // 35: daer.api.GameCmd.claim_chi:type_name -> daer.api.ClaimChiRequest
-	9,  // 36: daer.api.GameCmd.claim_zhao:type_name -> daer.api.ClaimZhaoRequest
-	11, // 37: daer.api.GameCmd.pass:type_name -> daer.api.PassRequest
-	12, // 38: daer.api.GameCmd.declare_bao:type_name -> daer.api.DeclareBaoRequest
-	13, // 39: daer.api.GameCmd.voice:type_name -> daer.api.VoiceRequest
-	40, // [40:40] is the sub-list for method output_type
-	40, // [40:40] is the sub-list for method input_type
-	40, // [40:40] is the sub-list for extension type_name
-	40, // [40:40] is the sub-list for extension extendee
-	0,  // [0:40] is the sub-list for field type_name
+	2,  // 20: daer.api.GameObservedHand.cards:type_name -> daer.api.Card
+	2,  // 21: daer.api.GameState.last_discard:type_name -> daer.api.Card
+	18, // 22: daer.api.GameState.players:type_name -> daer.api.GamePlayerState
+	2,  // 23: daer.api.GameState.self_hand:type_name -> daer.api.Card
+	17, // 24: daer.api.GameState.claim_options:type_name -> daer.api.ClaimOptions
+	2,  // 25: daer.api.GameState.self_quad_cards:type_name -> daer.api.Card
+	2,  // 26: daer.api.GameState.bottom_card:type_name -> daer.api.Card
+	2,  // 27: daer.api.GameState.circle_card:type_name -> daer.api.Card
+	21, // 28: daer.api.GameState.recommendation:type_name -> daer.api.ActionRecommendation
+	20, // 29: daer.api.GameState.table:type_name -> daer.api.GameTable
+	22, // 30: daer.api.GameState.observed_hand:type_name -> daer.api.GameObservedHand
+	2,  // 31: daer.api.GameResult.bottom_card:type_name -> daer.api.Card
+	4,  // 32: daer.api.GameCmd.discard:type_name -> daer.api.DiscardRequest
+	5,  // 33: daer.api.GameCmd.self_draw_win:type_name -> daer.api.SelfDrawWinRequest
+	6,  // 34: daer.api.GameCmd.declare_quad:type_name -> daer.api.DeclareQuadRequest
+	7,  // 35: daer.api.GameCmd.claim_hu:type_name -> daer.api.ClaimHuRequest
+	8,  // 36: daer.api.GameCmd.claim_peng:type_name -> daer.api.ClaimPengRequest
+	10, // 37: daer.api.GameCmd.claim_chi:type_name -> daer.api.ClaimChiRequest
+	9,  // 38: daer.api.GameCmd.claim_zhao:type_name -> daer.api.ClaimZhaoRequest
+	11, // 39: daer.api.GameCmd.pass:type_name -> daer.api.PassRequest
+	12, // 40: daer.api.GameCmd.declare_bao:type_name -> daer.api.DeclareBaoRequest
+	13, // 41: daer.api.GameCmd.voice:type_name -> daer.api.VoiceRequest
+	42, // [42:42] is the sub-list for method output_type
+	42, // [42:42] is the sub-list for method input_type
+	42, // [42:42] is the sub-list for extension type_name
+	42, // [42:42] is the sub-list for extension extendee
+	0,  // [0:42] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_game_proto_init() }
@@ -2379,8 +2451,8 @@ func file_api_proto_game_proto_init() {
 	if File_api_proto_game_proto != nil {
 		return
 	}
-	file_api_proto_game_proto_msgTypes[20].OneofWrappers = []any{}
-	file_api_proto_game_proto_msgTypes[22].OneofWrappers = []any{
+	file_api_proto_game_proto_msgTypes[21].OneofWrappers = []any{}
+	file_api_proto_game_proto_msgTypes[23].OneofWrappers = []any{
 		(*GameCmd_Discard)(nil),
 		(*GameCmd_SelfDrawWin)(nil),
 		(*GameCmd_DeclareQuad)(nil),
@@ -2398,7 +2470,7 @@ func file_api_proto_game_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_game_proto_rawDesc), len(file_api_proto_game_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   23,
+			NumMessages:   24,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

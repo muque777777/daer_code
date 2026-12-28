@@ -219,7 +219,7 @@ while (true) {
 |---|---|---|---|
 | `room` | `RoomState` | 公共 | 房间状态全量广播 |
 | `start` | `GameStartEvent` | 公共 | 开局 |
-| `state` | `GameState` | 私发 | 按座位裁剪，只含自己的手牌与可选操作 |
+| `state` | `GameState` | 私发 | 按座位裁剪，只含自己的手牌与可选操作；四人房醒家另含仅庄家的 `observed_hand` |
 | `result` | `GameResult` | 私发 | 结算或血战中间胡 |
 | `voice` | `VoiceEvent` | 公共 | 语音（预设 voice_id 或录音 voice_key + url） |
 | `voice_revoked` | `VoiceRevokedEvent` | 公共 | 录音语音被撤回 |

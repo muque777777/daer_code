@@ -3,7 +3,7 @@
 # 可重复执行：已监听端口的节点会被跳过。
 $ErrorActionPreference = 'Continue'
 $root = 'E:\daer-workspace\daer_code'
-$exe = Join-Path $root 'build\daer-v9.exe'
+$exe = Join-Path $root 'build\daer-v10.exe'
 $logs = Join-Path $root 'run\logs'
 New-Item -ItemType Directory -Force -Path $logs | Out-Null
 Set-Location $root
@@ -109,7 +109,7 @@ $nodes = @(
     [pscustomobject]@{ Name = 'gw-2';    Mode = 'gateway'; Port = 18096; Env = @{ DAER_NODE_ID = 'gw-2'; DAER_GATEWAY_ADDR = '0.0.0.0:18096'; DAER_ADMIN_ADDR = '127.0.0.1:18135' } },
     [pscustomobject]@{ Name = 'room-2';  Mode = 'room';    Port = 18105; Env = @{ DAER_NODE_ID = 'room-2'; DAER_ADMIN_ADDR = '127.0.0.1:18105' } },
     [pscustomobject]@{ Name = 'room-1';  Mode = 'room';    Port = 18100; Env = @{ DAER_NODE_ID = 'room-1'; DAER_ADMIN_ADDR = '127.0.0.1:18100' } },
-    [pscustomobject]@{ Name = 'admin-1'; Mode = 'admin';   Port = 18120; Env = @{ DAER_ADMIN_ADDR = '127.0.0.1:18120' } }
+    [pscustomobject]@{ Name = 'admin-1'; Mode = 'admin';   Port = 18120; Env = @{ DAER_ADMIN_ADDR = '0.0.0.0:18120' } }
 )
 
 foreach ($n in $nodes) {

@@ -17,6 +17,7 @@ type Snapshot struct {
 	SelfSeat          int
 	SelfHand          []Card
 	SelfQuadCards     []Card
+	ObservedHand      *ObservedHandSnapshot
 	SelfCanSpecialWin bool
 	SelfCanDeclareBao bool
 	Players           []PlayerSnapshot
@@ -30,6 +31,13 @@ type Snapshot struct {
 	BottomCard Card
 	ResultSeq  int
 	Result     *RoundResult
+}
+
+// ObservedHandSnapshot 是当前接收者额外获准查看的一家暗手。
+// 目前仅用于四人房醒家在行牌中观察本局庄家。
+type ObservedHandSnapshot struct {
+	Seat  int
+	Cards []Card
 }
 
 type PlayerSnapshot struct {
@@ -120,6 +128,8 @@ func (e *Engine) declareResponded(seat int) bool {
 func (e *Engine) WithSeat(base Snapshot, seat int) Snapshot {
 	snap := base
 	snap.SelfSeat = seat
+	// 观察手牌属于醒家私有权限，普通座位快照一律不携带。
+	snap.ObservedHand = nil
 	snap.DrawAckRequired = e.turn.lastCardIsDraw && e.claim.lastDiscardSeat == seat && e.turn.drawAckRequired
 	if seat >= 0 && seat < len(e.players) {
 		p := e.players[seat]
@@ -151,6 +161,20 @@ func (e *Engine) WithSeat(base Snapshot, seat int) Snapshot {
 		}
 		snap.Recommendation = e.RecommendationFor(seat)
 	}
+	return snap
+}
+
+// WithAwake 在公共快照基础上补全四人房醒家的观察视角。
+// 醒家本局没有自己的手牌和响应选项，只能在结束前查看庄家当前暗手；
+// players[].hand 仍保持结束态才公示，不承载该私有权限。
+func (e *Engine) WithAwake(base Snapshot) Snapshot {
+	snap := e.WithSeat(base, -1)
+	if e.turn.phase == PhaseFinished || e.dealer < 0 || e.dealer >= len(e.players) {
+		return snap
+	}
+	cards := append([]Card(nil), e.players[e.dealer].Hand...)
+	sortHand(cards)
+	snap.ObservedHand = &ObservedHandSnapshot{Seat: e.dealer, Cards: cards}
 	return snap
 }
 

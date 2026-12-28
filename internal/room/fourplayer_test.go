@@ -13,7 +13,7 @@ import (
 )
 
 // TestFourPlayerRoomCreateJoinAndStart 覆盖四人轮庄房：建房人数、满员拒绝第五人、
-// 四人准备后庄家、下家、上家上桌，庄家对家轮空且不下发任何手牌。
+// 四人准备后庄家、下家、上家上桌，庄家对家轮空；醒家没有自己的手牌，只能观察庄家暗手。
 func TestFourPlayerRoomCreateJoinAndStart(t *testing.T) {
 	manager := NewManager(Options{
 		TickInterval:   10 * time.Millisecond,
@@ -92,6 +92,22 @@ func TestFourPlayerRoomCreateJoinAndStart(t *testing.T) {
 	if sittingOut.GetClaimOptions() != nil {
 		t.Fatal("轮空玩家不应收到任何响应选项")
 	}
+	observed := sittingOut.GetObservedHand()
+	if observed == nil {
+		t.Fatal("醒家应收到庄家观察手牌")
+	}
+	if observed.GetSeat() != dealerState.GetDealerSeat() {
+		t.Fatalf("醒家观察座位 = %d, 期望庄家座位 %d", observed.GetSeat(), dealerState.GetDealerSeat())
+	}
+	requireSameWireCards(t, observed.GetCards(), dealerState.GetSelfHand())
+	for _, p := range sittingOut.GetPlayers() {
+		if len(p.GetHand()) != 0 {
+			t.Fatalf("行牌中 players[].hand 不应承载醒家观察手牌: seat=%d hand=%v", p.GetSeat(), p.GetHand())
+		}
+	}
+	if dealerState.GetObservedHand() != nil {
+		t.Fatal("庄家不应收到观察手牌字段")
+	}
 
 	// 轮空玩家不能提交行牌指令。
 	if err := manager.Game(ctx, conns[2], &daerapi.GameCmd{
@@ -107,6 +123,59 @@ func TestFourPlayerRoomCreateJoinAndStart(t *testing.T) {
 	}
 	if got := len(upperState.GetSelfHand()); got != 20 {
 		t.Fatalf("上家手牌 = %d, 期望 20", got)
+	}
+	if upperState.GetObservedHand() != nil {
+		t.Fatal("普通上桌玩家不应收到观察手牌字段")
+	}
+
+	// 醒家重连必须通过全量快照恢复同一份庄家暗手，且仍没有自己的手牌和操作权限。
+	reconnected := newFakeConn("user-3", "sess-3-reconnected")
+	if err := manager.Join(ctx, reconnected, roomID, 0, 0, JoinInfo{}); err != nil {
+		t.Fatalf("醒家重连失败: %v", err)
+	}
+	event := reconnected.find(func(ev *daerapi.RoomEvent) bool { return ev.GetSnapshot() != nil })
+	if event == nil || event.GetSnapshot().GetGame() == nil {
+		t.Fatal("醒家重连未收到牌局快照")
+	}
+	resumed := event.GetSnapshot().GetGame()
+	if resumed.GetSelfSeat() != -1 || len(resumed.GetSelfHand()) != 0 || resumed.GetClaimOptions() != nil {
+		t.Fatalf("醒家重连后的私有状态错误: %+v", resumed)
+	}
+	if resumed.GetObservedHand() == nil || resumed.GetObservedHand().GetSeat() != dealerState.GetDealerSeat() {
+		t.Fatalf("醒家重连后的观察座位错误: %+v", resumed.GetObservedHand())
+	}
+	requireSameWireCards(t, resumed.GetObservedHand().GetCards(), dealerState.GetSelfHand())
+}
+
+// TestFourPlayerAwakeObservedHandMapsDealerSeat 覆盖非零庄家座位：
+// 醒家座位 3 应观察房间座位 1 的庄家，而不是误用引擎座位或固定座位 0。
+func TestFourPlayerAwakeObservedHandMapsDealerSeat(t *testing.T) {
+	engine := game.NewEngine([]string{"u0", "u1", "u2"}, game.DefaultRuleConfig(), 0, 9)
+	if err := engine.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	r := &Room{maxPlayers: 4, roundDealer: 1, engine: engine}
+	base := engine.SnapshotCommon()
+	awake := r.gameStateProto(r.gameSnapshotForMember(base, &member{seat: 3}))
+	dealer := r.gameStateProto(r.gameSnapshotForMember(base, &member{seat: 1}))
+	if awake.GetObservedHand() == nil || awake.GetObservedHand().GetSeat() != 1 {
+		t.Fatalf("醒家观察座位 = %+v, 期望房间座位 1", awake.GetObservedHand())
+	}
+	requireSameWireCards(t, awake.GetObservedHand().GetCards(), dealer.GetSelfHand())
+	if dealer.GetObservedHand() != nil {
+		t.Fatalf("庄家不应收到观察手牌: %+v", dealer.GetObservedHand())
+	}
+}
+
+func requireSameWireCards(t *testing.T, got, want []*daerapi.Card) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("牌数 = %d, 期望 %d: got=%v want=%v", len(got), len(want), got, want)
+	}
+	for i := range want {
+		if got[i].GetSuit() != want[i].GetSuit() || got[i].GetRank() != want[i].GetRank() || got[i].GetQr() != want[i].GetQr() {
+			t.Fatalf("第 %d 张牌 = %v, 期望 %v", i, got[i], want[i])
+		}
 	}
 }
 

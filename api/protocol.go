@@ -33,4 +33,6 @@ package api
 //	   兴文开放无限归（枚举 17）与红底/堂底归，归与无限归互斥。
 //	15 标准建房规则选项按截图口径调整：兴文无限归改为归的延伸子选项并开放二维码；
 //	   泸州新增独立水上漂（枚举 18）、固定海底捞/海底炮；红堂底合并 UI 并保留 10/11。
-const ProtocolVersion int32 = 15
+//	16 四人房醒家行牌中可通过 GameState.observed_hand 查看本局庄家暗手；
+//	   其他玩家无该字段，players[].hand 仍仅在结束态公示。
+const ProtocolVersion int32 = 16

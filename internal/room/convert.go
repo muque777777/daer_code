@@ -171,6 +171,12 @@ func (r *Room) mapSnapshotSeats(snap game.Snapshot) game.Snapshot {
 		snap.LastDiscardSeat = r.roomSeatOf(snap.LastDiscardSeat)
 	}
 	snap.SelfSeat = r.roomSeatOf(snap.SelfSeat)
+	if snap.ObservedHand != nil {
+		observed := *snap.ObservedHand
+		observed.Seat = r.roomSeatOf(observed.Seat)
+		observed.Cards = append([]game.Card(nil), observed.Cards...)
+		snap.ObservedHand = &observed
+	}
 	// 快照的 Players 可能与其他座位共用底层数组，映射前必须深拷贝，避免污染公共快照。
 	players := make([]game.PlayerSnapshot, len(snap.Players))
 	for i, p := range snap.Players {
@@ -221,6 +227,12 @@ func (r *Room) gameStateProto(snap game.Snapshot) *daerapi.GameState {
 	for _, c := range snap.SelfQuadCards {
 		gs.SelfQuadCards = append(gs.SelfQuadCards, protoconv.CardToProto(c))
 	}
+	if snap.ObservedHand != nil {
+		gs.ObservedHand = &daerapi.GameObservedHand{
+			Seat:  int32(snap.ObservedHand.Seat),
+			Cards: protoconv.CardsToProto(snap.ObservedHand.Cards),
+		}
+	}
 	for _, p := range snap.Players {
 		gp := &daerapi.GamePlayerState{
 			Seat: int32(p.Seat), UserId: p.UserID, HandCount: int32(p.HandCount),
@@ -244,6 +256,16 @@ func (r *Room) gameStateProto(snap game.Snapshot) *daerapi.GameState {
 	}
 	gs.ActionDeadlineAt = r.lastActionAt.Add(inactivityTimeout).Unix()
 	return gs
+}
+
+// gameSnapshotForMember 统一构造实时广播与进房/重连使用的分座位私有快照。
+// 四人房醒家使用独立观察字段查看庄家暗手，普通玩家仍只收到自己的私有字段。
+func (r *Room) gameSnapshotForMember(base game.Snapshot, m *member) game.Snapshot {
+	engineSeat := r.engineSeatOf(m.seat)
+	if r.fourPlayerRoom() && engineSeat < 0 {
+		return r.engine.WithAwake(base)
+	}
+	return r.engine.WithSeat(base, engineSeat)
 }
 
 // buildGameTableProto 构建全桌公共牌河、副露与翻牌。
@@ -408,7 +430,8 @@ func (r *Room) snapshotProto(m *member) *daerapi.RoomSnapshot {
 	}
 	if r.engine != nil {
 		snapshot.HasGame = true
-		snapshot.Game = r.gameStateProto(r.engine.SnapshotFor(r.engineSeatOf(m.seat)))
+		base := r.engine.SnapshotCommon()
+		snapshot.Game = r.gameStateProto(r.gameSnapshotForMember(base, m))
 		if r.engine.Phase() == game.PhaseFinished {
 			if res := r.engine.Result(); res != nil {
 				snapshot.HasResult = true
