@@ -94,8 +94,11 @@ const (
 	// SpecialCheckReady 荒庄查叫（仅兴文）。
 	SpecialCheckReady SpecialPlay = 16
 	// SpecialInfinityGui 无限归（仅兴文）：胡牌时同牌面凑满四张即计一个归，不限成列形式。
-	// 与普通归（只计招/垅）互斥。
+	// 它是普通归的延伸子选项；开启时必须同时开启归，结算只按无限归计一次。
 	SpecialInfinityGui SpecialPlay = 17
+	// SpecialWaterDrift 水上漂（仅泸州）：胡到行牌阶段牌堆第一张。
+	// 兴文沿用 SpecialAirFly 合并开关，不使用此枚举。
+	SpecialWaterDrift SpecialPlay = 18
 )
 
 // RuleConfig 是创建房间时由客户端选择的行牌与计分规则。
@@ -112,7 +115,7 @@ type RuleConfig struct {
 	DiscardPayAll  bool
 	// BottomReveal 红底与堂底归共用的底牌翻开时机；开启任一玩法时必须为开局翻或结束翻。
 	BottomReveal BottomReveal
-	// SpecialPlays 存放 SpecialThreeLongFourKan～SpecialCheckReady。
+	// SpecialPlays 存放 SpecialThreeLongFourKan～SpecialWaterDrift。
 	SpecialPlays []SpecialPlay
 }
 
@@ -129,14 +132,14 @@ var (
 
 	luzhouSpecialPlays = map[SpecialPlay]bool{
 		SpecialThreeLongFourKan: true, SpecialGui: true, SpecialThreeZhaoWin: true,
-		SpecialCircle: true, SpecialAirFly: true, SpecialBlackOpening: true,
+		SpecialCircle: true, SpecialAirFly: true, SpecialWaterDrift: true, SpecialBlackOpening: true,
 		SpecialKunFourFan: true, SpecialRedBottom: true, SpecialHallBottomGui: true,
 		SpecialQRCode: true, SpecialBloodBattle: true,
 	}
 	xingwenSpecialPlays = map[SpecialPlay]bool{
 		SpecialGui: true, SpecialInfinityGui: true, SpecialCircle: true,
 		SpecialAirFly: true, SpecialWholeHuDouble: true, SpecialCheckReady: true,
-		SpecialRedBottom: true, SpecialHallBottomGui: true,
+		SpecialRedBottom: true, SpecialHallBottomGui: true, SpecialQRCode: true,
 	}
 )
 
@@ -153,13 +156,13 @@ func DefaultRuleConfig() RuleConfig {
 	}
 }
 
-// FullRuleConfig 返回打开泸州全部（合法且互斥组合）特殊玩法的配置，便于客户端全玩法开局。
+// FullRuleConfig 返回打开泸州全部合法特殊玩法的配置，便于客户端全玩法开局。
 func FullRuleConfig() RuleConfig {
 	cfg := DefaultRuleConfig()
 	cfg.DiscardPayAll = true
 	cfg.SpecialPlays = []SpecialPlay{
 		SpecialThreeLongFourKan, SpecialGui, SpecialThreeZhaoWin, SpecialCircle,
-		SpecialAirFly, SpecialBlackOpening, SpecialKunFourFan, SpecialRedBottom,
+		SpecialAirFly, SpecialWaterDrift, SpecialBlackOpening, SpecialKunFourFan, SpecialRedBottom,
 		SpecialHallBottomGui, SpecialQRCode,
 	}
 	cfg.BottomReveal = BottomRevealStart
@@ -267,8 +270,11 @@ func (c *RuleConfig) Validate() error {
 		}
 		seen[play] = true
 	}
-	if seen[SpecialGui] && seen[SpecialInfinityGui] {
-		return fmt.Errorf("归与无限归不能同时开启")
+	// 无限归是归的延伸子选项。旧房间可能只保存 17，统一补上普通归 4；
+	// 算分端仍只按无限归计一次，避免同一招/垅被两种名堂重复叠加。
+	if c.Region == RegionXingwen && seen[SpecialInfinityGui] && !seen[SpecialGui] {
+		c.SpecialPlays = append(c.SpecialPlays, SpecialGui)
+		seen[SpecialGui] = true
 	}
 	redBottom := seen[SpecialRedBottom]
 	hallBottom := seen[SpecialHallBottomGui]

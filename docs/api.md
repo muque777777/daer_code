@@ -301,8 +301,10 @@ message GetProfileResponse {
 | `bottom_reveal` | BottomReveal | 红底与堂底归共用的底牌翻开时机：`1` 开局翻、`2` 结束翻；开启任一玩法时必须为 1/2，否则为 0（泸州/兴文均适用） |
 | `self_draw_double` | bool | 特殊玩法 1：自摸翻倍 |
 | `discard_pay_all` | bool | 特殊玩法 2：放炮包赔 |
-| `special_plays` | repeated SpecialPlay | 特殊玩法 3～13、15～17：三垅四坎、归、三招胡、圈、空中飞、黑摆、昆四番、红底、堂底归、二维码、血战、整胡翻倍、查叫、无限归；兴文支持归/无限归（互斥）、圈、空中飞、红底、堂底归、整胡翻倍、查叫 |
+| `special_plays` | repeated SpecialPlay | 特殊玩法 3～13、15～18；泸州独立水上漂为 18，兴文水上漂沿用合并开关 7。无限归 17 是归 4 的延伸子选项，旧配置只有 17 时服务端自动补 4；两者同时开启只按无限归计分 |
 | `max_players` | int32 | 房间人数，属于开局配置；支持 `2`、`3`、`4`，传 `0` 按 3 处理；2 人与 4 人（轮庄）仅普通建房可选，匹配与比赛固定 3 人 |
+
+标准建房面板中，两地均可选归、红堂底、圈和二维码；红堂底一次提交 `10` 与 `11`，并共用 `bottom_reveal`。兴文另可选无限归、查叫及四项合并开关 7，泸州另可选三拢四坎、三招胡、黑摆、空中飞 7 和水上漂 18。泸州查叫仅自动判下叫且不赔付，海底捞/海底炮固定启用；兴文查叫赔付由 16 控制。昆四番 9、血战 13、整胡翻倍 15 不在标准面板展示，协议与引擎继续兼容旧房配置。
 
 **响应：CreateRoomResponse**
 
@@ -340,7 +342,7 @@ message GameRuleConfig {
   QiaLuanMode qia_luan_mode = 4;
   bool self_draw_double = 5;
   bool discard_pay_all = 6;
-  repeated SpecialPlay special_plays = 7; // 枚举值 3～13、15～16
+  repeated SpecialPlay special_plays = 7; // 枚举值 3～13、15～18
   int32 max_players = 8; // 房间人数，属于开局配置；支持 2/3/4，传 0 按 3 处理
   Region region = 9;
   BottomReveal bottom_reveal = 10; // 红底/堂底归共用的底牌翻开时机

@@ -90,6 +90,18 @@ func TestXingwenInfinityGuiRuleRoundTrip(t *testing.T) {
 	}
 }
 
+func TestLuzhouWaterDriftRuleRoundTrip(t *testing.T) {
+	want := game.DefaultRuleConfig()
+	want.SpecialPlays = []game.SpecialPlay{game.SpecialWaterDrift, game.SpecialQRCode}
+	encoded := RuleConfigToProto(want)
+	if got := encoded.SpecialPlays[0].String(); got != "SPECIAL_WATER_DRIFT" {
+		t.Fatalf("水上漂枚举描述符 = %q, 期望 SPECIAL_WATER_DRIFT", got)
+	}
+	if got := RuleConfigFromProto(encoded); !reflect.DeepEqual(got, want) {
+		t.Fatalf("泸州水上漂规则 round trip = %+v, 期望 %+v", got, want)
+	}
+}
+
 func TestRuleConfigFromProtoNilReturnsZero(t *testing.T) {
 	if got := RuleConfigFromProto(nil); !reflect.DeepEqual(got, game.RuleConfig{}) {
 		t.Fatalf("RuleConfigFromProto(nil) = %+v, 期望零值", got)

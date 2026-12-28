@@ -47,7 +47,8 @@ type ScoreInput struct {
 	// BeforeFirstPlayDraw 为胡牌时行牌阶段尚未摸过牌，牌墙仍为起始的 19 张。
 	BeforeFirstPlayDraw bool
 	// WaterDrift 胡到的牌是行牌阶段牌堆第一张；SeaBottom 胡到牌堆最后一张；
-	// SeaBottomPao 牌堆为 0 时胡他家舍牌。三者仅兴文合并开关下计番。
+	// SeaBottomPao 牌堆为 0 时胡他家舍牌。泸州水上漂独立可选、海底两项固定；
+	// 兴文三项随空中飞合并开关启用。
 	WaterDrift   bool
 	SeaBottom    bool
 	SeaBottomPao bool
@@ -133,8 +134,21 @@ func evaluateFan(in ScoreInput) (fan int, qiaHu, luanHu bool, patterns []string,
 	}
 
 	// 归：只统计招/垅（已声明或成型的四张组合）；无限归统计任意形式的四张同牌。
-	// 两者互斥，由配置校验保证。
-	if in.Config.Enabled(SpecialGui) {
+	// 无限归是归的延伸，开启两者时只走无限归分支，不重复计分。
+	if in.Config.Enabled(SpecialInfinityGui) {
+		guis := 0
+		for _, count := range faceCountsForWin(in) {
+			if count >= 4 {
+				guis++
+			}
+		}
+		if in.QuadCount > guis {
+			guis = in.QuadCount
+		}
+		if guis > 0 {
+			addFan("unlimited_gui", 1<<guis)
+		}
+	} else if in.Config.Enabled(SpecialGui) {
 		guis := in.QuadCount
 		groupQuads := 0
 		for _, group := range in.Groups {
@@ -149,21 +163,6 @@ func evaluateFan(in ScoreInput) (fan int, qiaHu, luanHu bool, patterns []string,
 			addFan("gui", 1<<guis)
 		}
 	}
-	if in.Config.Enabled(SpecialInfinityGui) {
-		guis := 0
-		for _, count := range faceCountsForWin(in) {
-			if count >= 4 {
-				guis++
-			}
-		}
-		if in.QuadCount > guis {
-			guis = in.QuadCount
-		}
-		if guis > 0 {
-			addFan("unlimited_gui", 1<<guis)
-		}
-	}
-
 	if in.Config.Enabled(SpecialCircle) && in.CircleCard.Valid() {
 		circle := false
 		for _, group := range in.Groups {
@@ -182,10 +181,12 @@ func evaluateFan(in ScoreInput) (fan int, qiaHu, luanHu bool, patterns []string,
 	if in.Config.Enabled(SpecialAirFly) && in.BeforeFirstPlayDraw {
 		addFan("air_fly", 2)
 	}
-	if in.Config.IsXingwen() && in.Config.Enabled(SpecialAirFly) {
-		if in.WaterDrift {
-			addFan("water_drift", 2)
-		}
+	if in.WaterDrift && (in.Config.Enabled(SpecialWaterDrift) ||
+		(in.Config.IsXingwen() && in.Config.Enabled(SpecialAirFly))) {
+		addFan("water_drift", 2)
+	}
+	// 泸州海底捞/海底炮固定启用；兴文仍随合并开关启用。
+	if in.Config.IsLuzhou() || (in.Config.IsXingwen() && in.Config.Enabled(SpecialAirFly)) {
 		if in.SeaBottom {
 			addFan("sea_bottom", 2)
 		}

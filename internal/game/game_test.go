@@ -597,7 +597,7 @@ func TestFullRuleConfig(t *testing.T) {
 	}
 	for _, play := range []SpecialPlay{
 		SpecialThreeLongFourKan, SpecialGui, SpecialThreeZhaoWin, SpecialCircle, SpecialAirFly,
-		SpecialBlackOpening, SpecialKunFourFan, SpecialRedBottom, SpecialHallBottomGui,
+		SpecialWaterDrift, SpecialBlackOpening, SpecialKunFourFan, SpecialRedBottom, SpecialHallBottomGui,
 		SpecialQRCode,
 	} {
 		if !cfg.Enabled(play) {
@@ -627,7 +627,7 @@ func TestFullRuleConfig(t *testing.T) {
 	}
 }
 
-// TestXingwenGuiAndBottomOptions 覆盖兴文新增无限归/红底/堂底归校验与归互斥。
+// TestXingwenGuiAndBottomOptions 覆盖无限归主从关系、旧配置归一与红堂底校验。
 func TestXingwenGuiAndBottomOptions(t *testing.T) {
 	cfg := DefaultRuleConfig()
 	cfg.Region = RegionXingwen
@@ -638,10 +638,35 @@ func TestXingwenGuiAndBottomOptions(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("兴文无限归+红底+堂底归应合法: %v", err)
 	}
+	if !cfg.Enabled(SpecialGui) || !cfg.Enabled(SpecialInfinityGui) {
+		t.Fatalf("旧配置只有无限归时应自动补上归: %v", cfg.SpecialPlays)
+	}
 	both := cfg
 	both.SpecialPlays = []SpecialPlay{SpecialGui, SpecialInfinityGui}
-	if err := both.Validate(); err == nil {
-		t.Fatal("归与无限归同时开启应被拒绝")
+	if err := both.Validate(); err != nil {
+		t.Fatalf("归与无限归作为主从选项同时开启应合法: %v", err)
+	}
+	qr := cfg
+	qr.SpecialPlays = []SpecialPlay{SpecialQRCode}
+	qr.BottomReveal = BottomRevealUnspecified
+	if err := qr.Validate(); err != nil {
+		t.Fatalf("兴文二维码应可选: %v", err)
+	}
+}
+
+func TestWaterDriftOptionByRegion(t *testing.T) {
+	luzhou := DefaultRuleConfig()
+	luzhou.SpecialPlays = []SpecialPlay{SpecialWaterDrift}
+	if err := luzhou.Validate(); err != nil {
+		t.Fatalf("泸州独立水上漂应合法: %v", err)
+	}
+	xingwen := DefaultRuleConfig()
+	xingwen.Region = RegionXingwen
+	xingwen.BaseScore = 2
+	xingwen.Cap = 80
+	xingwen.SpecialPlays = []SpecialPlay{SpecialWaterDrift}
+	if err := xingwen.Validate(); err == nil {
+		t.Fatal("兴文水上漂应沿用合并开关，不应接受独立枚举")
 	}
 }
 
@@ -729,7 +754,7 @@ func TestGuiCountsDeclaredQuads(t *testing.T) {
 
 // TestUnlimitedGuiCountsAnyFourOfKind 无限归：胡牌时同牌面凑满四张即计一个，不限成列形式。
 func TestUnlimitedGuiCountsAnyFourOfKind(t *testing.T) {
-	cfg := RuleConfig{BaseMode: BaseModePlain, BaseScore: 2, Cap: 256, QiaLuan: QiaLuanDefault, SpecialPlays: []SpecialPlay{SpecialInfinityGui}}
+	cfg := RuleConfig{BaseMode: BaseModePlain, BaseScore: 2, Cap: 256, QiaLuan: QiaLuanDefault, SpecialPlays: []SpecialPlay{SpecialGui, SpecialInfinityGui}}
 	cases := []struct {
 		name   string
 		cards  []Card
@@ -758,7 +783,53 @@ func TestUnlimitedGuiCountsAnyFourOfKind(t *testing.T) {
 			if !containsString(patterns, "unlimited_gui") || fan != tc.want {
 				t.Fatalf("fan=%d patterns=%v, 期望无限归倍数 %d", fan, patterns, tc.want)
 			}
+			if containsString(patterns, "gui") {
+				t.Fatalf("归与无限归同时开启时不应重复计普通归: %v", patterns)
+			}
 		})
+	}
+}
+
+func TestLuzhouWaterDriftAndFixedSeaPatterns(t *testing.T) {
+	cards := []Card{c(SuitLower, 1), c(SuitLower, 2), c(SuitUpper, 3)}
+	tests := []struct {
+		name  string
+		plays []SpecialPlay
+		in    ScoreInput
+		want  string
+	}{
+		{name: "水上漂默认关闭", in: ScoreInput{WaterDrift: true}},
+		{name: "水上漂独立开启", plays: []SpecialPlay{SpecialWaterDrift}, in: ScoreInput{WaterDrift: true}, want: "water_drift"},
+		{name: "空中飞不带水上漂", plays: []SpecialPlay{SpecialAirFly}, in: ScoreInput{WaterDrift: true}},
+		{name: "海底捞固定开启", in: ScoreInput{SeaBottom: true}, want: "sea_bottom"},
+		{name: "海底炮固定开启", in: ScoreInput{SeaBottomPao: true}, want: "sea_bottom_pao"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			in := tc.in
+			in.Config = DefaultRuleConfig()
+			in.Config.SpecialPlays = tc.plays
+			in.Cards = cards
+			in.HuShu = 15
+			fan, _, _, patterns, _ := EvaluateFan(in)
+			if tc.want == "" {
+				if fan != 0 || len(patterns) != 0 {
+					t.Fatalf("不应计番: fan=%d patterns=%v", fan, patterns)
+				}
+				return
+			}
+			if fan != 2 || !containsString(patterns, tc.want) {
+				t.Fatalf("fan=%d patterns=%v, 期望 %s ×2", fan, patterns, tc.want)
+			}
+		})
+	}
+
+	xingwenOff := ScoreInput{
+		Config: RuleConfig{Region: RegionXingwen, BaseScore: 2, Cap: 80},
+		Cards:  cards, HuShu: 15, WaterDrift: true, SeaBottom: true, SeaBottomPao: true,
+	}
+	if fan, _, _, patterns, _ := EvaluateFan(xingwenOff); fan != 0 || len(patterns) != 0 {
+		t.Fatalf("兴文合并开关关闭时不应计水上漂或海底名堂: fan=%d patterns=%v", fan, patterns)
 	}
 }
 

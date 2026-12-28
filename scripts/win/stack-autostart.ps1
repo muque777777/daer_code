@@ -3,7 +3,7 @@
 # 可重复执行：已监听端口的节点会被跳过。
 $ErrorActionPreference = 'Continue'
 $root = 'E:\daer-workspace\daer_code'
-$exe = Join-Path $root 'build\daer-v7.exe'
+$exe = Join-Path $root 'build\daer-v9.exe'
 $logs = Join-Path $root 'run\logs'
 New-Item -ItemType Directory -Force -Path $logs | Out-Null
 Set-Location $root

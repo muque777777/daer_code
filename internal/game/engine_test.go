@@ -1745,8 +1745,8 @@ func TestSeaBottomPaoEmptyWall(t *testing.T) {
 	}
 }
 
-func TestSeaPatternsRespectSwitch(t *testing.T) {
-	// 默认配置未开启三个开关：即便同时满足第一张与最后一张，也不计名堂。
+func TestLuzhouFixedSeaBottom(t *testing.T) {
+	// 泸州水上漂独立可选，海底捞固定开启；同一张既是行牌第一张又是最后一张时只计海底捞。
 	e := controlledEngine(DefaultRuleConfig())
 	p := e.Player(1)
 	for _, rank := range []Rank{1, 2, 3, 4, 5, 6} {
@@ -1760,9 +1760,12 @@ func TestSeaPatternsRespectSwitch(t *testing.T) {
 		t.Fatalf("摸最后一张自摸失败: %v", err)
 	}
 	patterns := e.Result().Score.Patterns
-	for _, tag := range []string{"water_drift", "sea_bottom", "sea_bottom_pao"} {
+	if !containsString(patterns, "sea_bottom") {
+		t.Fatalf("泸州默认应固定计海底捞: %v", patterns)
+	}
+	for _, tag := range []string{"water_drift", "sea_bottom_pao"} {
 		if containsString(patterns, tag) {
-			t.Fatalf("开关关闭时不应出现 %s: %v", tag, patterns)
+			t.Fatalf("不应出现 %s: %v", tag, patterns)
 		}
 	}
 }
