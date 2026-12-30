@@ -2,7 +2,7 @@ name: Server CI
 
 on:
   push:
-    branches: [dev, main]
+    branches: [dev, testing, main]
   pull_request:
     branches: [main]
 
@@ -26,7 +26,7 @@ jobs:
 
   publish:
     name: Build immutable image
-    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/testing'
     needs: verify
     runs-on: ubuntu-latest
     outputs:
@@ -72,7 +72,7 @@ jobs:
 
   deploy-test:
     name: Deploy test server
-    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/testing'
     needs: publish
     runs-on: [self-hosted, daer-deploy]
     environment: test
@@ -81,18 +81,18 @@ jobs:
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
-      - name: Skip superseded dev builds
+      - name: Skip superseded testing builds
         id: current
         env:
           COMMIT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          git fetch --depth=1 origin dev
+          git fetch --depth=1 origin testing
           current=false
           if [[ "$(git rev-parse FETCH_HEAD)" == "$COMMIT_SHA" ]]; then
             current=true
           else
-            echo "dev 已推进到 $(git rev-parse FETCH_HEAD)，跳过旧版本 $COMMIT_SHA 的部署"
+            echo "testing 已推进到 $(git rev-parse FETCH_HEAD)，跳过旧版本 $COMMIT_SHA 的部署"
           fi
           echo "current=$current" >>"$GITHUB_OUTPUT"
       - name: Deploy image by digest

@@ -6,7 +6,7 @@
 
 ```mermaid
 flowchart LR
-  A[推送 dev] --> B[Go test / vet]
+  A[推送 testing] --> B[Go test / vet]
   B --> C[构建 sha-完整SHA 镜像]
   C --> D[按 digest 部署测试服]
   D --> E[健康检查通过]
@@ -19,7 +19,8 @@ flowchart LR
   K --> L[同一 digest 逐台滚动部署]
 ```
 
-- `dev`：每次推送自动执行测试、构建、推送镜像和测试服部署。部署失败不会添加测试通过标记。
+- `dev`：日常开发分支，推送只运行测试，不构建镜像、不部署。
+- `testing`：测试环境分支，每次推送自动执行测试、构建、推送镜像和测试服部署。部署失败不会添加测试通过标记。
 - `main`：推送和 Pull Request 只运行测试。合并 `main` 不代表同意正式发布。
 - 正式环境：在 `main` 的 Actions 页面手动运行 **Server Release**，输入已经进入 `main`、且在测试服完成验证的完整 40 位 commit SHA。GitHub Environment `production` 审批后才连接正式主机。
 - 回滚：再次运行 **Server Release**，输入上一个可用且带测试标记的完整 SHA。回滚同样审批、同样逐台发布，不重新构建。
@@ -44,7 +45,7 @@ flowchart LR
 
 ### test Environment
 
-创建 **Settings → Environments → test**，不配置人工审批，部署分支只允许 `dev`：
+创建 **Settings → Environments → test**，不配置人工审批，部署分支只允许 `testing`：
 
 | 类型 | 名称 | 内容 |
 |---|---|---|
@@ -86,10 +87,10 @@ chmod 600 .deploy/*.env
 
 ## 4. 日常操作
 
-测试发布只需正常推送 `dev`：
+测试发布只需正常推送 `testing`：
 
 ```bash
-git push origin dev
+git push origin testing
 ```
 
 在 **Server CI** 中依次检查 `Go test and vet`、`Build immutable image`、`Deploy test server`。最后一步出现 `测试部署及健康检查通过` 后，才可在测试服验收该版本。
@@ -104,7 +105,7 @@ git push origin dev
 
 回滚使用上一版本的完整 SHA 重复上述过程。当前服务启动可能自动补充数据库结构，镜像回滚不会撤销数据库变更；若新旧结构不兼容，应停止普通回滚，按备份或前向修复预案处理。
 
-测试和正式部署均按 Environment 串行，不取消正在执行的发布。较晚完成的旧测试构建会在部署前检查 `dev` 最新 commit，发现已有新版本就跳过，避免覆盖新测试版本。某台主机失败会停止后续主机，已更新主机保持当前状态；先在 Actions 日志定位失败节点，再用相同审批流程修复或回滚。CI 不执行 `down -v`、数据库清理或整组容器停止。
+测试和正式部署均按 Environment 串行，不取消正在执行的发布。较晚完成的旧测试构建会在部署前检查 `testing` 最新 commit，发现已有新版本就跳过，避免覆盖新测试版本。某台主机失败会停止后续主机，已更新主机保持当前状态；先在 Actions 日志定位失败节点，再用相同审批流程修复或回滚。CI 不执行 `down -v`、数据库清理或整组容器停止。
 
 ## 5. 本地验证
 
