@@ -1,0 +1,11 @@
+{$META_LISTEN} {
+	reverse_proxy meta:8080
+}
+
+{$GATEWAY_LISTEN} {
+	reverse_proxy gateway:8081
+}
+
+{$ADMIN_LISTEN} {
+	reverse_proxy admin:8082
+}

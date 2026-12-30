@@ -1,0 +1,330 @@
+syntax = "proto3";
+
+package daer.api;
+
+option go_package = "github.com/muque777777/daer_code/api;api";
+
+// ============================================================================
+// 牌局域协议
+//
+// 本文件包含：牌面与组合基础类型（Card / Meld）、行牌请求（Discard / SelfDrawWin /
+// Claim* / Pass / DeclareBao / Voice）、牌局状态与结算（GameState / GameResult）、
+// 上行指令包 GameCmd。
+//
+// 通信方式：WebSocket 传输 8 字节二进制帧头 + protobuf payload（见 wire.proto），
+// 帧类型 kind=3 对应 GameCmd（上行）；下行统一走 RoomEvent（定义见 room.proto）。
+//
+// 通用约定：
+//   - 每次有效操作后服务端都会广播新的 GameState；前端应以最新 GameState 为准。
+//   - 响应优先级：胡 > 招 > 碰 > 吃；must_claim=true 时不能 Pass。
+//   - claim_options 只在该座位有可选响应时下发。
+//   - 默认不设响应超时，牌局会等待玩家操作，直到房间无行动自动解散。
+// ============================================================================
+
+// Suit 字牌的大小写。
+enum Suit {
+  SUIT_UNSPECIFIED = 0; // 未指定；前端不应主动使用。
+  SUIT_LOWER = 1;       // 小写：一、二、三……十。
+  SUIT_UPPER = 2;       // 大写：壹、贰、叁……拾。
+}
+
+// Card 一张字牌。
+// 牌面由 suit + rank 唯一确定；每种牌物理上有 4 张。
+message Card {
+  Suit suit = 1; // 大小写。
+  int32 rank = 2; // 点数 1..10；红牌为 2、7、10（大小写均适用）。
+  bool qr = 3; // 该物理牌是否带二维码（每局小一、大拾各一张）。
+}
+
+// MeldKind 已亮出的组合类型。
+enum MeldKind {
+  MELD_UNSPECIFIED = 0;
+  MELD_PENG = 1; // 碰：明刻，3 张相同（2 张手牌 + 1 张他家舍牌/翻牌）。
+  MELD_KAN = 2;  // 坎（砍）：暗刻，3 张相同，未亮出。
+  MELD_ZHAO = 3; // 招：明杠，4 张相同（已有坎后再进第 4 张）。
+  MELD_LONG = 4; // 垅（隆）：暗杠，4 张相同。
+  MELD_CHI = 5;  // 吃：顺列 3 张；带比牌时整列另计一条 Meld。
+}
+
+// Meld 一组已完成的明牌/暗牌组合。
+message Meld {
+  MeldKind kind = 1;     // 组合类型。
+  repeated Card cards = 2; // 组成该组合的牌：碰/坎/吃为 3 张，招/垅为 4 张。
+  int32 from_seat = 3;   // 碰/招/吃的来源座位；暗刻、暗杠、比牌整列为 -1。
+}
+
+// DiscardRequest 打出一张牌。
+// 有翻牌时必须打出翻牌；否则 card 必须是 self_hand 中的一张。
+message DiscardRequest {
+  Card card = 1; // 必填，要打出的牌。
+}
+
+// SelfDrawWinRequest 自摸/起手胡。
+// 无字段；服务端会重新校验当前是否真的满足胡牌条件。
+message SelfDrawWinRequest {}
+
+// DeclareQuadRequest 声明招或垅。
+// card 必须来自当前 GameState.self_quad_cards。
+message DeclareQuadRequest {
+  Card card = 1; // 必填，要声明为招/垅的牌面。
+}
+
+// ClaimHuRequest 响应胡牌。无字段，牌面取自当前 last_discard。
+message ClaimHuRequest {}
+
+// ClaimPengRequest 响应碰。无字段，牌面取自当前 last_discard。
+message ClaimPengRequest {}
+
+// ClaimZhaoRequest 响应招。无字段，牌面取自当前 last_discard。
+message ClaimZhaoRequest {}
+
+// ClaimChiRequest 响应吃。
+message ClaimChiRequest {
+  repeated Card cards = 1;         // 必填，吃牌用的两张手牌；与 last_discard 组成顺列。
+  repeated Card compare_cards = 2; // 可选，比牌整列的 3 张手牌；没有比牌时留空。
+}
+
+// PassRequest 放弃本次可选响应。
+// 注意：must_claim=true 时 Pass 会被拒绝；翻牌人 Pass 后必须打出该翻牌。
+message PassRequest {}
+
+// DeclareBaoRequest 发牌声明阶段宣布爆牌（叫牌）。
+// 服务端校验 self_can_declare_bao；不爆牌时发送 PassRequest 放弃。
+message DeclareBaoRequest {}
+
+// VoiceRequest 发送一条语音。
+// 两种模式二选一：
+//   - 预设语音：voice_id > 0，voice_key 留空；
+//   - 录音语音：voice_key 为 /api/v1/rpc/voice_upload 返回的 voice_key，voice_id 留空。
+// 服务端不接受客户端自定义文本。
+message VoiceRequest {
+  int32 voice_id = 1;    // 预设语音编号，从 1 开始；见 docs/api.md「预设语音」。
+  string voice_key = 2;  // 录音语音 ID；由 voice_upload 返回，24 小时内有效。
+  int32 duration_ms = 3; // 录音时长（毫秒），仅展示用；与上传时一致。
+}
+
+// VoiceEvent 房间内的语音广播。
+// 广播 op_code=GAME_EVENT_VOICE，所有房间成员都会收到；客户端按 voice_id 播放本地音频，
+// 或按 url 拉取录音音频，并使用 nickname + text 展示字幕/动态记录。
+message VoiceEvent {
+  int32 seat = 1;     // 发送者座位号；未开局时也可能有值。
+  string user_id = 2; // 发送者 user_id。
+  string nickname = 3; // 发送者昵称，前端可直接展示。
+  int32 voice_id = 4; // 预设语音编号；录音语音为 0。
+  string text = 5;    // 预设语音文本，服务端下发，确保与音频一致。
+  string voice_key = 6; // 录音语音 ID；预设语音为空。
+  int32 duration_ms = 7; // 录音时长（毫秒）；预设语音为 0。
+  string url = 8;        // 录音音频下载地址（带时效签名）；预设语音为空。
+}
+
+// ChiOption 一种吃法。
+message ChiOption {
+  Card first = 1;  // 吃牌使用的第一张手牌。
+  Card second = 2; // 吃牌使用的第二张手牌。
+  repeated ChiCompareOption compare_options = 3; // 该吃法可选的比牌整列；为空表示只能普通吃。
+}
+
+// ChiCompareOption 一种比牌整列：手牌中与舍牌同面的 3 张牌。
+// 前端存在多个候选时必须让玩家选择，或按产品规则选第一个。
+message ChiCompareOption {
+  repeated Card cards = 1; // 3 张比牌，会整列移入明牌。
+}
+
+// ClaimOptions 当前接收者对桌面待响应牌（翻牌或打出的牌）的可用操作。
+// 只有存在可选操作时才会随 GameState 下发。
+message ClaimOptions {
+  bool can_hu = 1;   // 可以胡。
+  bool can_peng = 2; // 可以碰。
+  bool can_zhao = 3; // 可以招。
+  bool can_chi = 4;  // 可以吃。
+  repeated ChiOption chi_options = 5; // can_chi=true 时的具体吃法；含比牌候选。
+  bool must_claim = 6; // 必碰/必招：true 时不能 Pass，只能碰、招或胡（若 can_hu）。
+}
+
+// GamePlayerState 某位玩家的状态。
+// 协议 v3 起，公共牌河/副露/翻牌统一由 GameTable 下发一次，
+// 本消息只保留座位相关的数量与状态。
+message GamePlayerState {
+  reserved 4, 13, 14, 18; // 原 melds / discards / exposed_draws / discard_tags，已删除。
+  reserved "melds", "discards", "exposed_draws", "discard_tags";
+
+  int32 seat = 1;        // 座位号，0 起。
+  string user_id = 2;    // 玩家唯一 ID。
+  int32 hand_count = 3;  // 手牌张数；只给数量，不泄露牌面（不含 exposed_draws）。
+  bool is_dealer = 5;    // 是否庄家。
+  bool has_entered = 6;  // 是否已真正进牌；仅用于展示，垅的示众不受此限制。
+  bool no_chi = 7;       // 本局是否发生过主动过张（放弃可吃）；仅表示状态，具体禁吃哪张由服务端判定。
+  bool no_peng = 8;      // 已废弃：过张不再禁止碰，恒为 false。
+  int32 zhao_count = 9;  // 招（明杠）次数，用于三招胡判定。
+  int32 quad_action_count = 10; // 招+垅总次数，仅作统计；免出牌改由招的次数与垅规则决定。
+  bool out = 11;         // 血战中是否已胡牌退出本局。
+  repeated Card hand = 12; // 剩余手牌；仅本局结束公示时有值，行牌中为空。
+  bool bao = 19; // 本局是否已爆牌（叫牌）。
+  // 发牌声明阶段是否已表态（爆牌或放弃）；声明阶段结束后恒为 true。
+  bool declare_responded = 20;
+}
+
+// GameSeatTable 单个座位的公共可视信息。
+// 公共信息与座位私有信息分离后，便于后续按版本号做增量下发。
+message GameSeatTable {
+  int32 seat = 1; // 座位号，0 起。
+  repeated Meld melds = 2; // 已亮出的碰/坎/招/垅/吃。
+  repeated Card discards = 3; // 本局已打出且未被取走的牌，按打出顺序排列。
+  repeated Card exposed_draws = 4; // 翻牌：普通摸牌后明示、不可加入手牌的牌。
+  // 与 discards 一一对应：discard=主动打出，flip=翻牌自动过。
+  repeated string discard_tags = 5;
+}
+
+// GameTable 全桌公共可视信息，随 GameState 只下发一次。
+// protocol_version >= 3 时客户端应优先读取本字段；
+// seats 按座位号排列，长度与 GameState.players 一致。
+message GameTable {
+  repeated GameSeatTable seats = 1;
+}
+
+// ActionRecommendation 服务端针对当前接收者给出的行牌建议。
+// 前端用它标注推荐牌/推荐按钮；托管模式可直接按它执行。
+// 只会在轮到自己出牌或有待响应操作时下发，其他情况为空。
+message ActionRecommendation {
+  // 推荐动作，取值：
+  //   discard         打牌，使用 card
+  //   self_draw_win   自摸/起手胡
+  //   declare_quad    声明招/垅，使用 card
+  //   claim_hu        响应胡
+  //   claim_zhao      响应招
+  //   claim_peng      响应碰
+  //   claim_chi       响应吃，使用 cards + compare_cards
+  //   pass            放弃响应
+  //   declare_bao     发牌声明阶段宣布爆牌（叫牌）
+  string action = 1;
+  Card card = 2;               // discard / declare_quad 的目标牌；其他动作为空。
+  repeated Card cards = 3;     // claim_chi 时吃牌用的两张手牌。
+  repeated Card compare_cards = 4; // claim_chi 时的比牌整列（3 张）；普通吃为空。
+  string reason = 5;           // 简短中文原因，前端可直接展示。
+  int32 score = 6;             // 服务端评分，越大越优；可用于调试或展示强度。
+}
+
+// GameObservedHand 当前接收者额外获准查看的一家暗手。
+// 四人房醒家在行牌中固定观察庄家；其他接收者不下发该字段。
+message GameObservedHand {
+  int32 seat = 1;        // 被观察者的座位号。
+  repeated Card cards = 2; // 被观察者当前剩余的暗手，已排序。
+}
+
+// GameState 按玩家私发的完整牌局状态。
+// 同一个 GameState 对不同座位内容不同：只有 self_hand 是自己的手牌，
+// observed_hand 是当前接收者额外获准查看的其他玩家暗手。
+message GameState {
+  string room_id = 1;    // 房间号。
+  // 当前阶段：
+  //   declaring 发牌后的开局声明阶段：三家同时决定是否爆牌，并在庄家首牌前示众所有起手垅；
+  //             无人可爆牌且无人持有起手垅时跳过，直接 playing
+  //   playing   自由出牌阶段
+  //   claiming  等待其他玩家响应（胡/碰/招/吃/过）
+  //   finished  本局结束，等待结算/准备
+  string phase = 2;
+  optional int32 current_seat = 3; // 当前行动玩家；claiming 时结合 last_discard_seat 判断响应关系。
+  int32 dealer_seat = 4;    // 本局庄家座位。
+  int32 wall_remain = 5;    // 牌墙剩余张数。
+  repeated Card last_discard = 6; // 当前待响应牌：翻牌或打出的牌；没有时为 0 张。
+  int32 last_discard_seat = 7;    // 当前待响应牌的来源座位；没有时为 -1。
+  repeated GamePlayerState players = 8; // 全部玩家公开状态，按座位排列。
+  optional int32 self_seat = 9; // 接收者自己的座位号。
+  repeated Card self_hand = 10; // 接收者自己的手牌（已排序）。
+  // 截止时间（Unix 毫秒）：
+  //   claiming -> 响应截止时间；默认不设响应超时，此时为 0。
+  //   playing  -> 当前玩家出牌截止时间；超时服务端自动代打。
+  //   其他阶段 -> 0。
+  int64 claim_deadline_ms = 11;
+  bool last_card_is_draw = 12; // last_discard 是否为翻牌（摸出的牌），false 表示普通舍牌。
+  // 翻牌人是否仍需表态：
+  //   true  -> 翻牌人还能胡/碰/招/吃，需要先操作；过牌后翻牌由系统自动打入牌河。
+  //   false -> 翻牌人已无响应或已过牌。
+  bool draw_ack_required = 13;
+  ClaimOptions claim_options = 14; // 仅当本座位有可选响应时存在。
+  repeated Card self_quad_cards = 15; // 当前可声明的招/垅牌面；declaring 阶段为待示众的起手垅，playing 阶段仅本人回合有值。
+  // 牌桌中央底牌位展示的牌：红底或堂底归开启且到达翻开时机（开局翻/结束翻）时为本局底牌（牌墙最后一张）；否则为空。
+  Card bottom_card = 16;
+  Card circle_card = 17;       // 本局圈牌（跨局圈序），用于圈相关番型；无则为空。
+  int32 result_seq = 18;       // 结算序号；每次结算/中间胡递增，可用于去重与排序。
+  bool self_can_special_win = 19; // 自己当前是否可起手特殊胡（如黑开）。
+  int64 action_deadline_at = 20;  // 房间无有效行动自动解散时间（Unix 秒）；0 表示暂无。
+  ActionRecommendation recommendation = 21; // 当前接收者自己的行牌推荐；无建议时为空。
+  // 协议版本号，见 api.ProtocolVersion。
+  // 客户端据此判断服务端协议能力，新增字段/语义变更时递增。
+  int32 protocol_version = 22;
+  // 全桌公共牌河/副露/翻牌；v3 起与 players 分离，只下发一次。
+  GameTable table = 23;
+  bool self_can_declare_bao = 24; // 声明阶段：自己当前是否满足爆牌条件。
+  // 声明阶段截止时间（Unix 毫秒）；不设超时时为 0。
+  int64 declare_deadline_ms = 25;
+  // 四人房醒家在本局未结束时固定收到庄家的暗手；其他玩家及结束态为空。
+  // players[].hand 仍只用于本局结束后的全桌公示，不承载该私有观察权限。
+  GameObservedHand observed_hand = 26;
+}
+
+// GameResult 结算结果。
+// - 普通玩法每局一条；血战可能一局产生多条（每胡一次一条），用 result_seq 排序。
+// - 黄庄/流局 reason="draw"，winner_seat 为 -1，win_type 为空。
+message GameResult {
+  reserved 26; // 原 hands，已删除；结束态手牌统一由 GameState.players[].hand 下发。
+  reserved "hands";
+
+  string room_id = 1; // 房间号。
+  string reason = 2;  // "hu"=有人胡牌；"draw"=黄庄/流局（可能含查叫）。
+  int32 winner_seat = 3;   // 胡牌者座位；黄庄为 -1。
+  int32 discarder_seat = 4; // 点炮者座位；自摸或黄庄为 -1。
+  string win_type = 5;     // "self_draw"=自摸；"discard"=点炮；黄庄为空。
+  int32 hu_shu = 6;        // 胡数；乱胡为 0。
+  int32 fan = 7;           // 总倍数（各名堂倍数连乘；0 表示无名堂）。
+  int32 points = 8;        // 单局基础分（已按封顶截断）；实际得失看 deltas。
+  repeated int32 deltas = 9; // 本次结算各座位净得分，下标为座位号（长度=房间人数；四人房含醒家）。
+  bool qia_hu = 10;        // 是否恰胡（胡数为 10 的倍数）。
+  bool luan_hu = 11;       // 是否乱胡（胡数为 0）。
+  int32 result_seq = 12;   // 结算序号；同一局内递增，前端可用它去重。
+  int32 next_dealer_seat = 13; // 下一局庄家座位。
+  // 名堂标识列表，前端可映射为中文展示；常见值（标识=中文）：
+  //   self_draw=自摸 / black_opening=黑摆 / black_hu=黑胡 / red_hu=红胡 /
+  //   kun_hu=昆胡 / gui=归 / unlimited_gui=无限归 / circle=圈 /
+  //   tian_hu=天胡 / di_hu=地胡 / air_fly=空中飞 / water_drift=水上漂 /
+  //   sea_bottom=海底捞 / sea_bottom_pao=海底炮 / whole_hu_double=整胡翻倍 /
+  //   red_bottom=红底 / hall_bottom_gui=堂底归 / qr_code=二维码 /
+  //   bao_pai_1=爆牌×1 / bao_pai_2=爆牌×2 / bao_pai_3=爆牌×3 /
+  //   three_long_four_kan=三拢四坎 / three_zhao=三招胡 等。
+  repeated string patterns = 14;
+  repeated int32 total_deltas = 15; // 本局累计得失分（血战多次胡会累加），下标为座位号。
+  int32 red_count = 16;   // 红牌数量（2/7/10），用于红底等展示。
+  string tier = 17;       // 台数档位：小/中/大/甲台/双甲台/三甲台/四甲台/五甲台；无则空。
+  // 特殊胡来源：""（普通）/ three_long_four_kan / three_zhao / black_opening。
+  string special = 18;
+  // 已废弃：爆牌统一按爆牌人数计「爆牌×N」番，恒为空。
+  string bao_type = 19 [deprecated = true];
+  Card bottom_card = 20;  // 本局底牌（发牌时牌墙最后一张），红底与堂底归共用。
+  repeated int32 ting_seats = 21; // 黄庄查叫或血战终局查叫时，已下叫的座位列表。
+  int32 round = 22;       // 本场第几局，从 1 开始。
+  bool final_round = 23;  // 是否为本场最后一局（打满局数或提前结束）。
+  repeated int32 match_total_deltas = 24; // 本场累计净得分（含本局），下标为座位号。
+  string round_id = 25;   // 本局唯一 ID；可用于 game_history_get 查询详情。
+  // 协议版本号，见 api.ProtocolVersion。
+  int32 protocol_version = 27;
+  repeated int32 bao_seats = 28; // 本局爆牌（叫牌）的座位列表。
+}
+
+// GameCmd 是客户端上行（kind=3）的行牌指令。
+message GameCmd {
+  // 幂等键，建议 UUID；重复发送同一 client_msg_id 不会重复执行。
+  string client_msg_id = 1;
+
+  oneof body {
+    DiscardRequest discard = 2;
+    SelfDrawWinRequest self_draw_win = 3;
+    DeclareQuadRequest declare_quad = 4;
+    ClaimHuRequest claim_hu = 5;
+    ClaimPengRequest claim_peng = 6;
+    ClaimChiRequest claim_chi = 7;
+    ClaimZhaoRequest claim_zhao = 8;
+    PassRequest pass = 9;
+    DeclareBaoRequest declare_bao = 10;
+    VoiceRequest voice = 11;
+  }
+}

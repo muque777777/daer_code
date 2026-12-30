@@ -1,0 +1,16 @@
+# 正式环境不启动本文件中的 mysql/redis/edge；使用云数据库、云 Redis 和 CLB。
+# 每台主机通过 DAER_SERVICES 选择角色，每个节点 ID 必须在集群内唯一。
+services:
+  meta:
+    ports:
+      - "${META_BIND:-0.0.0.0}:18080:8080"
+  gateway:
+    ports:
+      - "${GATEWAY_BIND:-0.0.0.0}:18081:8081"
+      - "${ADMIN_BIND:-0.0.0.0}:18130:8083"
+  room:
+    ports:
+      - "${ADMIN_BIND:-0.0.0.0}:18100:8082"
+  admin:
+    ports:
+      - "127.0.0.1:18082:8082"

@@ -1,0 +1,105 @@
+name: Server Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: 已在测试服验证且已进入 main 的完整 40 位 commit SHA
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify-tested:
+    name: Verify tested commit image
+    runs-on: ubuntu-latest
+    outputs:
+      image_ref: ${{ steps.verify.outputs.image_ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check main ancestry and full SHA
+        id: prepare
+        env:
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+          TRIGGER_REF: ${{ github.ref }}
+          DAER_IMAGE_REPOSITORY: ${{ vars.DAER_IMAGE_REPOSITORY }}
+        run: |
+          set -euo pipefail
+          if [[ "$TRIGGER_REF" != "refs/heads/main" ]]; then
+            echo "正式发布必须从 main 分支手动触发" >&2
+            exit 1
+          fi
+          if [[ ! "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "commit_sha 必须是完整 40 位小写 Git SHA" >&2
+            exit 1
+          fi
+          if [[ "$(git rev-parse "$COMMIT_SHA^{commit}")" != "$COMMIT_SHA" ]] || \
+             ! git merge-base --is-ancestor "$COMMIT_SHA" HEAD; then
+            echo "该 commit 不存在或尚未进入 main" >&2
+            exit 1
+          fi
+          if [[ ! "$DAER_IMAGE_REPOSITORY" =~ ^[A-Za-z0-9.-]+/[A-Za-z0-9._/-]+$ ]]; then
+            echo "DAER_IMAGE_REPOSITORY 未正确配置" >&2
+            exit 1
+          fi
+          echo "registry_host=${DAER_IMAGE_REPOSITORY%%/*}" >>"$GITHUB_OUTPUT"
+      - name: Log in to image registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ steps.prepare.outputs.registry_host }}
+          username: ${{ secrets.TCR_USERNAME }}
+          password: ${{ secrets.TCR_PASSWORD }}
+      - name: Require tested tag at the same digest
+        id: verify
+        env:
+          DAER_IMAGE_REPOSITORY: ${{ vars.DAER_IMAGE_REPOSITORY }}
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$DAER_IMAGE_REPOSITORY" =~ ^[A-Za-z0-9.-]+/[A-Za-z0-9._/-]+$ ]]; then
+            echo "DAER_IMAGE_REPOSITORY 未正确配置" >&2
+            exit 1
+          fi
+          IMAGE="$DAER_IMAGE_REPOSITORY:sha-$COMMIT_SHA"
+          TESTED_IMAGE="$DAER_IMAGE_REPOSITORY:tested-$COMMIT_SHA"
+          docker pull "$IMAGE"
+          if ! docker pull "$TESTED_IMAGE"; then
+            echo "缺少 tested-$COMMIT_SHA：该版本尚未通过测试服部署和健康检查" >&2
+            exit 1
+          fi
+          IMAGE_REF="$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE")"
+          TESTED_REF="$(docker image inspect --format '{{index .RepoDigests 0}}' "$TESTED_IMAGE")"
+          if [[ "$IMAGE_REF" != "$TESTED_REF" ]] || [[ ! "$IMAGE_REF" =~ @sha256:[0-9a-f]{64}$ ]]; then
+            echo "测试标记与原始 commit 镜像不是同一 digest，拒绝发布" >&2
+            exit 1
+          fi
+          echo "已验证测试镜像：$IMAGE_REF"
+          echo "image_ref=$IMAGE_REF" >>"$GITHUB_OUTPUT"
+
+  deploy-production:
+    name: Approve and deploy production
+    needs: verify-tested
+    runs-on: [self-hosted, daer-deploy]
+    environment: production
+    concurrency:
+      group: daer-production-deployment
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit_sha }}
+      - name: Deploy approved image by digest
+        env:
+          DEPLOY_ENV: prod
+          DAER_IMAGE_REF: ${{ needs.verify-tested.outputs.image_ref }}
+          DEPLOY_SSH_USER: ${{ secrets.DEPLOY_SSH_USER }}
+          DEPLOY_SSH_PORT: ${{ vars.DEPLOY_SSH_PORT }}
+          DEPLOY_HOSTS: ${{ secrets.DEPLOY_HOSTS }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: bash ./scripts/ci-deploy.sh

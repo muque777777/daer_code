@@ -1,0 +1,479 @@
+syntax = "proto3";
+
+package daer.api;
+
+import "api/proto/game.proto";
+import "api/proto/voice.proto";
+
+option go_package = "github.com/muque777777/daer_code/api;api";
+
+// ============================================================================
+// 房间域协议
+//
+// 本文件包含：房间配置与规则、创建/加入/离开/准备/位置确认/重连等请求与响应、
+// 上行指令包 RoomCmd、房间与玩家状态（RoomState / RoomSnapshot / RoomPlayer）、
+// 开局事件 GameStartEvent、下行事件包 RoomEvent 与终态通知 RoomClosed。
+//
+// 通信方式：WebSocket 传输 8 字节二进制帧头 + protobuf payload（见 wire.proto），
+// 帧类型 kind=2 对应 RoomCmd（上行）与 RoomEvent（下行）。
+//
+// 典型流程：
+//   1. 房主调用 room_create -> CreateRoomResponse，得到 room_id。
+//   2. 其他玩家调用 room_join -> JoinRoomResponse，凭 6 位 room_id 加入。
+//   3. 进房后服务端私发 RoomSnapshot，随后广播 RoomState。
+//   4. 所有人准备后广播 GameStartEvent，开始本场第一局或下一局。
+//   5. 牌局进行中解散需走 vote_dissolve，终结时广播 RoomClosed 并携带 SessionSummary。
+//
+// 对应 RPC：
+//   room_create   -> CreateRoomRequest   / CreateRoomResponse
+//   room_join     -> JoinRoomRequest     / JoinRoomResponse
+//   room_dissolve -> DissolveRoomRequest / DissolveRoomResponse
+// ============================================================================
+
+// Region 地区玩法。
+enum Region {
+  REGION_UNSPECIFIED = 0; // 未指定；服务端按 REGION_LUZHOU 处理。
+  REGION_LUZHOU = 1;      // 泸州大贰。
+  REGION_XINGWEN = 2;     // 兴文大贰。
+}
+
+// BaseMode 底分模式；仅泸州大贰区分加底/不加底。
+enum BaseMode {
+  BASE_MODE_UNSPECIFIED = 0; // 未指定；泸州按 BASE_MODE_PLAIN 处理。
+  BASE_MODE_ADD = 1;         // 加底：底分阶梯起始 3，不产生额外支付。
+  BASE_MODE_PLAIN = 2;       // 不加底：底分阶梯起始 2。
+}
+
+// QiaLuanMode 泸州恰乱档，决定梗胡与无胡的底分。
+enum QiaLuanMode {
+  QIA_LUAN_UNSPECIFIED = 0; // 未指定；服务端按 QIA_LUAN_DEFAULT 处理。
+  QIA_LUAN_DEFAULT = 1;     // 默认：梗胡按胡息档位，无胡同 20 多胡。
+  QIA_LUAN_5_6 = 2;         // 恰五乱六：梗 10/20/30 底分 5，梗 40+ 为 8，无胡 6。
+  QIA_LUAN_8_8 = 3;         // 恰八乱八：梗 10/20/30 底分 8，梗 40+ 为 10，无胡 8。
+  QIA_LUAN_8_10 = 4;        // 恰八乱十：梗 10/20/30 底分 8，梗 40+ 为 10，无胡 10。
+}
+
+// SpecialPlay 特殊玩法。自摸翻倍和放炮包赔使用独立开关。
+// 泸州与兴文支持的玩法不同，由服务端按 region 校验。
+enum SpecialPlay {
+  SPECIAL_PLAY_UNSPECIFIED = 0;
+  SPECIAL_THREE_LONG_FOUR_KAN = 3;  // 三拢四坎（仅泸州）。
+  SPECIAL_GUI = 4;                  // 归。
+  SPECIAL_THREE_ZHAO_WIN = 5;       // 三招胡（仅泸州）。
+  SPECIAL_CIRCLE = 6;               // 圈。
+  // 泸州仅空中飞；兴文为空中飞/水上漂/海底捞/海底炮合并开关。
+  SPECIAL_AIR_FLY = 7;
+  SPECIAL_BLACK_OPENING = 8;        // 黑摆（仅泸州）。
+  SPECIAL_KUN_FOUR_FAN = 9;         // 昆四番：昆胡由 ×2 提升为 ×4（仅泸州）。
+  SPECIAL_RED_BOTTOM = 10;          // 红底；标准建房界面与堂底归合并为“红堂底”。
+  SPECIAL_HALL_BOTTOM_GUI = 11;     // 堂底归，与红底共用底牌翻开时机。
+  SPECIAL_QR_CODE = 12;             // 二维码。
+  SPECIAL_BLOOD_BATTLE = 13;        // 血战（仅泸州）。
+  reserved 14;                      // 原堂底归（结束翻），已并入 bottom_reveal。
+  SPECIAL_WHOLE_HU_DOUBLE = 15;     // 整胡翻倍：胡息为 10 的整数倍时得分×2（仅兴文）。
+  SPECIAL_CHECK_READY = 16;         // 荒庄查叫（仅兴文）。
+  SPECIAL_INFINITY_GUI = 17;        // 无限归：归的延伸子选项（仅兴文）；须同时开启归，只按无限归计分。
+  SPECIAL_WATER_DRIFT = 18;         // 水上漂：胡到行牌阶段牌堆第一张（仅泸州独立可选）。
+}
+
+// BottomReveal 是红底与堂底归共用的底牌翻开时机。
+enum BottomReveal {
+  BOTTOM_REVEAL_UNSPECIFIED = 0; // 未开启红底/堂底归时为 0。
+  BOTTOM_REVEAL_START = 1;       // 开局翻：整局在牌桌中央展示底牌。
+  BOTTOM_REVEAL_END = 2;         // 结束翻：本局结束后展示底牌。
+}
+
+// GameRuleConfig 行牌与计分规则，由客户端创建房间时选定。
+// 如果整个 rules 消息为空（所有字段都是默认值），服务端使用默认规则：
+//   泸州、不加底 2、封顶 32、默认恰乱、自摸翻倍、特殊玩法全关。
+message GameRuleConfig {
+  BaseMode base_mode = 1;   // 底分模式；仅泸州有效，0 按 BASE_MODE_PLAIN 处理。
+  int32 base_score = 2;     // 泸州为底分阶梯起始值：不加底 2、加底 3（不可单独选择）；兴文为方案首档 2/5/10。
+  int32 score_cap = 3;      // 泸州加底 48/96/128/256、不加底 32/64/96/128；兴文 80/140/400。
+  QiaLuanMode qia_luan_mode = 4; // 泸州恰乱档；0 按 QIA_LUAN_DEFAULT 处理。
+  bool self_draw_double = 5;     // 自摸翻倍。
+  bool discard_pay_all = 6;      // 放炮包赔（点炮者承担全部赔付）。
+  repeated SpecialPlay special_plays = 7; // 特殊玩法，按枚举值传递，不能重复。
+  int32 max_players = 8; // 房间人数，支持 2/3/4；传 0 按 3 处理。2 人与 4 人仅普通建房可选，匹配/比赛固定 3 人。
+  Region region = 9;     // 地区玩法；0 按 REGION_LUZHOU 处理。
+  BottomReveal bottom_reveal = 10; // 红底与堂底归共用的底牌翻开时机；开启任一玩法时必须为 START/END。
+}
+
+// CreateRoomRequest 创建房间请求。
+// 对应 RPC：room_create。调用者自动成为房主，并占用一个座位。
+message CreateRoomRequest {
+  reserved 1, 3;            // 1: 原 max_players（移入 GameRuleConfig）；3: 原 base_score（统一用 rules.base_score）。
+  reserved "max_players", "base_score";
+  string game_mode = 2;     // 玩法标识，默认 "classic"；当前仅用于展示与记录。
+  int32 rounds = 4;         // 本场局数（发牌到胡牌/黄庄为一局）；<=0 时按 1 处理。
+  GameRuleConfig rules = 5; // 计分与特殊玩法规则；为空时使用服务端默认规则。
+  string competition_id = 6; // 可选，归属的比赛 ID；创建者必须是该比赛的有效成员。
+  double lat = 7;           // 可选，创建者纬度；服务端用于位置相近校验，0 视为未提供。
+  double lng = 8;           // 可选，创建者经度；服务端用于位置相近校验，0 视为未提供。
+  bool training = 9;        // 训练房：创建即坐入明示身份的机器人，数量按房间人数补满（2 人房 1 个、3 人房 2 个、4 人房 3 个）。
+}
+
+// CreateRoomResponse 创建房间响应。
+// 字段与 JoinRoomResponse 完全一致，客户端可复用同一套进房逻辑。
+message CreateRoomResponse {
+  string room_id = 1;     // 6 位数字房间号，其他玩家凭此调用 room_join 加入。
+  string match_id = 2;    // 已废弃：恒为空，保留字段编号兼容旧客户端；请改用 room_id。
+  string game_mode = 3;   // 玩法标识，通常为 "classic"。
+  int32 max_players = 4;  // 房间最大人数，来自 rules.max_players。
+  string status = 5;      // waiting / playing / between_rounds / dissolved，见 RoomState.status。
+  GameRuleConfig rules = 6; // 本房间实际生效的规则。
+  string competition_id = 7; // 所属比赛 ID；空字符串表示不归属比赛。
+}
+
+// JoinSource 玩家进房来源，随 RoomState.players 广播给全房。
+enum JoinSource {
+  JOIN_SOURCE_UNSPECIFIED = 0; // 未上报：旧客户端、机器人或系统自动入座。
+  JOIN_SOURCE_ROOM_ID = 1;     // 输入房间号进入。
+  JOIN_SOURCE_INVITE_LINK = 2; // 通过分享的邀请链接进入。
+}
+
+// JoinRoomRequest 通过房间号加入房间。
+// 对应 RPC：room_join。房间归属比赛时，调用者必须是该比赛的有效成员。
+message JoinRoomRequest {
+  string room_id = 1; // 必填，6 位数字房间号。
+  double lat = 2;     // 可选，加入者纬度；服务端用于位置相近校验，0 视为未提供。
+  double lng = 3;     // 可选，加入者经度；服务端用于位置相近校验，0 视为未提供。
+  // 进房来源；未上报时服务端按 JOIN_SOURCE_ROOM_ID 处理。
+  JoinSource join_source = 4;
+  // 邀请人昵称，仅 join_source=JOIN_SOURCE_INVITE_LINK 时填写；服务端只做展示用途。
+  string inviter_nickname = 5;
+}
+
+// JoinRoomResponse 加入房间响应。
+message JoinRoomResponse {
+  string room_id = 1;     // 房间号。
+  string match_id = 2;    // 已废弃：恒为空，保留字段编号兼容旧客户端；请改用 room_id。
+  string game_mode = 3;   // 玩法标识，通常为 "classic"。
+  int32 max_players = 4;  // 房间最大人数，来自 rules.max_players（2、3 或 4）。
+  string status = 5;      // waiting / playing / between_rounds / dissolved，见 RoomState.status。
+  GameRuleConfig rules = 6; // 本房间实际生效的规则。
+  string competition_id = 7; // 所属比赛 ID；空字符串表示不归属比赛。
+}
+
+// DissolveRoomRequest 房主主动解散房间。
+// 对应 RPC：room_dissolve。只有房主可以操作。
+message DissolveRoomRequest {
+  string room_id = 1; // 必填，要解散的房间号。
+}
+
+// DissolveRoomResponse 解散结果。
+message DissolveRoomResponse {
+  bool dissolved = 1; // 解散成功固定为 true。
+  string room_id = 2; // 被解散的房间号。
+}
+
+// ReadyRequest 修改自己的准备状态。
+// 发送 op_code=ROOM_OP_READY，data=Base64(ReadyRequest)。
+message ReadyRequest {
+  bool ready = 1; // true=准备；false=取消准备。
+}
+
+// LocationConfirmRequest 确认“位置相近”提示后继续本局。
+message LocationConfirmRequest {}
+
+// LeaveRoomRequest 主动离开房间；未开局可自由离开，房主离开等同解散。
+message LeaveRoomRequest {
+  string room_id = 1; // 必填。
+}
+
+// ResyncRequest 请求补发或全量快照。
+message ResyncRequest {
+  string room_id = 1;  // 必填。
+  uint32 epoch = 2;    // 客户端当前的房间世代。
+  uint32 last_seq = 3; // 客户端最后收到的 seq；服务端优先补发 (last_seq, now] 的增量。
+}
+
+// VoteDissolveRequest 牌局进行中（行牌或局间）发起或参与解散投票。
+// agree=true 表示发起/同意；agree=false 表示拒绝，拒绝会立即结束本轮投票。
+message VoteDissolveRequest {
+  string room_id = 1; // 必填，当前房间号。
+  bool agree = 2;     // true=发起或同意；false=拒绝。
+}
+
+// VoteKickRequest 等待阶段发起或参与踢人投票；仅创建的房间可用。
+// 发起人范围任意成员（含房主），被踢者不能是房主或自己，也不能投票。
+// agree=true 表示发起/同意；agree=false 表示拒绝，拒绝会立即结束本轮投票。
+message VoteKickRequest {
+  string room_id = 1;        // 必填，当前房间号。
+  string target_user_id = 2; // 目标玩家 user_id；投票进行中再次表态时可留空。
+  bool agree = 3;            // true=发起或同意；false=拒绝。
+}
+
+// MatchRoomRequest 进入匹配池。匹配房固定 3 人、基础模式、一场 1 局，
+// 参数全部由服务端设置；客户端不再传参，以下字段仅为兼容旧客户端保留并被忽略。
+// 服务端优先选择已准备人数多、已有成员多、创建更早的房间，找不到可用房间时创建新房。
+message MatchRoomRequest {
+  string game_mode = 1 [deprecated = true];     // 已废弃：服务端固定 "classic"。
+  int32 rounds = 2 [deprecated = true];         // 已废弃：服务端固定 1 局。
+  GameRuleConfig rules = 3 [deprecated = true]; // 已废弃：服务端固定默认规则。
+  double lat = 4 [deprecated = true];           // 已废弃：匹配房不采集坐标。
+  double lng = 5 [deprecated = true];           // 已废弃：匹配房不采集坐标。
+  // 已废弃：仅服务端换桌重匹配时内部使用，客户端传入会被忽略。
+  string avoid_room_id = 6 [deprecated = true];
+}
+
+// ChangeTableRequest 场结束后换桌：仅等待阶段且当前局为 0 时可用。
+// 匹配房会立即重新进入匹配池（排除原房间）；普通房间返回大厅。
+message ChangeTableRequest {}
+
+// SetTrusteeRequest 设置托管模式。普通托管不会主动吃，智能托管按推荐出牌。
+message SetTrusteeRequest {
+  bool enabled = 1; // true=开启托管；false=关闭托管。
+  // normal=普通托管；smart=智能托管；enabled=false 时忽略。
+  string mode = 2;
+}
+
+// RoomCmd 是客户端上行（kind=2）的房间指令。
+message RoomCmd {
+  // 幂等键，建议 UUID；同一房间内 10 分钟内去重，重复请求返回 DUPLICATE_REQUEST。
+  string client_msg_id = 1;
+
+  oneof body {
+    CreateRoomRequest create = 2;
+    JoinRoomRequest join = 3;
+    LeaveRoomRequest leave = 4;
+    ReadyRequest ready = 5;
+    DissolveRoomRequest dissolve = 6;
+    LocationConfirmRequest location_confirm = 7;
+    ResyncRequest resync = 8;
+    VoteDissolveRequest vote_dissolve = 9;
+    MatchRoomRequest match = 10;
+    ChangeTableRequest change_table = 11;
+    SetTrusteeRequest set_trustee = 12;
+    VoteKickRequest vote_kick = 13;
+  }
+}
+
+// LocationConflict 一对位置相近的玩家。
+// 服务端只下发 user_id，具体坐标见 LocationConflictEvent.players / RoomState.conflict_locations。
+message LocationConflict {
+  string user_id_a = 1; // 玩家 A 的 user_id。
+  string user_id_b = 2; // 玩家 B 的 user_id。
+}
+
+// PlayerLocation 玩家上报的坐标，用于位置相近确认弹窗与同房位置展示。
+message PlayerLocation {
+  string user_id = 1; // 玩家 user_id。
+  double lat = 2;     // 纬度。
+  double lng = 3;     // 经度。
+}
+
+// LocationConflictEvent 新进房玩家与已有玩家位置相近时的全房提示。
+// 广播 op_code=102；players 携带相关玩家的经纬度，供确认弹窗展示大致位置。
+message LocationConflictEvent {
+  repeated string nicknames = 1;         // 相关玩家昵称（按座位排序、去重）。
+  repeated PlayerLocation players = 2;   // 相关玩家坐标（与 nicknames 对应的冲突参与者）。
+  int32 risk_score = 3;                  // 风控评分；>=30 时下发提示。
+  int32 risk_level = 4;                  // 1=中风险提示，2=高风险提示；任何等级都不阻断开局。
+  repeated string reasons = 5;           // 命中的风控原因，供前端展示。
+}
+
+// RoomSnapshot 进房/重连时的全量快照。
+// 服务端私发 op_code=103，只发给本次进入的玩家；其他玩家仍收到 RoomState。
+// 一个消息内含房间、牌局与最近结算，避免多条消息到达顺序影响前端渲染。
+message RoomSnapshot {
+  RoomState room = 1;   // 房间全量状态（与 ROOM_EVENT_STATE 一致）。
+  GameState game = 2;   // 牌局快照；has_game=false 时无意义。
+  GameResult result = 3; // 最近一次结算；has_result=false 时无意义。
+  bool has_game = 4;    // 是否存在进行中的牌局快照。
+  bool has_result = 5;  // 是否包含最近一次结算。
+  // 协议版本号，见 api.ProtocolVersion。
+  int32 protocol_version = 6;
+  SessionResult last_session = 8; // 最近一场的场结算；has_last_session=false 时无意义。
+  bool has_last_session = 9;      // 是否包含最近一场的场结算（场结束后保留到下一场开始）。
+}
+
+// RoomPlayer 房间内的玩家。
+message RoomPlayer {
+  string user_id = 1;  // 玩家唯一 ID。
+  string username = 2; // Nakama 用户名，可能为空。
+  string nickname = 3; // 展示昵称，可能为空；前端展示时应有兜底文案。
+  bool ready = 4;      // 是否已准备；开局/下一局需要所有在线玩家准备。
+  optional int32 seat = 5; // 座位号，从 0 开始；total_deltas 等数组均按该下标取值。
+  // 使用 optional 保留字段存在性：proto3 普通标量会把 0 视为默认值而不写入线格式，
+  // 导致 0 号座位在只按「是否出现」解析的客户端/JSON 结构中丢失。
+  bool location_confirmed = 6; // 是否已完成本房间的位置相近确认；新房间才重新开始。
+  // 行牌中掉线超过 10 秒后由服务端代打；重连后清除。
+  bool trustee = 7;
+  // 掉线处理截止时间（Unix 毫秒）；0 表示在线。
+  // waiting/between_rounds 时为移出房间时间，playing 时为开始托管时间。
+  int64 offline_deadline_ms = 8;
+  // 头像 URL，可能为空；前端展示时用昵称首字兜底。
+  string avatar_url = 9;
+  // 玩家手动选择的托管模式：空=未托管；normal=普通托管；smart=智能托管。
+  // 掉线自动托管只体现在 trustee 字段，不会改写本字段。
+  string trustee_mode = 10;
+  // 匹配房中玩家已主动退出但座位保留：本场由服务端普通托管代打，
+  // 本场结束前重新匹配可回到原座位。好友房不会置位。
+  bool left = 11;
+  // 该玩家首次进房时的来源；重连不会改写。
+  JoinSource join_source = 12;
+  // 邀请人昵称，仅 join_source=JOIN_SOURCE_INVITE_LINK 时非空。
+  string inviter_nickname = 13;
+}
+
+// DissolveVote 牌局进行中的解散投票状态。
+message DissolveVote {
+  int32 initiator_seat = 1;          // 发起者座位。
+  repeated int32 agree_seats = 2;    // 已同意的座位。
+  repeated int32 pending_seats = 3;  // 仍在线但尚未表态的座位。
+}
+
+// KickVote 等待阶段的踢人投票状态；目标玩家没有投票权。
+message KickVote {
+  int32 initiator_seat = 1;          // 发起者座位。
+  int32 target_seat = 2;             // 目标座位。
+  string target_user_id = 3;         // 目标 user_id。
+  repeated int32 agree_seats = 4;    // 已同意的座位。
+  repeated int32 pending_seats = 5;  // 仍在线但尚未表态的座位（不含目标）。
+}
+
+// RoomState 房间完整状态。
+// 在玩家加入、离开、准备状态变化、对局状态变化时全量广播。
+message RoomState {
+  string room_id = 1;    // 房间号。
+  string owner_id = 2;   // 房主 user_id；只有房主可以解散房间。
+  string game_mode = 3;  // 玩法标识，通常为 "classic"。
+  int32 max_players = 4; // 房间最大人数，来自 rules.max_players（2、3 或 4）。
+  int32 base_score = 5;  // 已废弃：与 rules.base_score 保持一致，仅为兼容旧客户端；请改用 rules.base_score。
+  int32 rounds = 6;      // 本场设定的总局数。
+  // 房间状态：
+  //   waiting        等待玩家准备开始本场第一局
+  //   playing        行牌中
+  //   between_rounds 一局结束，等待所有人准备开启下一局
+  //   dissolved      已解散，客户端应关闭对局界面
+  string status = 7;
+  repeated RoomPlayer players = 8; // 当前房间内玩家；seat 为稳定座位号。
+  GameRuleConfig rules = 9;        // 本房间实际生效的规则。
+  int32 current_round = 10;        // 本场当前局序号，从 1 开始；尚未开局为 0。
+  repeated int32 total_deltas = 11; // 本场截至当前各局累计净得分，下标为座位号。
+  int64 action_deadline_at = 12;   // 房间无有效行动自动解散的时间（Unix 秒）；0 表示暂无。
+  string competition_id = 13;      // 所属比赛 ID；空字符串表示不归属比赛。
+  repeated LocationConflict location_conflicts = 14; // 当前在线玩家之间的位置相近关系。
+  int32 location_confirm_pending = 15;              // 仍需确认的在线玩家数；>0 时所有人确认后才允许开局。
+  repeated PlayerLocation conflict_locations = 16;  // 冲突参与者的坐标，供确认弹窗展示大致位置。
+  // 协议版本号，见 api.ProtocolVersion。
+  int32 protocol_version = 17;
+  // 牌局进行中的解散投票；空表示没有进行中的投票。
+  DissolveVote dissolve_vote = 18;
+  // 下一轮解散投票最早可发起时间（Unix 毫秒）；0 表示可立即发起。
+  int64 vote_cooldown_until_ms = 19;
+  // 房间内所有已上报位置的玩家坐标，无论是否与其他玩家相近。
+  repeated PlayerLocation locations = 20;
+  // 是否为匹配房。匹配房固定 3 人、无房主，一场打满后保留房间并重新准备。
+  bool matchmaking = 21;
+  // 是否为训练房。训练房固定 1 真人 + 2 机器人，机器人昵称明示「机器人xxx」。
+  bool training = 22;
+  // 匹配场结算后的等待截止时间（Unix 毫秒）；到点仍无人开局则解散房间。
+  // 0 表示未开始计时（未结算或已开始新一场）。
+  int64 wait_deadline_ms = 23;
+  // 等待阶段的踢人投票；空表示没有进行中的投票。
+  KickVote kick_vote = 24;
+}
+
+// PlayerScore 本场战绩中的单个玩家得分。
+message PlayerScore {
+  int32 seat = 1;
+  string user_id = 2;
+  string nickname = 3;
+  int32 delta = 4; // 本场已完成局数的累计净得分。
+}
+
+// SessionSummary 本场战绩总览，随 RoomClosed 下发。
+message SessionSummary {
+  int32 completed_rounds = 1; // 已结算局数。
+  int32 total_rounds = 2;     // 本场设定局数。
+  repeated PlayerScore scores = 3;
+  bool aborted = 4;           // true=行牌中解散，当前局未结算；局间解散为 false。
+  string session_id = 5;      // 本场唯一 ID，可用于关联场结算与历史记录。
+}
+
+// SessionResult 场结算：一场打满或中途终止时的汇总。
+// 场结束后随 RoomEvent.session_result 广播，房间保持等待态可继续开下一场。
+message SessionResult {
+  string room_id = 1;
+  string session_id = 2;           // 本场唯一 ID。
+  int32 completed_rounds = 3;      // 已结算局数。
+  int32 total_rounds = 4;          // 本场设定局数。
+  repeated PlayerScore scores = 5; // 本场各玩家累计净得分。
+  bool aborted = 6;                // true=未打满即终止（解散/封禁/超时/人数不足）。
+  // completed=打满；dissolved/voted/banned/timeout/owner_offline/insufficient_players=中止原因。
+  string end_reason = 7;
+  int64 started_at = 8;            // 本场开始时间（Unix 秒）。
+  int64 finished_at = 9;           // 本场结束时间（Unix 秒）。
+  repeated int32 ranks = 10;       // 名次，下标为座位号；1 起，并列同名次，0 表示未参与。
+  int32 protocol_version = 11;     // 协议版本号，见 api.ProtocolVersion。
+}
+
+// GameStartEvent 所有玩家准备后，自动开始本场第一局或下一局。
+// 广播 op_code=101；收到后前端应清空上一局 UI 状态并等待 GameState。
+message GameStartEvent {
+  string room_id = 1;    // 房间号。
+  string game_mode = 2;  // 玩法标识，通常为 "classic"。
+  int32 base_score = 3;  // 已废弃：与 rules.base_score 保持一致，仅为兼容旧客户端；请改用 rules.base_score。
+  int32 rounds = 4;      // 本场设定的总局数。
+  repeated RoomPlayer players = 5; // 本局参与者及座位。
+  int64 started_at = 6;  // 开局时间（Unix 秒）。
+  GameRuleConfig rules = 7; // 本房间实际生效的规则。
+  int32 current_round = 8;  // 本场第几局，从 1 开始。
+  repeated int32 total_deltas = 9; // 本局开始前（即此前各局）的累计净得分，下标为座位号。
+  string round_id = 10; // 本局唯一 ID；结算后可用它调用 game_history_get 查询详情。
+  // 协议版本号，见 api.ProtocolVersion。
+  int32 protocol_version = 11;
+}
+
+// DissolveVoteResult 一轮解散投票结束的通知。
+// 拒绝时不会解散房间，客户端据此提示拒绝者并进入 10 秒冷却。
+message DissolveVoteResult {
+  bool passed = 1;              // true=全员同意，房间随后关闭。
+  int32 initiator_seat = 2;     // 发起者座位。
+  int32 rejector_seat = 3;      // 拒绝者座位；passed=true 时为 -1。
+  repeated int32 agree_seats = 4; // 结束时已同意的座位。
+}
+
+// KickVoteResult 一轮踢人投票结束的通知。
+// 通过时目标随后收到 reason=kicked 的 RoomClosed 并被移出房间。
+message KickVoteResult {
+  bool passed = 1;              // true=除目标外全员同意，目标被移出房间。
+  int32 initiator_seat = 2;     // 发起者座位。
+  int32 target_seat = 3;        // 目标座位。
+  string target_user_id = 4;    // 目标 user_id。
+  int32 rejector_seat = 5;      // 拒绝者座位；passed=true 时为 -1。
+  repeated int32 agree_seats = 6; // 结束时已同意的座位。
+}
+
+// RoomEvent 是服务端下行（kind=2 / kind=3）的房间与牌局事件。
+// 每个房间实例拥有独立的 epoch；同一房间内 seq 严格递增。
+// 客户端发现 epoch 变化时必须清空 seq 窗口与本地房间状态，再按新房间重新计数。
+message RoomEvent {
+  oneof body {
+    RoomState room = 1;                        // 房间状态全量广播。
+    GameStartEvent start = 2;                  // 开局广播。
+    GameState state = 3;                       // 牌局状态，按座位裁剪后私发。
+    GameResult result = 4;                     // 结算或血战中间胡，按座位裁剪后私发。
+    VoiceEvent voice = 5;                      // 预设语音广播。
+    LocationConflictEvent location_conflict = 6; // 位置相近提示广播。
+    RoomSnapshot snapshot = 7;                 // 全量快照，进房、重连、resync 失败时下发。
+    RoomClosed closed = 8;                     // 房间结束或解散。
+    DissolveVoteResult vote_result = 9;        // 解散投票结束（通过或拒绝）。
+    SessionResult session_result = 10;         // 场结算：一场打满或中途终止时广播。
+    VoiceRevokedEvent voice_revoked = 11;      // 录音语音被撤回（举报或审核不通过）。
+    KickVoteResult kick_vote_result = 12;      // 踢人投票结束（通过或拒绝）。
+  }
+}
+
+// RoomClosed 是房间的终态通知，收到后客户端不再重连该房间。
+message RoomClosed {
+  string room_id = 1;
+  // dissolved=房主解散；voted=投票解散；owner_offline=房主掉线超时；
+  // timeout=30 分钟无行动或全员离线自动解散；banned=行牌/局间有玩家被封禁；
+  // kicked=被房间投票踢出（仅私发给被踢者）。
+  string reason = 2;
+  // 本场战绩；超时/掉线解散时用于客户端展示最终比分。
+  SessionSummary summary = 3;
+}

@@ -1,0 +1,95 @@
+# 泸州大贰 后端本地依赖
+#
+# 组成:
+#   - mysql    MySQL 8.4 主存储(账号、钱包、牌局历史)
+#   - redis    Redis 缓存(WS 票据、房间快照、跨节点路由与节点存活)
+#
+# 应用进程不在容器内运行, 由 scripts/stack-up.sh 以多进程方式启动:
+#   meta     登录/票据 HTTP 服务
+#   gateway  WebSocket 接入与路由, 不承载房间 actor
+#   room     房间 actor, 消费网关转发的建房/行牌指令
+#
+# 常用地址:
+#   Meta HTTP      http://localhost:18080
+#   Gateway WS     ws://localhost:18081/ws
+#   Admin          http://localhost:18082
+#
+# 所有变量均可用 daer_code/.env 覆盖, 未设置时使用下面的默认值.
+
+name: daer
+
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: daer-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-daer}
+      MYSQL_USER: ${MYSQL_USER:-daer}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-localdb}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootlocaldb}
+      TZ: ${TZ:-Asia/Shanghai}
+    # 统一按 UTC 存储时间; READ-COMMITTED 降低间隙锁冲突。
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-time-zone=+00:00
+      - --transaction-isolation=READ-COMMITTED
+      - --max-connections=${MYSQL_MAX_CONNECTIONS:-500}
+      - --innodb-buffer-pool-size=${MYSQL_BUFFER_POOL:-1G}
+      - --binlog-expire-logs-seconds=604800
+    ports:
+      - "${MYSQL_PORT:-3306}:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root --password=\"$${MYSQL_ROOT_PASSWORD}\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    # 限制容器日志占用，避免 json-file 无限增长打满磁盘。
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
+    networks:
+      - daer
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: daer-redis
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-daer_redis_pwd}
+      TZ: ${TZ:-Asia/Shanghai}
+    command:
+      - sh
+      - -c
+      - 'exec redis-server --appendonly yes --requirepass "$${REDIS_PASSWORD}"'
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
+    networks:
+      - daer
+
+volumes:
+  mysql-data:
+  redis-data:
+
+networks:
+  daer:
+    driver: bridge
