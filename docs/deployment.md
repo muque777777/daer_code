@@ -128,6 +128,27 @@ ssh -L 18082:127.0.0.1:18082 <管理员>@<测试服务器>
 
 测试服 MySQL/Redis 虽映射到宿主机回环地址供运维使用，但不能在安全组开放 3306/6379。
 
+### 本地调试直连测试服
+
+测试服允许本地网页端和 Unity 编辑器直接联调，需要配置两项：
+
+```dotenv
+# 配置该项会替换程序内置的 localhost 默认白名单，所以本地来源必须显式列出
+DAER_GATEWAY_ORIGINS=trial.example.com,127.0.0.1:*,localhost:*
+# 仅测试环境允许；正式环境会被配置检查直接拒绝
+DAER_DEVICE_LOGIN=1
+```
+
+修改后执行 `./scripts/deploy-docker.sh test up` 生效。本地网页端把登录服务器填为 `https://<API_DOMAIN>`、网关填为 `wss://<WS_DOMAIN>`，用昵称直接登录即可。
+
+`DAER_DEVICE_LOGIN=1` 意味着任何知道测试域名的人都能不经过微信建号。对外邀请试用前应改回 `0` 并重新 `test up`。只在本地调试时，也可以配合 SSH 隧道访问，避免长期开启：
+
+```bash
+ssh -L 18080:127.0.0.1:18080 -L 18081:127.0.0.1:18081 <管理员>@<测试服务器>
+```
+
+该方式需要在 `deploy/compose.test.yml` 为 meta/gateway 增加 `127.0.0.1` 回环端口映射，不映射则无法从宿主机访问。
+
 ## 6. 正式分布式环境
 
 ### 推荐最小拓扑
@@ -198,7 +219,7 @@ DAER_ROOM_NODES=prod-room-1,prod-room-2
 - 版本库只提交 `deploy/env/*.example`；真实文件放在 `.deploy/` 并设为仅当前用户可读写。
 - 本地、测试、正式分别使用独立数据库、Redis、JWT、Admin、集群和签名密钥。
 - 密钥可分别执行 `openssl rand -hex 32` 生成。数据库密码同样建议使用随机 hex，避免 `@`、`:`、`/`、`#` 等字符同时影响 DSN 和环境文件解析；`DAER_DATABASE_URL` 中填写同一个 hex 密码。
-- 测试/正式配置检查会拒绝占位值、`latest`、模拟支付、设备登录和全 Origin 放行；正式还强制 COS。
+- 测试/正式配置检查会拒绝占位值、`latest`、模拟支付和全 Origin 放行；设备登录只允许在测试环境开启并给出警告，正式环境强制禁止；正式还强制 COS。
 - 构建上下文已经排除 `.env`、`.deploy`、`secrets`、`run` 和 `build`，但仍应避免在 Dockerfile 中写入任何密钥。
 - `logs` 和 `ps` 可用于日常检查，不要把完整环境文件、Compose 全量配置或密钥粘贴到公开故障单。
 
