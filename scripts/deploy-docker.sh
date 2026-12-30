@@ -93,9 +93,16 @@ check_config() {
     echo "test/prod 必须启用 DAER_ENV=production" >&2
     exit 1
   fi
-  if [[ "$(env_value WECHAT_PAY_MOCK)" == "1" || "$(env_value DAER_DEVICE_LOGIN)" == "1" || "$(env_value DAER_GATEWAY_ALLOW_ALL_ORIGINS)" == "1" ]]; then
-    echo "test/prod 禁止模拟支付、设备登录和全 Origin 放行" >&2
+  if [[ "$(env_value WECHAT_PAY_MOCK)" == "1" || "$(env_value DAER_GATEWAY_ALLOW_ALL_ORIGINS)" == "1" ]]; then
+    echo "test/prod 禁止模拟支付和全 Origin 放行" >&2
     exit 1
+  fi
+  if [[ "$(env_value DAER_DEVICE_LOGIN)" == "1" ]]; then
+    if [[ "$ENV_NAME" == "prod" ]]; then
+      echo "正式环境禁止设备登录，必须使用微信登录" >&2
+      exit 1
+    fi
+    echo "警告：测试环境已启用设备登录，任何人无需微信即可建号；请勿用于对外试用" >&2
   fi
   local image
   image="$(env_value DAER_IMAGE)"
