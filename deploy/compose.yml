@@ -1,0 +1,164 @@
+x-app: &app
+  image: ${DAER_IMAGE:?DAER_IMAGE is required}
+  env_file: ${DAER_ENV_FILE:?DAER_ENV_FILE is required}
+  restart: unless-stopped
+  init: true
+  stop_grace_period: 45s
+  security_opt:
+    - no-new-privileges:true
+  networks:
+    - daer
+  logging: &logging
+    driver: json-file
+    options:
+      max-size: 50m
+      max-file: "3"
+
+services:
+  mysql:
+    image: ${MYSQL_IMAGE:-mysql:8.4}
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-daer}
+      MYSQL_USER: ${MYSQL_USER:-daer}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD is required}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD is required}
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-time-zone=+00:00
+      - --transaction-isolation=READ-COMMITTED
+      - --max-connections=${MYSQL_MAX_CONNECTIONS:-200}
+      - --innodb-buffer-pool-size=${MYSQL_BUFFER_POOL:-768M}
+      - --binlog-expire-logs-seconds=604800
+    ports:
+      - "127.0.0.1:${MYSQL_PORT:-3306}:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root --password=\"$${MYSQL_ROOT_PASSWORD}\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    networks: [daer]
+    logging: *logging
+
+  redis:
+    image: ${REDIS_IMAGE:-redis:7.4-alpine}
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+      REDIS_MAXMEMORY: ${REDIS_MAXMEMORY:-256mb}
+      TZ: Asia/Shanghai
+    command:
+      - sh
+      - -c
+      - 'exec redis-server --appendonly yes --requirepass "$${REDIS_PASSWORD}" --maxmemory "$${REDIS_MAXMEMORY}" --maxmemory-policy noeviction'
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+    networks: [daer]
+    logging: *logging
+
+  meta:
+    <<: *app
+    command: ["-mode", "meta"]
+    environment:
+      DAER_NODE_ID: ${DAER_META_NODE_ID:-meta-1}
+      DAER_HTTP_ADDR: 0.0.0.0:8080
+      DAER_ADMIN_ADDR: ""
+    volumes:
+      - voice_data:/data/voice
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/v1/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
+
+  gateway:
+    <<: *app
+    command: ["-mode", "gateway"]
+    environment:
+      DAER_NODE_ID: ${DAER_GATEWAY_NODE_ID:-gw-1}
+      DAER_GATEWAY_ADDR: 0.0.0.0:8081
+      DAER_GATEWAY_LOCAL_ROOMS: "0"
+      DAER_ADMIN_ADDR: 0.0.0.0:8083
+      DAER_ADMIN_ADVERTISE_ADDR: ${DAER_GATEWAY_ADMIN_ADVERTISE_ADDR:-gateway:8083}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
+
+  room:
+    <<: *app
+    command: ["-mode", "room"]
+    environment:
+      DAER_NODE_ID: ${DAER_ROOM_NODE_ID:-room-1}
+      DAER_ADMIN_ADDR: 0.0.0.0:8082
+      DAER_ADMIN_ADVERTISE_ADDR: ${DAER_ROOM_ADMIN_ADVERTISE_ADDR:-room:8082}
+    healthcheck:
+      test: ["CMD-SHELL", "wget --header=\"Authorization: Bearer $${DAER_ADMIN_TOKEN}\" -q -O /dev/null http://127.0.0.1:8082/api/stats"]
+      interval: 10s
+      timeout: 3s
+      retries: 18
+      start_period: 30s
+
+  admin:
+    <<: *app
+    command: ["-mode", "admin"]
+    environment:
+      DAER_NODE_ID: ${DAER_ADMIN_NODE_ID:-admin-1}
+      DAER_ADMIN_ADDR: 0.0.0.0:8082
+    volumes:
+      - media_data:/data/media
+    healthcheck:
+      test: ["CMD-SHELL", "wget --header=\"Authorization: Bearer $${DAER_ADMIN_TOKEN}\" -q -O /dev/null http://127.0.0.1:8082/api/stats"]
+      interval: 10s
+      timeout: 3s
+      retries: 18
+      start_period: 30s
+
+  edge:
+    image: ${CADDY_IMAGE:-caddy:2-alpine}
+    restart: unless-stopped
+    environment:
+      META_LISTEN: ${META_LISTEN:-:18080}
+      GATEWAY_LISTEN: ${GATEWAY_LISTEN:-:18081}
+      ADMIN_LISTEN: ${ADMIN_LISTEN:-:18082}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      meta:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
+      admin:
+        condition: service_healthy
+    networks: [daer]
+    logging: *logging
+
+networks:
+  daer:
+    driver: bridge
+
+volumes:
+  mysql_data:
+  redis_data:
+  voice_data:
+  media_data:
+  caddy_data:
+  caddy_config:

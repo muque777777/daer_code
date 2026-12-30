@@ -35,7 +35,8 @@ type Options struct {
 	ID string
 	// Role 标识节点角色：meta / gateway / room，用于管理后台聚合展示。
 	Role string
-	// AdminAddr 是本节点管理/状态 HTTP 监听地址，供聚合 admin 拉取指标。
+	// AdminAddr 是本节点管理/状态 HTTP 的集群通告地址，供聚合 admin 拉取指标。
+	// 它不必等于监听地址；跨主机部署时应填写聚合 admin 可访问的私网地址。
 	AdminAddr string
 	// WSAddr 是本节点对外 WebSocket 地址，仅用于展示。
 	WSAddr    string

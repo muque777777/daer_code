@@ -267,7 +267,7 @@ func runGateway(ctx context.Context, log *slog.Logger, tickets *cache.TicketStor
 	node := cluster.NewNode(cluster.Options{
 		ID:        os.Getenv("DAER_NODE_ID"),
 		Role:      "gateway",
-		AdminAddr: os.Getenv("DAER_ADMIN_ADDR"),
+		AdminAddr: adminAdvertiseAddr(),
 		Registry:  backend,
 		Transport: backend,
 		Log:       log,
@@ -448,7 +448,7 @@ func runRoom(ctx context.Context, log *slog.Logger) error {
 	node := cluster.NewNode(cluster.Options{
 		ID:        nodeID,
 		Role:      "room",
-		AdminAddr: os.Getenv("DAER_ADMIN_ADDR"),
+		AdminAddr: adminAdvertiseAddr(),
 		Registry:  backend,
 		Transport: backend,
 		Log:       log,
@@ -832,6 +832,13 @@ func envOr(key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+// adminAdvertiseAddr 分离管理接口的监听地址与集群通告地址。
+// 单机可继续使用 DAER_ADMIN_ADDR；跨主机部署时必须把后者设置为
+// 聚合 admin 实际可访问的私网地址，避免把 0.0.0.0 或容器回环地址广播出去。
+func adminAdvertiseAddr() string {
+	return envOr("DAER_ADMIN_ADVERTISE_ADDR", os.Getenv("DAER_ADMIN_ADDR"))
 }
 
 func intEnv(key string, fallback int) int {

@@ -1,0 +1,13 @@
+.git
+.gitignore
+.deploy
+.env
+.env.*
+.idea
+.DS_Store
+build
+run
+secrets
+docs
+reports
+*.log

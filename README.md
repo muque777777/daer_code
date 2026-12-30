@@ -68,6 +68,8 @@ DAER_WITH_NGINX=0 ./scripts/stack-up.sh   # 可选：关闭 nginx，直接暴露
 
 生产部署为 gateway 与 room 分离：gateway 通过 `DAER_ROOM_NODES`（逗号分隔）轮询选择 room 进程建房，房间指令与下行帧经 Redis Pub/Sub 转发。多个 room 或 gateway 进程必须使用互不相同的 `DAER_NODE_ID`。
 
+本地、2 核 4 GB 体验环境和正式分布式环境的 Docker 镜像构建、配置模板、部署脚本及回滚流程见 [docs/deployment.md](docs/deployment.md)，`dev` 自动部署测试服和 `main` 审批发布正式环境的 CI 配置见 [docs/ci-cd.md](docs/ci-cd.md)。镜像部署与本机原生脚本互不影响；正式部署只构建服务端，不依赖 `web-client`。
+
 ## 管理后台
 
 设置 `DAER_ADMIN_ADDR` 后在承载房间的进程（`room` 或 `all`）启动管理后台（纯路由 `gateway` 不启动；未设置则不启动，未配置 Token 时拒绝启动）：
